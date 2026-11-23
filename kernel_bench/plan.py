@@ -876,6 +876,14 @@ def _build_jobs_over_points(
                                and "ssm_chunk_size" in _signature.cell_dims
                                and ar.analysis.program.scan_chunk_size(
                                    binding.ssm_chunk_size_from) is None) else
+                           f"{sig!r} rounds its Sinkhorn projection and the "
+                           f"checkpoint config states none of the fields "
+                           f"{binding.framework} reads the round count from "
+                           f"{list(binding.hc_sinkhorn_iters_from)}"
+                           if (_signature is not None
+                               and "sinkhorn_repeat" in _signature.cell_dims
+                               and ar.analysis.program.sinkhorn_iters(
+                                   binding.hc_sinkhorn_iters_from) is None) else
                            f"no shape projection for signature {sig!r} "
                            f"(shape_in={shp_in}) — would fabricate model-wide dims")
                     note = f"{op} [{point.aggregation_id or op}]: {why}"
@@ -1050,7 +1058,7 @@ def _build_jobs_over_points(
                 # whose own backends serve it; the deployment's own page
                 # (no list asked) is the estimate's key and always kept.
                 if _paged and kv_block_sizes:
-                    served = served_kv_block_sizes(sig)
+                    served = served_kv_block_sizes(sig, gpu=gpu)
                     paged_points = [ap for ap, pg in zip(at_pages, _kv_block_sizes, strict=True)
                                     if pg in served]
                 else:
