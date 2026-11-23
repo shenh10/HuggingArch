@@ -516,6 +516,15 @@ def serialize_post_tree(post_tree, resolved_spec, *,
         # `<anchor>.<port>`. Mirrors the parallel case above.
         for absorbed_sid, port_name in match.get("absorbed_output_ports", ()):
             absorbed_to_port[absorbed_sid] = (_anchor(match), port_name)
+        # A member's SECONDARY output the launch publishes: keyed by the
+        # member and the origin port a pre-fusion ref names (`split.post`),
+        # so two tensors of one member reach two different ports.
+        for absorbed_sid, origin_port, port_name in match.get(
+                "absorbed_secondary_ports", ()):
+            absorbed_to_port[(absorbed_sid, origin_port)] = (
+                _anchor(match), port_name)
+    absorbed_sids = {key[0] if isinstance(key, tuple) else key
+                     for key in absorbed_to_port}
 
     # Per-template pre-fusion node index: {aggregation_id: pre SpecIRNode}.
     # Built per block for scope locality (each block's _expand_fused only
@@ -735,8 +744,17 @@ def serialize_post_tree(post_tree, resolved_spec, *,
                     rewritten.append({**operand,
                                       "producer": f"{sid}/{producer}"})
                     continue
-                if producer in absorbed_to_port:
-                    anchor_sid, anchor_port = absorbed_to_port[producer]
+                if producer in absorbed_sids:
+                    # A member can publish more than one tensor: the
+                    # operand's own port says which origin output it reads,
+                    # and the fusion's absorbed-port map is keyed by that
+                    # pair. Producers never carry a port suffix, so this is
+                    # the whole parse.
+                    origin_port = operand.get("port") or ""
+                    key = ((producer, origin_port)
+                           if (producer, origin_port) in absorbed_to_port
+                           else producer)
+                    anchor_sid, anchor_port = absorbed_to_port[key]
                     rewritten.append({**operand, "producer": anchor_sid,
                                       **({"port": anchor_port} if anchor_port
                                          else {})})
