@@ -1214,13 +1214,18 @@ class TestSuggestShapesCsvAlignment:
             # carries: these rows' keys read their dims off the row.
             node_dims = Layer()
 
-            # A model with no Mamba-2 scan chunk in its config, of no model
-            # class a provider's dispatch names.
+            # A model with no Mamba-2 scan chunk in its config, and no
+            # Sinkhorn round count either: both are serving choices a key
+            # reads, and a config that states neither serves neither.
             class program:
                 architectures = ()
 
                 @staticmethod
                 def scan_chunk_size(_fields):
+                    return None
+
+                @staticmethod
+                def sinkhorn_iters(_fields):
                     return None
 
             def dominant_weight_dtype(self):

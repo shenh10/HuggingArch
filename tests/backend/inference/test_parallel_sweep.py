@@ -30,6 +30,7 @@ from backend.inference.parallel_sweep import (
     layout_verdict, frontier_layouts, layout_label, config_for_degree,
     cloud_view, SweepCaps,
 )
+import backend.inference.framework_bindings as fb
 from backend.inference.sweep_grid import SWEEP_MAX_GPUS
 from backend.inference.card import Card
 from backend.inference.parallel_config import ParallelConfig
@@ -836,18 +837,55 @@ class TestSweepRobustness(unittest.TestCase):
         self.assertEqual(list(out["phases"]), ["decode"])
         self.assertTrue(out["phases"]["decode"])
 
+    def test_the_default_series_is_the_framework_s_own_device(self):
+        """The series a sweep defaults to is every card the framework runs
+        on — and only those. The sheet spans two devices; a default that
+        ignored `FrameworkBinding.devices` would walk vLLM onto an Ascend
+        card, which is `FrameworkNotOnDevice`, not a sweep point."""
+        import backend.inference.parallel_sweep as ps
+        from backend.inference.gpu_specs import get_gpu
+
+        ascend = [s for s in ps.DEFAULT_SWEEP_GPUS
+                  if get_gpu(s).device == "npu"]
+        self.assertTrue(ascend, "the sheet has no npu card to tell apart")
+        self.assertEqual(sorted(ps.default_sweep_gpus("vllm_ascend")),
+                         sorted(ascend))
+        self.assertFalse(set(ps.default_sweep_gpus("vllm")) & set(ascend))
+        self.assertEqual(ps.default_sweep_gpus(),
+                         ps.default_sweep_gpus(fb.DEFAULT_FRAMEWORK))
+        self.assertEqual(sorted(ps.default_sweep_gpus(fb.THEORY)),
+                         sorted(ps.DEFAULT_SWEEP_GPUS))
+
+    def test_an_explicit_off_device_card_is_still_refused(self):
+        """Filtering the DEFAULT does not forgive an explicit ask: naming
+        an Ascend card while running vLLM is the error it always was."""
+        import backend.inference.parallel_sweep as ps
+        from backend.inference.gpu_specs import get_gpu
+
+        ascend = next(s for s in ps.DEFAULT_SWEEP_GPUS
+                      if get_gpu(s).device == "npu")
+        llama = _cfg("meta-llama__Llama-3.2-1B.json")
+        payload = {
+            "config": llama, "model_id": "meta-llama/Llama-3.2-1B",
+            "gpu_skus": [ascend], "contexts": [1024],
+            "avg_output_tokens": 128, "parallel": ParallelConfig(),
+            "num_gpus": 1, "selection_mode": "theoretical_only",
+            "framework": "vllm",
+        }
+        with self.assertRaises(fb.FrameworkNotOnDevice):
+            ps._estimate_layout(payload)
+
     def test_a_layout_walks_once_per_answer_to_its_card_decisions(self):
         """`_estimate_layout` over the default series prepares once and
         walks once per answer to the card decisions a walk records: a BF16
         Llama, whose walk asks every card only for its BF16 column, walks
         once for the whole series — not once per card, nor per environment.
-
         Counting the walks is the check that survives numbers that come out
         alike: a series walked per card again would show up here."""
         import backend.inference.capacity as cap
         import backend.inference.parallel_sweep as ps
 
-        series = list(ps.DEFAULT_SWEEP_GPUS)
+        series = list(ps.default_sweep_gpus())
         prepared, walked = [], []
         real_prep, real_pending = ps._capacity_preparation, cap._capacity_pending
 

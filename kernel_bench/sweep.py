@@ -315,7 +315,8 @@ def _feasible_batches(
 
 
 
-def _deployed_binding(framework: str, precision: Any, resolved: Any) -> Any:
+def _deployed_binding(framework: str, precision: Any, resolved: Any,
+                      gpu: Optional[str] = None) -> Any:
     """The framework binding a sweep plans under, answered for the
     deployment; the card is named beside it (`plan(gpu=)`), never in it."""
     # The binding, answered for the deployment being measured. A `when:`
@@ -328,11 +329,14 @@ def _deployed_binding(framework: str, precision: Any, resolved: Any) -> Any:
     # measurement side has to say the same thing.
     from backend.arch.eval.precision import ResolvedPrecision
     from backend.arch.eval.program import Program
-    from backend.inference.framework_bindings import (ServingDeployment,
-                                                      get_binding)
+    from backend.inference.framework_bindings import (
+        CardEnvironment, ServingDeployment, get_binding)
+    from backend.inference.gpu_specs import get_gpu
+    card = (CardEnvironment.of(get_gpu(gpu)) if gpu else None)
     return get_binding(framework).deployed(ServingDeployment.at(
         activation_dtype=ResolvedPrecision(precision,
-                                           Program.of(resolved)).model_dtype))
+                                           Program.of(resolved)).model_dtype),
+                                            card=card)
 
 
 @dataclass
@@ -649,7 +653,7 @@ def plan_points(model_id: str, gpu: str, parallel: Any, phase: str,
         model_id=model_id, points=list(points), phase=phase,
         avg_output_tokens=avg_output_tokens, parallel=parallel,
         framework=framework, precision=AS_SHIPPED, resolved=resolved,
-        binding=_deployed_binding(framework, AS_SHIPPED, resolved),
+        binding=_deployed_binding(framework, AS_SHIPPED, resolved, gpu),
         gpu=gpu, kv_block_sizes=served_kv_block_sizes(gpu=gpu))
 
 
@@ -807,7 +811,7 @@ def build_sweep_jobs(
                   framework=framework, precision=precision, config=config,
                   resolved=resolved,
                   binding=_deployed_binding(framework, precision,
-                                            resolved),
+                                            resolved, gpu),
                   prefill_chunk_size=chunk_size)
 
     jobs: List[Dict[str, Any]] = []

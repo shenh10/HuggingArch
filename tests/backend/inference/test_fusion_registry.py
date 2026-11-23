@@ -128,6 +128,7 @@ class TestShippedSchemesLoad(unittest.TestCase):
                 "mhc_mega_post_pre",
                 "mhc_post",
                 "mhc_post_combine_norm",
+                "mhc_pre",
                 "mhc_pre_big_fuse",
                 "mhc_pre_gemm",
                 "mhc_pre_gemm_stream",
@@ -265,7 +266,7 @@ class TestShippedBindingsLoad(unittest.TestCase):
 
     def test_one_binding_per_framework(self):
         self.assertEqual(sorted(FRAMEWORK_BINDINGS),
-                         ["deepinfer", "sglang", "vllm"])
+                         ["deepinfer", "sglang", "vllm", "vllm_ascend"])
         for name, binding in FRAMEWORK_BINDINGS.items():
             self.assertEqual(binding.framework, name)
             self.assertTrue(binding.audited_at.tag.startswith("v"), name)
@@ -391,7 +392,11 @@ class TestShippedBindingsLoad(unittest.TestCase):
                 "fused_inv_rope",
                 # The hyper-connection sublayer boundary, one plan per launch,
                 # plus DeepSeek-V4.1's spelling of the projection over the
-                # already-flattened stream.
+                # already-flattened stream. NOT `mhc_pre`: that plan takes
+                # the whole pre, Sinkhorn split included, which is the
+                # Ascend kernel's span and not one vLLM makes — it cuts the
+                # same boundary as `mhc_pre_gemm` + `mhc_pre_big_fuse` with
+                # the split left standing between them.
                 "mhc_post",
                 "mhc_pre_gemm",
                 "mhc_pre_gemm_stream",
@@ -785,6 +790,7 @@ class TestShippedBindingsLoad(unittest.TestCase):
         qwen3_moe.py:662) and CUDA (`_is_cuda`). The deployment answers the
         flag, the dtype and the device."""
         b = get_binding("sglang")
+        self.assertEqual(b.devices, ("cuda",))
         when = b.get("fused_qk_norm_rope").when
         self.assertEqual(when.server_flag, ("enable_fused_qk_norm_rope", False))
         self.assertEqual(when.graph.architectures, ("Qwen3MoeForCausalLM",))
@@ -828,6 +834,8 @@ class TestShippedBindingsLoad(unittest.TestCase):
         framework owns the cache manager; it is a page size, not a wire.
         `ssm_chunk_size` likewise: where the framework reads the chunk
         length it hands the Mamba-2 scan kernel, a tile size, not a wire.
+        `devices` likewise: the platforms the framework runs on at all, a
+        fact of the framework and not of any card or price.
         `edge_dtypes` likewise: the width the kernel this framework
         dispatches to REQUIRES a declared role's output at, which is a fact
         of that kernel's interface and not a price of its own.
@@ -837,9 +845,10 @@ class TestShippedBindingsLoad(unittest.TestCase):
         """
         self.assertEqual(
             FrameworkBinding.KEYS,
-            {"framework", "audited_at", "op_implementations", "kv_block_size",
-             "ssm_chunk_size", "precision_launches",
-             "edge_dtypes", "kernel_dispatches", "architecture_served_as"})
+            {"framework", "audited_at", "devices", "op_implementations",
+             "kv_block_size", "ssm_chunk_size", "hc_sinkhorn_iters",
+             "precision_launches", "edge_dtypes", "kernel_dispatches",
+             "architecture_served_as"})
         for binding in FRAMEWORK_BINDINGS.values():
             self.assertFalse(hasattr(binding, "pipeline_wire"))
             self.assertFalse(hasattr(binding, "comm_cost"))
@@ -984,6 +993,11 @@ class TestLoaderNegativeCases(unittest.TestCase):
             content = content.replace("op_implementations:",
                                       "ssm_chunk_size: {from_config: [chunk_size]}\n"
                                       "op_implementations:")
+        # And the devices the framework runs on, required for the same
+        # reason (`FrameworkBinding.devices`); `cuda` is a sheet device.
+        if "devices:" not in content:
+            content = content.replace("op_implementations:",
+                                      "devices: [cuda]\nop_implementations:")
         (self.tmp / fname).write_text(content)
 
     def test_missing_naive_pattern_rejected(self):
@@ -1240,6 +1254,11 @@ class TestBindingLoaderNegativeCases(unittest.TestCase):
             content = content.replace("op_implementations:",
                                       "ssm_chunk_size: {from_config: [chunk_size]}\n"
                                       "op_implementations:")
+        # And the devices the framework runs on, required for the same
+        # reason (`FrameworkBinding.devices`); `cuda` is a sheet device.
+        if "devices:" not in content:
+            content = content.replace("op_implementations:",
+                                      "devices: [cuda]\nop_implementations:")
         (self.tmp / fname).write_text(content)
 
     def test_kernel_dispatches_are_explicit_and_do_not_enter_rewrite(self):
@@ -1583,7 +1602,7 @@ op_implementations:
     source_anchor: "src/stub.py:1"
     when:
       - { architectures: [A], phase: [decode] }
-      - { architectures: [B], device: [rocm] }
+      - { architectures: [B], activation_dtype: [f32] }
 """)
         binding = reload_framework_bindings(str(self.tmp))["good"]
         entry = binding.get("causal_conv1d")

@@ -1093,6 +1093,8 @@ def build_deployment_context(
     sig = parallel_signature(parallel)
     tp = 1 if parallel is None else parallel.tp_attention
     ep = 1 if parallel is None else parallel.ep_moe
+    if framework_binding is not None:
+        framework_binding.check_card(card)
     return DeploymentContext(
         framework=framework,
         framework_binding=framework_binding,
