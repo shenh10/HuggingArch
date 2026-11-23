@@ -48,7 +48,7 @@ import os
 import pathlib
 import sys
 import time
-from typing import Any
+from typing import Any, Callable
 
 from backend.fingerprint import engine_version
 from backend.measure.cache import WRITE_BEHIND
@@ -74,7 +74,7 @@ from backend.inference import gpu_specs
 from backend.inference.card import Card
 from backend.inference.parallel_sweep import (
     ALL_MODES,
-    DEFAULT_SWEEP_GPUS,
+    default_sweep_gpus,
     environment_cards,
 )
 from backend.inference.sweep_grid import (
@@ -100,8 +100,11 @@ def _gallery_gpus() -> list[str]:
 
 
 def _gpu_list(
-    *, gpus: list[str] | None, all_gpus: bool, default: list[str] | None = None,
+    *, gpus: list[str] | None, all_gpus: bool,
+    default: Callable[[], list[str]] | list[str] | None = None,
 ) -> list[str]:
+    """`default` may be a callable: the fallback series is the one the
+    framework runs on, and asking for it reads the spec sheet."""
     if all_gpus:
         # Module import (not `from ... import load_gpu_specs`) so test_warm's
         # `monkeypatch.setattr("backend.inference.gpu_specs.load_gpu_specs", ...)`
@@ -116,7 +119,7 @@ def _gpu_list(
                 seen.add(sku)
         return out
     if default:
-        return list(default)
+        return list(default() if callable(default) else default)
     return [GALLERY_LANDING_GPU]
 
 
@@ -199,7 +202,7 @@ def scaling_jobs(
 def scaling_walk_cards(gpus: list[str] | None) -> list[str]:
     """The walk card of every environment the Scaling series spans, in
     series order: the card each environment's canonical bundle is asked on."""
-    series = list(gpus or DEFAULT_SWEEP_GPUS)
+    series = list(gpus or default_sweep_gpus())
     return list(dict.fromkeys(environment_cards(gpu, series)[0] for gpu in series))
 
 
@@ -610,7 +613,7 @@ def main(argv: list[str] | None = None) -> int:
             model_params = _warm_model_facts()
         sweep_gpus = _gpu_list(
             gpus=args.gpus, all_gpus=args.all_gpus,
-            default=list(DEFAULT_SWEEP_GPUS),
+            default=default_sweep_gpus,
         )
         # The panel sends no gpu_skus; only an explicit --gpu narrows the
         # model-level answer. --all-gpus is the default series, already None.
