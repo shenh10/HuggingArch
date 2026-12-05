@@ -95,9 +95,10 @@ def _busy_card() -> Any:
     so no card idles at the rendezvous after being woken."""
     import torch
 
+    from .device import backend_named
     from .timing import _hold_cycles
     side = torch.cuda.Stream()
-    chunk = _hold_cycles(torch, 0.05)              # one 50 ms spin
+    chunk = _hold_cycles(backend_named("cuda"), 0.05)  # one 50 ms spin
     with torch.cuda.stream(side):
         for _ in range(int(_BUSY_S / 0.05)):
             torch.cuda._sleep(chunk)

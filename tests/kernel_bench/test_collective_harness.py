@@ -57,7 +57,7 @@ def _provider(kernel_impl: str):
 
 
 def _env(devices) -> Env:
-    return Env("2.9", True, "RTX 4090", "RTX-4090", 1008.0, sm="sm_89",
+    return Env("2.9", "cuda", "RTX 4090", "RTX-4090", 1008.0, sm="sm_89",
                libs={"torch": "2.9"}, library="torch", devices=devices)
 
 

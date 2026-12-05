@@ -118,8 +118,15 @@ def torch_dtype(name: str):
     """The one `str → torch.dtype` table for kernel_bench.
 
     Activation-width names only (`bf16` / `fp16` / `fp32` / the two
-    fp8s). Packed weight formats are not torch dtypes and must not
-    silently become bf16.
+    fp8s / `int8`). Packed weight formats are not torch dtypes and must
+    not silently become bf16.
+
+    `int8` is here on that same test and passes it: one element per byte
+    with `torch.int8` holding it exactly, like the fp8s and unlike int4 or
+    fp4, which pack two to a byte and have no torch dtype to be. Without
+    it an Ascend W8A8 cell could not even be given its operands — the
+    kernel ran, the provider served it, and the input generator refused
+    the dtype.
     """
     import torch
     table = {
@@ -128,6 +135,7 @@ def torch_dtype(name: str):
         "fp32": torch.float32,
         "fp8_e4m3": torch.float8_e4m3fn,
         "fp8_e5m2": torch.float8_e5m2,
+        "int8": torch.int8,
     }
     try:
         return table[str(name).lower()]
@@ -154,7 +162,13 @@ def _store_dtype(name: str):
     """
     import torch
     dt = _dtype(name)
-    return torch.bfloat16 if dt.is_floating_point and dt.itemsize < 2 else dt
+    # Too narrow to hold a reference value is a matter of WIDTH, not of
+    # float-ness: `torch.randn` into int8 truncates to the handful of
+    # integers near zero (-2..3, two thirds of them 0 — measured on a die),
+    # which is a degenerate operand that still produces a number. The test
+    # read `is_floating_point` only because fp8 was the one narrow format in
+    # the table; int8 joining it made the omission reachable.
+    return torch.bfloat16 if dt.itemsize < 2 else dt
 
 
 def _operand_dtype(inv: Invocation, name: str):
@@ -481,25 +495,37 @@ def _routed_source(inv: Invocation, device: str, gen: Any, tokens: int,
     moe_token_counts`, which is where a measured or declared load imbalance
     already lives): the row map is the routing, so a balanced cell and a
     skewed one are different gathers of the same width.
+
+    Every token appears the same number of times, give or take one, because
+    a router sends each token to exactly `topk` experts — the count is a
+    property of the routing rule, not a draw. Independent uniform picks
+    would instead be Poisson about that mean, and the tail is wide: at
+    8352 rows over 1024 tokens the mean is 8.16 and the fullest token
+    takes 18-22. That tail is not an abstraction a consumer can ignore —
+    a provider laying these rows out `[tokens, max_slots]`, as
+    `npu_moe_token_unpermute` requires, allocates and walks 2.7x the rows
+    the cell has, and the measurement comes back slow for a reason that
+    exists nowhere but in this generator. The sum is unchanged, so no
+    cross-check catches it.
+
+    So the counts are dealt out evenly and then shuffled: the same rows,
+    the same per-expert blocks, the same seeded generator, and the fullest
+    token now takes `ceil(routed / tokens)`.
     """
     import torch
-    counts = list(inv.moe_token_counts) or [routed]
-    out = torch.empty(routed, dtype=torch.int64, device=device)
-    at = 0
-    for count in counts:
-        if at >= routed:
-            break
-        take = min(int(count), routed - at)
-        if take:
-            out[at:at + take] = torch.randint(
-                0, max(1, tokens), (take,), device=device, dtype=torch.int64,
-                generator=gen)
-        at += take
-    if at < routed:                      # a cell whose counts under-fill the
-        out[at:] = torch.randint(        # padded buffer: the rest are padding
-            0, max(1, tokens), (routed - at,), device=device,
-            dtype=torch.int64, generator=gen)
-    return out
+    # Deal every token the same number of rows (the last few take one more
+    # when the total does not divide), then let the generator decide which
+    # row is whose. `randperm` is the one draw, so a cell's routing still
+    # varies with its seed.
+    #
+    # `moe_token_counts` is not read here any more and does not need to be:
+    # it blocks the rows BY EXPERT, and this answers which TOKEN each row
+    # came from. The per-expert blocking is a property of the row ORDER,
+    # which the shuffle leaves to the cell — the old loop walked those
+    # counts only to pick a different `randint` per block, which drew from
+    # the same distribution each time.
+    deal = torch.arange(routed, device=device, dtype=torch.int64) % max(1, tokens)
+    return deal[torch.randperm(routed, device=device, generator=gen)]
 
 
 def _moe_permute_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
@@ -3650,8 +3676,9 @@ register_ref("moe_topk_hash_sqrtsoftplus",
 
 def _indexer_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
     import torch
-    dt = _dtype(inv.dtype)
-    store_dt = torch.bfloat16 if dt.is_floating_point and dt.itemsize < 2 else dt
+    # `_store_dtype` states this rule once; restating it here is how the two
+    # drifted when the rule changed from float-ness to width.
+    store_dt = _store_dtype(inv.dtype)
     return {
         "q": torch.randn(*_shape(inv, "q"), dtype=store_dt, device=device, generator=gen),
         "k": torch.randn(*_shape(inv, "k"), dtype=_operand_dtype(inv, "k"),
@@ -3713,8 +3740,9 @@ def causal_block_max(scores: Any, block: int) -> Any:
 
 def _block_score_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
     import torch
-    dt = _dtype(inv.dtype)
-    store_dt = torch.bfloat16 if dt.is_floating_point and dt.itemsize < 2 else dt
+    # `_store_dtype` states this rule once; restating it here is how the two
+    # drifted when the rule changed from float-ness to width.
+    store_dt = _store_dtype(inv.dtype)
     return {
         "q": torch.randn(*_shape(inv, "q"), dtype=store_dt, device=device, generator=gen),
         "k": torch.randn(*_shape(inv, "k"), dtype=_operand_dtype(inv, "k"),
@@ -5317,6 +5345,23 @@ register_ref("conv2d", RefSpec(_conv2d_inputs, _conv2d_reference))
 # The bare collectives: one contiguous payload over a group
 # ---------------------------------------------------------------------------
 
+def _collective_rank_seeds(inv: Invocation, ranks: int):
+    """The draw each rank of this cell uses, or None on an unkeyed smoke.
+
+    Owned by `Invocation.seed_for_rank`. This module reads the method; it
+    does not mix `seed + rank` itself, so two ranks cannot disagree about
+    what the others held. The bytes a rank actually holds are not this
+    draw: they are rank 0's buffer turned by `comm.rank_tensor`, which is
+    what `comm.Group` applies (`RefSpec.per_rank`) and what the oracle
+    reduces. The seeds stay on the inputs so a rank can still name the
+    draw `seed_for_rank` would have made.
+    """
+    try:
+        return tuple(inv.seed_for_rank(r) for r in range(ranks))
+    except ValueError:
+        return None
+
+
 def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
     """One payload buffer, the group that moves it, and the group's spacing.
 
@@ -5341,16 +5386,29 @@ def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]
     0's turned by `comm.rank_tensor`, which is what lets the oracle below
     compute the exchange from rank 0's copy alone — and what keeps a launch
     that never communicated (on one process every collective is the
-    identity) from agreeing with it.
+    identity) from agreeing with it. `comm.Group` applies that turn after
+    this function, and only on the peers; a caller that already knows its
+    rank (the multi-host harness, one process per die) gets the turn here,
+    from `inv.rank`, so the two paths hold the same bytes.
     """
     import torch
     dims = _dims(inv)
+    ranks = int(dims["n_comm_ranks"])
+    payload = torch.randn(*_shape(inv, "payload"),
+                          dtype=_dtype(inv.dtype), device=device, generator=gen)
+    rank = int(inv.rank)
+    if rank:
+        from .comm import rank_tensor
+        payload = rank_tensor(payload, rank, ranks)
     out = {
-        "payload": torch.randn(*_shape(inv, "payload"),
-                               dtype=_dtype(inv.dtype), device=device, generator=gen),
-        "n_comm_ranks": int(dims["n_comm_ranks"]),
+        "payload": payload,
+        "n_comm_ranks": ranks,
         "n_comm_stride": int(dims["n_comm_stride"]),
+        "rank": rank,
     }
+    seeds = _collective_rank_seeds(inv, ranks)
+    if seeds is not None:
+        out["rank_seeds"] = seeds
     # Only what this signature's cell declares: the flat exchange's inputs
     # must not so much as LOOK at a routing axis, or every collective would
     # read dims its cell does not have
@@ -5363,38 +5421,60 @@ def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]
     return out
 
 
+def _canonical_payload(inputs: Dict[str, Any]):
+    """Rank 0's buffer, recovered when `payload` is already this rank's copy.
+
+    `rank_tensor` rolls by `rank * (n // world + 1)`. Rank 0's copy is the
+    buffer itself, so a reference asked on rank 0 — `comm.Group`'s
+    cross-check, and a caller that passed the canonical buffer with no
+    rank — is unchanged.
+    """
+    payload = inputs["payload"]
+    world = int(inputs["n_comm_ranks"])
+    rank = int(inputs.get("rank", 0) or 0)
+    if rank == 0 or payload.numel() <= 1:
+        return payload
+    n = payload.numel()
+    shift = (rank * (n // world + 1)) % n
+    return payload.reshape(-1).roll(-shift).reshape(payload.shape)
+
+
 def _ranks_payload(inputs: Dict[str, Any]) -> Tuple[int, int, list]:
     """(ranks, an equal share, every rank's flattened payload in fp32)."""
     from .comm import rank_tensor
-    world, p = int(inputs["n_comm_ranks"]), inputs["payload"]
-    return world, p.numel() // world, [
-        rank_tensor(p, r, world).reshape(-1).float() for r in range(world)]
+    canonical = _canonical_payload(inputs)
+    world = int(inputs["n_comm_ranks"])
+    return world, canonical.numel() // world, [
+        rank_tensor(canonical, r, world).reshape(-1).float() for r in range(world)]
 
 
 def _all_reduce_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with the sum of every rank's payload."""
+    """Every rank ends with the sum of every rank's payload."""
     _, _, flat = _ranks_payload(inputs)
     return sum(flat)
 
 
 def _all_gather_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with every rank's own shard (rank r's r-th), in order."""
+    """Every rank ends with every rank's own shard (rank r's r-th), in order."""
     import torch
     world, k, flat = _ranks_payload(inputs)
     return torch.cat([flat[r][r * k:(r + 1) * k] for r in range(world)])
 
 
 def _reduce_scatter_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with slice 0 of the sum."""
+    """This rank ends with its slice of the sum. Rank 0 keeps the first."""
     _, k, flat = _ranks_payload(inputs)
-    return sum(f[:k] for f in flat)
+    rank = int(inputs.get("rank", 0) or 0)
+    return sum(f[rank * k:(rank + 1) * k] for f in flat)
 
 
 def _all_to_all_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with slice 0 of every rank's payload, in rank order."""
+    """This rank ends with its slice of every rank's payload, in rank order.
+    Rank 0 keeps the first slice of each."""
     import torch
     _, k, flat = _ranks_payload(inputs)
-    return torch.cat([f[:k] for f in flat])
+    rank = int(inputs.get("rank", 0) or 0)
+    return torch.cat([f[rank * k:(rank + 1) * k] for f in flat])
 
 
 for _name, _reference in (("all_reduce", _all_reduce_reference),
@@ -5551,6 +5631,75 @@ def _hc_pre_gemm_reference(inputs: Dict[str, Any]) -> Any:
 
 register_ref("mhc_pre_gemm",
              RefSpec(_hc_pre_gemm_inputs, _hc_pre_gemm_reference))
+
+
+def _hc_pre_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
+    """The whole pre-mix's cell: the multi-copy residual, the mix
+    projection, and the affine of the split. `scale` and `base` are drawn
+    rather than set to the identity parameterisation the big fuse uses,
+    because this launch applies the Sinkhorn rounds to the result and a
+    degenerate cross-mix would make them a no-op — the rounds are an axis
+    of this cell and have to do their work."""
+    import torch
+    out = {
+        "residual": torch.randn(*_shape(inv, "residual"),
+                                dtype=_dtype(inv.dtype), device=device,
+                                generator=gen),
+        "fn": _hc_fn(inv, device, gen),
+        "scale": torch.rand(*_shape(inv, "scale"), dtype=torch.float32,
+                            device=device, generator=gen) + 0.5,
+        "base": 0.1 * torch.randn(*_shape(inv, "base"), dtype=torch.float32,
+                                  device=device, generator=gen),
+    }
+    out.update(_hc_scalars())
+    # The rounds the cell is keyed at, not the span's default: this axis is
+    # in the identity (`OpSignature.structural_axes`), so the oracle runs
+    # the count the row was measured at.
+    out["sinkhorn_repeat"] = int(inv.dims["sinkhorn_repeat"])
+    return out
+
+
+def hc_pre_mix(inputs: Dict[str, Any]) -> Any:
+    """The hyper-connection pre-mix, whole — vLLM-Ascend's `npu_hc_pre_v2`.
+
+    The chain the component walks as seven primitives, in fp32:
+
+        flat   = flatten(residual)
+        mixes  = fn @ rms_unscaled(flat)
+        pre, post, comb = split_sinkhorn(mixes, scale, base)
+        y      = Σ_c pre[c]·residual[c]
+
+    Returns the three tensors the launch publishes — the sublayer input and
+    the two coefficient sets — in the order the fused node's ports list
+    them. `pre` stays inside: it is consumed by the reduce on the last line
+    and no reader outside the launch has it.
+    """
+    residual = inputs["residual"].float()
+    flat = residual.reshape(residual.shape[0], -1)
+    mixes = hc_normalised_mixes(flat, inputs["fn"], float(inputs["rms_eps"]))
+    pre, post, comb = hc_split_coefficients(
+        mixes, inputs["scale"].float(), inputs["base"].float(),
+        int(residual.shape[-2]),
+        pre_eps=float(inputs["hc_pre_eps"]),
+        post_mult=float(inputs["hc_post_mult_value"]),
+        sinkhorn_eps=float(inputs["hc_sinkhorn_eps"]),
+        sinkhorn_iters=int(inputs["sinkhorn_repeat"]))
+    y = (residual * pre.unsqueeze(-1)).sum(dim=-2)
+    return y, post, comb
+
+
+def _hc_pre_reference(inputs: Dict[str, Any]) -> Any:
+    """The oracle's single tensor: the three outputs folded the way the
+    provider's `to_canonical` folds them, because `_cross_check` compares
+    one tensor and a launch that writes three has to put them side by
+    side to be checked at all (`quantise_activation` folds a pair the
+    same way)."""
+    import torch
+    y, post, comb = hc_pre_mix(inputs)
+    return torch.cat([y, post, comb.flatten(1)], dim=-1)
+
+
+register_ref("mhc_pre", RefSpec(_hc_pre_inputs, _hc_pre_reference))
 
 
 def _hc_big_fuse_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
