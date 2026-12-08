@@ -323,15 +323,18 @@ def pareto_front(points: List[dict], *, phase: str = "decode",
 
 
 def absences(points: Sequence[dict]) -> List[dict]:
-    """Why a group of points draws nothing: each refusal among them once,
-    with how many of its points it refused.
+    """Why a group of points is not all drawn: each refusal among them
+    once, with how many of its points it refused.
 
-    A line with no point is the chart's most confusing state — the reader
-    sees a layout the sweep enumerated, drawn nowhere, and cannot tell a
-    deployment that cannot serve from one nobody asked about. The refusals
-    are already on the points (`absent_point`); this is the group-level
-    reading of them, published beside an empty line rather than left for a
-    page to work out."""
+    An undrawn point is the chart's most confusing state — the reader sees
+    a layout the sweep enumerated, drawn nowhere, and cannot tell a
+    deployment that cannot serve from one nobody asked about. It is no
+    clearer when the line exists and stops early: a series along GPU count
+    whose higher degrees are refused just ends. So this is published
+    whenever a group holds a refusal, not only when it holds nothing else.
+    The refusals are already on the points (`absent_point`); this is the
+    group-level reading of them, rather than something left for a page to
+    work out."""
     counted: Dict[Tuple[str, str], int] = {}
     for p in points:
         if "refused" not in p:
@@ -780,11 +783,13 @@ def frontier_view(cloud: Sequence[dict], *, dims: Sequence[str],
             line = {"group": group,
                     "frontier": line_front(pts, group=group, dims=dims,
                                            phase=phase, track=track)}
-            # A line that draws nothing says why (`absences`): its points
-            # were refused, and the reader is owed the refusal rather than
-            # a missing line.
-            if not line["frontier"]:
-                line["absent"] = absences(pts)
+            # A line says why any of its points are missing (`absences`),
+            # not only a line that draws nothing: a line whose top half was
+            # refused ends without a word otherwise, which is the same
+            # unexplained gap one point lower.
+            absent = absences(pts)
+            if absent:
+                line["absent"] = absent
             out.append(line)
         return out, values
 
@@ -861,8 +866,12 @@ def line_view(cloud: Sequence[dict], *, dims: Sequence[str], x: str,
                     merged[d] = None
         drawn = [max(met[at], key=lambda p: p[gpu]) for at in sorted(met)]
         line = {"group": dict(zip(group_by, k, strict=True)), "points": drawn}
-        if not drawn:
-            line["absent"] = absences(pts)
+        # Said whenever a point of the group was refused, drawn or not: a
+        # line along GPU count that stops early because wider degrees were
+        # refused is exactly the unexplained gap `absences` exists for.
+        absent = absences(pts)
+        if absent:
+            line["absent"] = absent
         series.append(line)
     return {"series": series,
             "merged": [d for d in dims if d in merged],

@@ -781,6 +781,41 @@ def test_a_line_that_draws_nothing_carries_its_refusals():
     assert lines["dp_ep"]["absent"][0]["reason"] == "weights exceed usable HBM"
 
 
+def test_a_line_that_stops_early_carries_its_refusals():
+    """A non-empty line that still holds refused points publishes `absent`
+    in both `frontier_view` and `line_view`, with the count of points each
+    refusal took. Only a group with zero refusals omits the field."""
+    from backend.inference.frontier import line_view
+    coords = {name: 0 for name in POINT_DIMS}
+    cloud = [
+        _cloud_point("H100-SXM", "tp_ep", 8, 4096, "max", 64, 120.0),
+        absent_point({**coords, "gpu_sku": "H100-SXM", "context": 4096,
+                      "mode": "tp_ep", "num_gpus": 16, "layout": "TP16·EP16"},
+                     "card", "exceeds card domain"),
+        absent_point({**coords, "gpu_sku": "H100-SXM", "context": 4096,
+                      "mode": "tp_ep", "num_gpus": 32, "layout": "TP32·EP32"},
+                     "card", "exceeds card domain"),
+        _cloud_point("H100-SXM", "dp_ep", 8, 4096, "max", 32, 90.0),
+    ]
+    expected_absent = [
+        {"refused": "card", "reason": "exceeds card domain", "points": 2},
+    ]
+
+    by_mode = {s["group"]["mode"]: s for s in
+               frontier_view(cloud, dims=POINT_DIMS, fix={},
+                             group_by=["mode"])["series"]}
+    assert len(by_mode["tp_ep"]["frontier"]) == 1
+    assert by_mode["tp_ep"]["absent"] == expected_absent
+    assert "absent" not in by_mode["dp_ep"]
+
+    lines = {s["group"]["mode"]: s for s in
+             line_view(cloud, dims=POINT_DIMS, x="num_gpus", fix={},
+                       group_by=["mode"])["series"]}
+    assert [p["num_gpus"] for p in lines["tp_ep"]["points"]] == [8]
+    assert lines["tp_ep"]["absent"] == expected_absent
+    assert "absent" not in lines["dp_ep"]
+
+
 def test_a_deployment_that_serves_no_request_is_an_absent_point():
     """A layout whose weights do not fit is legal — the layout walk accepts
     it — so it is not a refused degree; it simply has no rung, and a rung is

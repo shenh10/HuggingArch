@@ -908,8 +908,10 @@ type CloudView = {
     group: Partial<Record<CloudDim, CloudValue>>;
     frontier?: ParFrontierPt[];
     points?: ParFrontierPt[];
-    /** Why this line drew nothing (`frontier.absences`): every point of it
-     *  was refused. Present only on a line with no point. */
+    /** Why points of this line are not drawn (`frontier.absences`), with
+     *  how many each refusal took. Present whenever the line holds a
+     *  refused point — a line can be half drawn, and the half that is not
+     *  is owed the same reason an empty line is. */
     absent?: { refused: string; reason: string; points: number }[];
   }[];
   /** Each card's front over every line drawn, where the view was asked
@@ -1291,24 +1293,28 @@ function ThroughputSection({
   const groups = (view?.series || [])
     .map((s) => ({ group: s.group, points: s.frontier ?? s.points ?? [] }))
     .filter((s) => s.points.length);
-  // The lines the view drew NOTHING for, each with the refusal that
-  // emptied it. A deployment the sweep enumerated and could not serve used
-  // to be simply missing from the chart, which reads exactly like a
-  // deployment nobody asked about; the cloud now carries the refusal
-  // (`point_cloud.parallel_records`) and the view groups it
-  // (`frontier.absences`), so this says it. Grouped by the reason, since a
-  // card that cannot hold the weights refuses every degree with the same
-  // sentence.
-  const absentByReason = new Map<string, string[]>();
+  // Every refusal the view carries, named by the line it is on — whether
+  // that line drew nothing or stopped early. A deployment the sweep
+  // enumerated and could not serve used to be simply missing from the
+  // chart, which reads exactly like a deployment nobody asked about; the
+  // cloud carries the refusal (`point_cloud.parallel_records`) and the
+  // view groups it (`frontier.absences`), so this says it. Saying it only
+  // for the empty lines left the commonest shape silent: a line along GPU
+  // count holds every degree, so when the degrees past the card's NVLink
+  // domain are refused the line is non-empty and just ends. Grouped by the
+  // reason, since a card that cannot hold the weights refuses every degree
+  // with the same sentence.
+  const absentByReason = new Map<string, { names: string[]; points: number }>();
   for (const s of view?.series || []) {
-    if ((s.frontier ?? s.points ?? []).length || !s.absent?.length) continue;
+    if (!s.absent?.length) continue;
     const name = [s.group.layout ?? (s.group.mode != null
       ? cloudLabel("mode", s.group.mode) : null), s.group.gpu_sku]
       .filter((v) => v != null).map(String).join(" · ");
     for (const a of s.absent) {
-      if (!absentByReason.has(a.reason)) absentByReason.set(a.reason, []);
-      const named = absentByReason.get(a.reason);
-      if (named && !named.includes(name)) named.push(name);
+      let at = absentByReason.get(a.reason);
+      if (!at) absentByReason.set(a.reason, at = { names: [], points: 0 });
+      if (!at.names.includes(name)) at.names.push(name);
+      at.points += a.points;
     }
   }
   // Cards tell lines apart by colour; with one card on the chart, the
@@ -1512,10 +1518,10 @@ function ThroughputSection({
   const empty = failed ? `view load failed: ${failed}` : view ? "No layout serves these held values on these GPUs." : "Loading…";
   const absentNote = absentByReason.size ? (
     <div data-absent-lines className="mt-1 text-11 text-gray-500 space-y-0.5">
-      {[...absentByReason].map(([reason, names]) => (
+      {[...absentByReason].map(([reason, at]) => (
         <div key={reason} data-absent-reason>
-          <span className="text-gray-700">{names.join(", ")}</span>
-          {`: not drawn — ${reason}`}
+          <span className="text-gray-700">{at.names.join(", ")}</span>
+          {`: ${at.points} point${at.points === 1 ? "" : "s"} not drawn — ${reason}`}
         </div>
       ))}
     </div>
