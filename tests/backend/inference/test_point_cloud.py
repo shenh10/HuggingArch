@@ -849,3 +849,9 @@ def test_a_deployment_that_serves_no_request_is_an_absent_point():
          "sol": {"max_batch_per_gpu": 0, "infeasibility_reason": reason}}]}}])
     assert record.refusal == "capacity"
     assert record.reason == reason
+
+    # Missing producer reason must fail loud rather than inventing fallback text.
+    with pytest.raises(ValueError, match="infeasibility_reason"):
+        list(parallel_records(plan, [{"cards": {"H100-SXM": [
+            {"context": 4096, "ladder": [],
+             "sol": {"max_batch_per_gpu": 0}}]}}]))

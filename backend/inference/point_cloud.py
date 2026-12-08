@@ -269,15 +269,26 @@ def parallel_records(plan: Any, results: Sequence[Any]
                     # hang a point on — and used to leave the chart with no
                     # line and no reason, which is the absence
                     # `frontier.absent_point` exists to prevent. The verdict
-                    # is already stated by the card that computed it
+                    # is the card's, stated where it was computed
                     # (`capacity.CapacityCeilings.infeasibility_reason`:
                     # weights over usable HBM, or no room for one request's
-                    # cache); it is published here rather than re-derived.
+                    # cache), and published here rather than re-derived.
+                    # There is always one: a ceiling above zero yields the
+                    # `max` rung at least (`parallel_sweep.decode_rungs`),
+                    # so no rungs means a ceiling of zero, which is exactly
+                    # the state that carries the reason. A sentence invented
+                    # here instead would read as the producer's own and
+                    # cover for the day it stops stating one.
+                    reason = sol.get("infeasibility_reason")
+                    if not reason:
+                        raise ValueError(
+                            f"{gpu} at context {context} priced no decode "
+                            f"rung and states no reason "
+                            f"(`infeasibility_reason`); a cloud point's "
+                            f"absence is the producer's answer, not this "
+                            f"reader's")
                     yield CloudRecord.unanswered(
-                        at(gpu, context), "capacity",
-                        str(sol.get("infeasibility_reason")
-                            or "this deployment serves no request at this "
-                               "context"))
+                        at(gpu, context), "capacity", str(reason))
                     continue
                 for point in ladder:
                     phases = dict(point.get("phases") or {})
