@@ -746,3 +746,71 @@ def test_a_layout_name_is_one_deployment():
                                        tp_moe_expert=8)) == "TP8"
     assert layout_label(ParallelConfig(tp_attention=2, tp_dense_ffn=2,
                                        dp_attention=4, ep_moe=8)) == "TP2·EP8·DP4"
+
+
+def test_a_line_that_draws_nothing_carries_its_refusals():
+    """A layout the sweep enumerated and could not serve is not the same
+    state as one nobody asked about, and on a chart they look identical: a
+    missing line. So a group whose every point is absent publishes the
+    refusals (`frontier.absences`), and a group that drew something does
+    not carry the field at all."""
+    from backend.inference.frontier import line_view
+    coords = {name: 0 for name in POINT_DIMS}
+    served = _cloud_point("H100-SXM", "tp_ep", 32, 4096, "max", 64, 120.0)
+    cloud = [
+        served,
+        absent_point({**coords, "gpu_sku": "H100-SXM", "context": 4096,
+                      "mode": "dp_ep", "num_gpus": 32, "layout": "EP32·DP32"},
+                     "capacity", "weights exceed usable HBM"),
+        absent_point({**coords, "gpu_sku": "H100-SXM", "context": 4096,
+                      "mode": "dp_ep", "num_gpus": 64, "layout": "EP64·DP64"},
+                     "capacity", "weights exceed usable HBM"),
+    ]
+    by_mode = {s["group"]["mode"]: s for s in
+               frontier_view(cloud, dims=POINT_DIMS, fix={},
+                             group_by=["mode"])["series"]}
+    assert "absent" not in by_mode["tp_ep"]
+    # One refusal, both degrees of it, named once.
+    assert by_mode["dp_ep"]["absent"] == [
+        {"refused": "capacity", "reason": "weights exceed usable HBM",
+         "points": 2}]
+    lines = {s["group"]["mode"]: s for s in
+             line_view(cloud, dims=POINT_DIMS, x="num_gpus", fix={},
+                       group_by=["mode"])["series"]}
+    assert lines["dp_ep"]["points"] == []
+    assert lines["dp_ep"]["absent"][0]["reason"] == "weights exceed usable HBM"
+
+
+def test_a_deployment_that_serves_no_request_is_an_absent_point():
+    """A layout whose weights do not fit is legal — the layout walk accepts
+    it — so it is not a refused degree; it simply has no rung, and a rung is
+    what a decode point is made of. It must still reach the cloud: the
+    capacity verdict the card computed (`infeasibility_reason`) is published
+    as an absent point rather than dropped with the empty ladder."""
+    from backend.inference.point_cloud import parallel_records
+
+    class _Plan:
+        cells = ()
+        contexts = (4096,)
+        gpu_skus = ("H100-SXM",)
+        requested_batch_key = "max"
+
+        def coordinates(self, parallel, gpu, *, context, batch_key):
+            return {name: 0 for name in POINT_DIMS} | {
+                "gpu_sku": gpu, "context": context, "batch_key": batch_key,
+                "layout": "EP32·DP32", "mode": "dp_ep", "num_gpus": 32}
+
+    class _Cell:
+        x = 32
+        modes = ("dp_ep",)
+        parallel = ParallelConfig(dp_attention=32, ep_moe=32)
+
+    plan = _Plan()
+    plan.cells = (_Cell(),)
+    reason = ("weights (147.81 GiB) exceed usable HBM (72.00 GiB) on "
+              "H100-SXM at this parallel config.")
+    (record,) = parallel_records(plan, [{"cards": {"H100-SXM": [
+        {"context": 4096, "ladder": [],
+         "sol": {"max_batch_per_gpu": 0, "infeasibility_reason": reason}}]}}])
+    assert record.refusal == "capacity"
+    assert record.reason == reason

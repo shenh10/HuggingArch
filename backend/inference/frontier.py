@@ -322,6 +322,27 @@ def pareto_front(points: List[dict], *, phase: str = "decode",
     return front
 
 
+def absences(points: Sequence[dict]) -> List[dict]:
+    """Why a group of points draws nothing: each refusal among them once,
+    with how many of its points it refused.
+
+    A line with no point is the chart's most confusing state — the reader
+    sees a layout the sweep enumerated, drawn nowhere, and cannot tell a
+    deployment that cannot serve from one nobody asked about. The refusals
+    are already on the points (`absent_point`); this is the group-level
+    reading of them, published beside an empty line rather than left for a
+    page to work out."""
+    counted: Dict[Tuple[str, str], int] = {}
+    for p in points:
+        if "refused" not in p:
+            continue
+        key = (str(p["refused"]), str(p.get("reason") or ""))
+        counted[key] = counted.get(key, 0) + 1
+    return [{"refused": refusal, "reason": reason, "points": n}
+            for (refusal, reason), n in
+            sorted(counted.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+
 #: The one coordinate a line may move ALONG: a deployment's batch ladder.
 #: Between two of its rungs the same deployment is running at a batch
 #: between them, which is why a curve may be read between its points at
@@ -762,6 +783,8 @@ def frontier_view(cloud: Sequence[dict], *, dims: Sequence[str],
             # A line that draws nothing says why (`absences`): its points
             # were refused, and the reader is owed the refusal rather than
             # a missing line.
+            if not line["frontier"]:
+                line["absent"] = absences(pts)
             out.append(line)
         return out, values
 
@@ -836,9 +859,11 @@ def line_view(cloud: Sequence[dict], *, dims: Sequence[str], x: str,
                         if held is None or v in held}
                 if len(seen) > 1:
                     merged[d] = None
-        series.append({"group": dict(zip(group_by, k, strict=True)),
-                       "points": [max(met[at], key=lambda p: p[gpu])
-                                  for at in sorted(met)]})
+        drawn = [max(met[at], key=lambda p: p[gpu]) for at in sorted(met)]
+        line = {"group": dict(zip(group_by, k, strict=True)), "points": drawn}
+        if not drawn:
+            line["absent"] = absences(pts)
+        series.append(line)
     return {"series": series,
             "merged": [d for d in dims if d in merged],
             **_view_payload(cloud, dims=dims, values=values, phase=phase,

@@ -908,6 +908,9 @@ type CloudView = {
     group: Partial<Record<CloudDim, CloudValue>>;
     frontier?: ParFrontierPt[];
     points?: ParFrontierPt[];
+    /** Why this line drew nothing (`frontier.absences`): every point of it
+     *  was refused. Present only on a line with no point. */
+    absent?: { refused: string; reason: string; points: number }[];
   }[];
   /** Each card's front over every line drawn, where the view was asked
    *  for it (`envelope_by`). */
@@ -1288,6 +1291,26 @@ function ThroughputSection({
   const groups = (view?.series || [])
     .map((s) => ({ group: s.group, points: s.frontier ?? s.points ?? [] }))
     .filter((s) => s.points.length);
+  // The lines the view drew NOTHING for, each with the refusal that
+  // emptied it. A deployment the sweep enumerated and could not serve used
+  // to be simply missing from the chart, which reads exactly like a
+  // deployment nobody asked about; the cloud now carries the refusal
+  // (`point_cloud.parallel_records`) and the view groups it
+  // (`frontier.absences`), so this says it. Grouped by the reason, since a
+  // card that cannot hold the weights refuses every degree with the same
+  // sentence.
+  const absentByReason = new Map<string, string[]>();
+  for (const s of view?.series || []) {
+    if ((s.frontier ?? s.points ?? []).length || !s.absent?.length) continue;
+    const name = [s.group.layout ?? (s.group.mode != null
+      ? cloudLabel("mode", s.group.mode) : null), s.group.gpu_sku]
+      .filter((v) => v != null).map(String).join(" · ");
+    for (const a of s.absent) {
+      if (!absentByReason.has(a.reason)) absentByReason.set(a.reason, []);
+      const named = absentByReason.get(a.reason);
+      if (named && !named.includes(name)) named.push(name);
+    }
+  }
   // Cards tell lines apart by colour; with one card on the chart, the
   // other dimension takes the colour instead (contexts their own scale).
   // Lines by deployment on one card: each its own colour and legend entry —
@@ -1487,6 +1510,16 @@ function ThroughputSection({
     + (drawnForm === "frontier" ? " Click a line to highlight it (again, or Esc, to clear)." : "")
     + (onApply ? " Click a point to apply it." : "");
   const empty = failed ? `view load failed: ${failed}` : view ? "No layout serves these held values on these GPUs." : "Loading…";
+  const absentNote = absentByReason.size ? (
+    <div data-absent-lines className="mt-1 text-11 text-gray-500 space-y-0.5">
+      {[...absentByReason].map(([reason, names]) => (
+        <div key={reason} data-absent-reason>
+          <span className="text-gray-700">{names.join(", ")}</span>
+          {`: not drawn — ${reason}`}
+        </div>
+      ))}
+    </div>
+  ) : null;
   const pastNote = past ? (
     <div data-context-limit className="mt-1 text-11 text-amber-700">
       Some points are past the model's published max context; they extrapolate beyond what the model serves.
@@ -1656,7 +1689,7 @@ function ThroughputSection({
     // rule under it is KV storage's — the panel is one card, not three
     // stacked fragments with a band of nothing between them.
     <div id="infer-throughput">
-      {header}{chart}{pastNote}{measuredOn ? <MeasuredRule /> : null}
+      {header}{chart}{absentNote}{pastNote}{measuredOn ? <MeasuredRule /> : null}
       <LadderNotes byMode={byMode} />
     </div>
   );

@@ -260,9 +260,26 @@ def parallel_records(plan: Any, results: Sequence[Any]
                 # one. That a prefill line along the decode batch would be
                 # flat is then the cloud's own answer (`frontier.view_forms`),
                 # not a rule a consumer remembers.
-                prefill = ((card.get("sol") or {}).get("phases")
-                           or {}).get("prefill")
-                for point in card.get("ladder") or ():
+                sol = card.get("sol") or {}
+                prefill = (sol.get("phases") or {}).get("prefill")
+                ladder = card.get("ladder") or ()
+                if not ladder:
+                    # A rung is the unit a decode point is made of, so a
+                    # deployment that serves no request here has nothing to
+                    # hang a point on — and used to leave the chart with no
+                    # line and no reason, which is the absence
+                    # `frontier.absent_point` exists to prevent. The verdict
+                    # is already stated by the card that computed it
+                    # (`capacity.CapacityCeilings.infeasibility_reason`:
+                    # weights over usable HBM, or no room for one request's
+                    # cache); it is published here rather than re-derived.
+                    yield CloudRecord.unanswered(
+                        at(gpu, context), "capacity",
+                        str(sol.get("infeasibility_reason")
+                            or "this deployment serves no request at this "
+                               "context"))
+                    continue
+                for point in ladder:
                     phases = dict(point.get("phases") or {})
                     if prefill:
                         phases["prefill"] = prefill
