@@ -82,6 +82,8 @@ def test_an_absent_point_states_every_coordinate_and_a_closed_reason():
                      "capacity", "missing")
     with pytest.raises(ValueError, match="unknown point refusal"):
         absent_point(coords, "somewhere_else", "not a vocabulary word")
+    with pytest.raises(ValueError, match="unknown point refusal"):
+        absent_point(coords, "not_enumerated", "no producer writes this word")
 
 
 def test_a_served_point_also_states_every_coordinate():

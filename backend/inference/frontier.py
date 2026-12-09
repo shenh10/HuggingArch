@@ -43,8 +43,20 @@ POINT_FIXES: Mapping[str, Tuple[str, ...]] = {"layout": ("mode", "num_gpus")}
 #: Why a grid point has no values. `beyond_max_context` is not here: the
 #: existing chart extrapolates past a model's published context and flags it,
 #: so those points still have values.
+#:
+#: Four words, one per OWNER of the answer; there was a fifth,
+#: `not_enumerated`, which no producer ever wrote — a word in the vocabulary
+#: that nothing can say is a branch every reader has to carry and no writer
+#: can reach.
+#:
+#: Which word fits which refusal: `layout` is the DEPLOYMENT's refusal (a
+#: cached prefix it does not model, a sequence cut that does not divide it) —
+#: the same answer on every card; `card` is the CARD's (it lists no peak for a
+#: format the step computes in, or cannot deploy the layout) — the same answer
+#: at every context; `capacity` is the pair's, at this context (the weights or
+#: the cache do not fit).
 PointRefusal = Literal[
-    "layout", "capacity", "card", "not_enumerated", "error",
+    "layout", "capacity", "card", "error",
 ]
 POINT_REFUSALS: Tuple[str, ...] = get_args(PointRefusal)
 
