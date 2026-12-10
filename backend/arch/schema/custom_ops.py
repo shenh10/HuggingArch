@@ -156,8 +156,26 @@ class CustomOpSpec(BaseModel):
         return operands[0] if operands else ()
 
     @property
-    def alt_shape_in(self) -> Tuple:
-        return ()  # a YAML op has no alternate-rank signatures
+    def declared_forms(self) -> Tuple[Tuple[Tuple[Any, ...], ...], ...]:
+        """The one form a YAML op accepts — its `signature:`.
+
+        The same question `OpSpec.declared_forms` answers, so the reader that
+        chooses which form describes a node (`signature_for`) asks one
+        attribute whichever kind it was handed. That reader used to ask
+        `shape_in`, which is this op's FIRST OPERAND only, so a YAML op
+        declaring three operands was described by a form naming one, and a
+        law reading the third operand's axes off it found none.
+
+        This REPLACES an `alt_shape_in -> ()` here. A YAML op has no
+        alternate-rank form, and so long as it answered that question a
+        reader could still write `(spec.shape_in, *spec.alt_shape_in)`, which
+        typechecks, runs, and names one operand of a YAML op that declared
+        several. The alternates are an `OpSpec` field, read there by
+        `OpSpec.declared_forms`; they are not a question to ask a
+        declaration.
+        """
+        operands = self.operand_shapes
+        return (operands,) if operands else ()
 
     @property
     def permute_to(self) -> Optional[Tuple[int, ...]]:

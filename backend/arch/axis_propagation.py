@@ -587,8 +587,14 @@ def signature_for(spec, node, rank_out: Optional[int],
     wired = tuple(_input_rank(node, index, in_ranks)
                   for index in range(count))
     fitting = []
-    for candidate in (spec.shape_in or (),
-                      *tuple(spec.alt_shape_in or ())):
+    # The forms are the DECLARATION's to list (`OpSpec.declared_forms` /
+    # `CustomOpSpec.declared_forms`): the primary one and each further rank,
+    # each already decoded out of the kind's own encoding. Reading `shape_in`
+    # here instead described a YAML op by its FIRST OPERAND alone, because
+    # that is what `shape_in` is on that kind. `((),)` when an op declares no
+    # form at all, so a permutation still reaches the branch that reads its
+    # call site's `axes`.
+    for candidate in (spec.declared_forms or ((),)):
         sig = _signature_from_template(spec, node, rank_out, candidate)
         if sig is None:
             continue
@@ -626,7 +632,12 @@ def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
 
 
 def _signature_from_template(spec, node, rank_out, raw):
-    """One candidate template's signature, or None when it does not fit."""
+    """One declared form's signature, or None when it does not fit.
+
+    `raw` arrives already decoded — per-operand label tuples, from the
+    declaration's `declared_forms` — so the `shape_in` encoding is not read
+    a second time here.
+    """
     if not raw and _shape_kind(spec) is ShapeKind.PERMUTE:
         # A permutation's mapping is already fully declared — by `axes` at the
         # call site. `transpose` therefore carries no template of its own, and
@@ -639,12 +650,10 @@ def _signature_from_template(spec, node, rank_out, raw):
         perm = tuple(node.axes or spec.permute_to or ())
         if not perm:
             return None
-        raw = tuple(f"a{i}" for i in range(len(perm)))
+        raw = (tuple(f"a{i}" for i in range(len(perm))),)
     if not raw:
         return None
-    templates = (tuple(tuple(str(x) for x in t) for t in raw)
-                 if all(isinstance(t, (list, tuple)) for t in raw)
-                 else (tuple(str(x) for x in raw),))
+    templates = tuple(tuple(str(x) for x in t) for t in raw)
     if any(not t or any(not lbl.isidentifier() for lbl in t) for t in templates):
         return None
     in0 = templates[0]
@@ -1275,15 +1284,16 @@ def edge_consistency_errors(op, node, in_shapes,
     to rank 4. Checking those would be nothing but false positives.
 
     WHICH declaration an operand is checked against is `signature_for`'s
-    answer, not a reading of `shape_in` taken here. An op declares its
-    operands across `shape_in` AND `alt_shape_in` — the score ops' optional
-    selection lives in the latter, at the two ranks it comes at — and this
-    loop walked `shape_in` alone, so the selection's rank was checked
-    nowhere: a selection at a rank no form declares reached the layout law
-    four hundred lines into the walk and came out as a ValueError there,
-    which is the shape of bug this gate exists to name. When no declared
-    form describes a node wired like this one, that IS the finding; the
-    declarations are the only statement of what may arrive.
+    answer — the one reader that chooses among an op's declared forms — not
+    a reading of the declaration taken here. An op declares its operands
+    across `shape_in` AND `alt_shape_in` (the score ops' optional selection
+    lives only in the latter, at the two ranks it comes at), and this loop
+    used to enumerate the operands itself, so the selection's rank was
+    checked nowhere: a selection at a rank no form declares reached the
+    layout law four hundred lines into the walk and came out as a ValueError
+    there, which is the shape of bug this gate exists to name. When no
+    declared form describes a node wired like this one, that IS the finding;
+    the declarations are the only statement of what may arrive.
 
     It used to be a name list kept here, which meant the two readings of
     `shape_in` were distinguished nowhere the op could see, and an attention
@@ -1292,8 +1302,8 @@ def edge_consistency_errors(op, node, in_shapes,
     spec = _lookup(op)
     if spec is None or not spec.input_rank_is_exact:
         return []
-    if not spec.shape_in and not spec.alt_shape_in:
-        # An op with no input template declares no rank to check against.
+    if not spec.declared_forms:
+        # An op with no operand form declares no rank to check against.
         return []
     in_ranks = tuple(len(shape) for shape in in_shapes)
     sig = signature_for(spec, node, rank_out, in_ranks)

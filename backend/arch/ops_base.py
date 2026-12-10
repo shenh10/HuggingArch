@@ -636,6 +636,26 @@ RECURRENT_FAMILY = "recurrent"
 LAYOUT_FAMILIES = (LINEAR_FAMILY, RECURRENT_FAMILY)
 
 
+def decoded_operands(raw: Any) -> Tuple[Tuple[Any, ...], ...]:
+    """One declared form's per-operand axis labels, out of `shape_in`'s
+    encoding: a flat tuple of axis names for one operand, a tuple of those
+    for two or more.
+
+    ONE decoder of that encoding, because it is one op's way of writing one
+    fact and every reader wants the same thing out of it: `operand_shapes`
+    asks it of the primary form and `declared_forms` of each further form
+    `alt_shape_in` carries. A nested form counts whether it was written as
+    tuples or lists — the discriminant used to be `tuple` alone in one
+    reader while every other took either, and a law finding a tagged axis
+    through that one saw a single operand where the op declared several.
+    """
+    if not raw:
+        return ()
+    if isinstance(raw[0], (tuple, list)):
+        return tuple(tuple(shape) for shape in raw)
+    return (tuple(raw),)
+
+
 def unnamed_label_gap(operand_shapes: Sequence[Sequence[Any]],
                       labels: Iterable[str], what: str) -> Optional[str]:
     """Labels that name no axis of any operand, as one sentence, or None.
@@ -808,7 +828,13 @@ class OpView(Protocol):
     is_buffer: bool
     processor_step: Optional[str]
     tensors: Tuple
-    alt_shape_in: Tuple
+    #: every form of operands the op accepts, each decoded out of the kind's
+    #: own encoding. This is what a reader choosing among an op's forms asks,
+    #: and it replaces `alt_shape_in` as a member: the alternate ranks are an
+    #: `OpSpec` field that `OpSpec.declared_forms` reads, and while a YAML op
+    #: answered `alt_shape_in -> ()` a reader could still assemble the list
+    #: itself and name one operand of an op that declared several.
+    declared_forms: Tuple[Tuple[Tuple[Any, ...], ...], ...]
     permute_to: Optional[Tuple[int, ...]]
 
 
@@ -1733,23 +1759,42 @@ class OpSpec:
 
         `shape_in` encodes one input as a flat tuple of axis names and two or
         more as a tuple of those, so asking what any one operand's labels are
-        requires knowing the encoding. Decoded here, once: a law reading a
-        declaration to find an axis it must place — the recurrent family's —
-        asks this and never meets the encoding. Empty for an op that declares
-        no template (a view, taking whatever arrives). `alt_shape_in` carries
-        the further ranks the same op accepts; this is its primary form.
-
-        A nested template counts whether it was written as tuples or lists:
-        the discriminant used to be `tuple` alone here while every other
-        reader of this encoding took either, and a law that now finds a
-        tagged axis through this would have seen one operand where an op
-        declared several.
+        requires knowing the encoding. Decoded by `decoded_operands`, once: a
+        law reading a declaration to find an axis it must place — the
+        recurrent family's — asks this and never meets the encoding. Empty
+        for an op that declares no template (a view, taking whatever
+        arrives). This is the op's PRIMARY form; `declared_forms` is every
+        form it accepts, this one first.
         """
-        if not self.shape_in:
-            return ()
-        if isinstance(self.shape_in[0], (tuple, list)):
-            return tuple(tuple(shape) for shape in self.shape_in)
-        return (tuple(self.shape_in),)
+        return decoded_operands(self.shape_in)
+
+    @property
+    def declared_forms(self) -> Tuple[Tuple[Tuple[Any, ...], ...], ...]:
+        """Every form of operands this op accepts, its primary form first.
+
+        An op applied at more than one rank declares the further forms in
+        `alt_shape_in`, each in `shape_in`'s own encoding, and the optional
+        third operand of a score lives only there. So "what may arrive at
+        this op" is the primary form AND those — which four readers each
+        used to spell out for themselves, concatenating the two fields and
+        decoding the encoding again on the way (`signature_for`, the rank
+        gate, `eval.program._port_takes`, `schema.spec._op_port_signatures`).
+        Asked here, that is one list in one shape, and a reader that chooses
+        among the forms — `signature_for`, the one answer to "which form
+        describes this node" — never meets either the concatenation or the
+        encoding.
+
+        Both declaration kinds answer it (`CustomOpSpec.declared_forms` is
+        its `signature:`, the one form a YAML op has), so the chooser asks
+        one attribute whichever kind it was handed. An op that declares no
+        form at all answers empty: `transpose`'s mapping is its call site's
+        `axes` and there is no template to restate.
+        """
+        return tuple(
+            form for form in (self.operand_shapes,
+                              *(decoded_operands(alt)
+                                for alt in (self.alt_shape_in or ())))
+            if form)
 
     def arity(self) -> int:
         """How many inputs it reads.

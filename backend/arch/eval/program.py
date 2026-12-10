@@ -1573,19 +1573,16 @@ class Program:
         """Each signature `node`'s op declares for input `index`, as the
         axis values its own dims give; an axis the node binds no value to is
         a type variable (`identity`'s `in`, `B`, `s_ctx`) and stands as
-        None. Empty when the op declares none there."""
-        decl = node.declaration
-        templates = [OpRef.resolve(node.op, self).shape_in_template,
-                     *(decl.alt_shape_in or ()
-                       if isinstance(decl, OpSpec) else ())]
+        None. Empty when the op declares none there.
+
+        The forms are the declaration's to list (`declared_forms`), both
+        kinds in one answer: concatenating `shape_in` with `alt_shape_in` and
+        decoding the encoding here needed an `isinstance(decl, OpSpec)` probe
+        to know which fields the kind even had."""
         bound = {**(node.dims or {}),
                  **({"dim": node.dim} if node.dim is not None else {})}
         out = []
-        for template in templates:
-            if not template:
-                continue
-            ports = (template if isinstance(template[0], (list, tuple))
-                     else (template,))
+        for ports in OpRef.resolve(node.op, self).spec.declared_forms:
             if index >= len(ports):
                 continue
             out.append(tuple(

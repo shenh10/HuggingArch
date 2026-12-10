@@ -682,6 +682,61 @@ class TestRewrittenAxisBounds(unittest.TestCase):
         self.assertEqual(rank4.ins[0], ("B", "n_heads", "s_ctx", "in_a"))
 
 
+class TestTheFormsAreTheDeclarationsToList(unittest.TestCase):
+    """Which forms an op accepts is the declaration's own answer, in one
+    shape for both kinds (`declared_forms`).
+
+    The chooser (`signature_for`) used to concatenate `shape_in` with
+    `alt_shape_in` and decode the encoding itself, and `shape_in` on a YAML
+    op is its FIRST OPERAND ONLY (`CustomOpSpec.shape_in`). So a YAML op
+    declaring three operands was described by a form naming one, and a law
+    reading the third operand's axes off that found none.
+    """
+
+    DESC = ("a probe op: it cannot be decomposed into registered primitives, "
+            "it exists to be handed to the form chooser")
+
+    def _yaml_score(self):
+        from backend.arch.schema.custom_ops import CustomOpSpec
+        return CustomOpSpec(
+            signature={"q": ["B", "n_heads", "s_query", "d_head"],
+                       "k": ["B", "n_heads", "s_query", "d_head"],
+                       "sel": ["B", "s_query", "k"]},
+            shape_kind="preserve", couples_on=[], description=self.DESC)
+
+    def test_a_yaml_op_is_described_by_every_operand_it_declares(self):
+        from backend.arch.axis_propagation import signature_for
+        spec = self._yaml_score()
+        self.assertEqual(len(spec.operand_shapes), 3)
+        sig = signature_for(spec, _Node(4, in_ranks=(4, 4, 3)), 4, (4, 4, 3))
+        self.assertIsNotNone(sig)
+        self.assertEqual(len(sig.ins), 3)
+        self.assertEqual(sig.ins[2], ("B", "s_query", "k"))
+
+    def test_both_kinds_list_their_forms_the_same_way(self):
+        from backend.arch.ops import OP_REGISTRY
+        # A registered op: its primary form, then each alternate rank, every
+        # one of them a tuple per operand.
+        forms = OP_REGISTRY["dsa_attention_score"].declared_forms
+        self.assertEqual([[len(one) for one in form] for form in forms],
+                         [[4, 4], [4, 4, 3], [4, 4, 4]])
+        # A YAML op: the one form its `signature:` is, in the same shape.
+        self.assertEqual(self._yaml_score().declared_forms,
+                         (self._yaml_score().operand_shapes,))
+
+    def test_an_op_declaring_no_form_still_reads_its_call_site(self):
+        """`transpose` carries no template on purpose — its mapping is the
+        call site's `axes` — so "no declared form" must stay a form the
+        chooser is offered rather than nothing to iterate."""
+        from backend.arch.axis_propagation import signature_for
+        from backend.arch.ops import OP_REGISTRY
+        spec = OP_REGISTRY["transpose"]
+        self.assertEqual(spec.declared_forms, ())
+        sig = signature_for(spec, _Node(2, axes=[1, 0], in_ranks=(2,)), 2, (2,))
+        self.assertIsNotNone(sig)
+        self.assertEqual((sig.ins, sig.out), ((("a0", "a1"),), ("a1", "a0")))
+
+
 class TestDimMapValidator(unittest.TestCase):
     """The inspector's per-op DimMap consistency check runs clean on the
     shipped models (their dataflow geometry is dim-correspondence-consistent),

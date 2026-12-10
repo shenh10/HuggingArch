@@ -1001,21 +1001,14 @@ class ArchSpec(BaseModel):
     def _op_port_signatures(self, op_name: str,
                             port: int) -> Tuple[Tuple[str, ...], ...]:
         """The input shapes a registered op declares for input `port`, one
-        per signature it declares (`shape_in`, then each `alt_shape_in`);
-        empty when it declares none there. A single-tensor template is input
-        0's."""
+        per form it declares (`OpSpec.declared_forms`: the primary one, then
+        each alternate rank); empty when it declares none there."""
         from backend.arch.ops import OP_REGISTRY
         spec = OP_REGISTRY.get(op_name)
-        if spec is None or not spec.shape_in:
+        if spec is None:
             return ()
-        out = []
-        for template in (spec.shape_in, *(spec.alt_shape_in or ())):
-            per_port = (tuple(template)
-                        if isinstance(template[0], (list, tuple))
-                        else (tuple(template),))
-            if port < len(per_port):
-                out.append(tuple(per_port[port]))
-        return tuple(out)
+        return tuple(tuple(form[port]) for form in spec.declared_forms
+                     if port < len(form))
 
     def _op_takes_axis(self, op_name: str) -> bool:
         """Whether a model-level op reads `axis:` itself: a broadcast, a
