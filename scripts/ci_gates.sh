@@ -80,8 +80,15 @@ SUITE=(
 # built on one worker rather than on each. `--timeout` fails a stuck test by
 # name instead of letting the job timeout kill everything silently, and
 # `--durations` names what to make faster next.
+#
+# `--no-sync`: running the gate must not change the environment it is
+# measuring. Every workflow that calls this entry has already run
+# `uv sync --frozen`, so in CI there is nothing left to sync; locally the
+# repository's worktrees symlink one shared `.venv`, and `uv run` syncs
+# through the symlink — a `uv run` from a worktree whose lock differs
+# installs or removes packages in the venv every other worktree is using.
 run() {
-  exec uv run pytest "$@" ${EXTRA[@]+"${EXTRA[@]}"}
+  exec uv run --no-sync pytest "$@" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
 gate_full() {
@@ -125,7 +132,7 @@ gate_release() {
 # targets ran those 2 and the gate passed.
 gate_pins() {
   local lane=() printed
-  printed="$(uv run python -m tools.corpus_pins.lane)" || exit
+  printed="$(uv run --no-sync python -m tools.corpus_pins.lane)" || exit
   if [ -z "$printed" ]; then
     echo "the pin registry named no targets; nothing would be compared" >&2
     exit 1
