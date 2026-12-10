@@ -179,10 +179,11 @@ public analysis surface, so we can agree on the shape before you build it.
 
 ## Coding conventions
 
-- **Lint gate.** CI runs `ruff check .` — the whole repository, `kernel_bench/`,
+- **Lint gate.** `ruff check .` — the whole repository, `kernel_bench/`,
   `tools/`, `scripts/` and `tests/` included — with the bug-oriented families
   (`F`/`B`/`PLE`/`PLW`/`SIM`/`PERF`/`PIE`/`RUF`): it catches defects, not
-  style. Run `uv run ruff check .` locally.
+  style. It is part of the gate (`scripts/ci_gates.sh` runs it first, before
+  the tests); `uv run ruff check .` alone is the fast pre-check.
 - **Core vs. service boundary.** The OSS analyzer + planner (everything except
   `backend/service/` and the account / admin / sign-in pages in `web/src/pages/`) must **never import the service
   layer**. `tests/meta/test_service_layout.py` enforces this — keep identity / auth /
@@ -198,9 +199,10 @@ public analysis surface, so we can agree on the shape before you build it.
 ## Pull requests
 
 1. Fork, branch, and open a PR against `main`.
-2. **CI must be green** — ruff, the full pytest suite, and the core/service
-   boundary check. A maintainer merges after review; the project favours small,
-   focused PRs.
+2. **CI must be green** — `scripts/ci_gates.sh full`, which is ruff over the
+   whole repository, the corpus-pin keys, and the tests (including the
+   core/service boundary check). A maintainer merges after review; the
+   project favours small, focused PRs.
 3. Describe *what* changed and *why*. For a spec, paste the validator's
    `valid/diff` line; for a bug fix, note the regression test you added.
 

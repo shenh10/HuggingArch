@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Which tests each gate runs. One definition; the workflows and a person
-# before pushing both call it.
+# What each gate runs — the tests, and the checks beside them. One
+# definition; the workflows and a person before pushing both call it.
 #
 # Why this file exists. "The set the gate runs" used to be stated only inside
 # the workflow that ran it: `.github/workflows/test.yml` for the push / PR
@@ -91,10 +91,40 @@ run() {
   exec uv run --no-sync pytest "$@" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
+# A gate is not only pytest, so neither is its set. These two used to be
+# steps in `test.yml` and `deploy.yml` beside the pytest step, which left
+# "the set the gate runs" true of the pytest part and false of the gate: a
+# person who ran the entry and went green could still be stopped by ruff or
+# by a corpus pin. They run before pytest, so a failure surfaces in seconds
+# rather than after the suite.
+#
+# `.` — the whole repository, not `backend/`. The gate used to measure one
+# package of it, so every finding in `kernel_bench/` (production code: the
+# measured-kernel producer), `tools/`, `scripts/` and `tests/` was invisible:
+# 18 of them had accumulated unseen, including a duplicate `rms_normalise`
+# and two dict keys declared twice in `kernel_bench/`. Whole-repo is 1,215
+# files and still ~60 ms. It catches the class pytest does not: a missing
+# `from collections import Counter` in backend/arch/validate/_matching.py sat
+# in the codebase from the first commit, with five sibling F821s hidden under
+# `from __future__ import annotations` (PEP 563 keeps annotations as strings,
+# so an undefined name is never resolved at runtime).
+lint() {
+  uv run --no-sync ruff check .
+}
+
+# Every snapshot has its key in every required corpus pin, no pin keeps a key
+# for a snapshot that is gone, and the README counts are stated once each and
+# match the repository.
+pin_keys() {
+  uv run --no-sync python -m tools.corpus_admit verify
+}
+
 # Is this commit green? The push / PR gate — the authority for "the tests
 # pass". Everything except what `regression` marks (pyproject's addopts
 # deselects that mark).
 gate_full() {
+  lint
+  pin_keys
   run "${SUITE[@]}" \
     -n "$JOBS" --dist loadfile --timeout=600 --durations=30 -q --tb=short
 }
@@ -121,6 +151,7 @@ gate_regression() {
 # Node toolchain is missing under CI, so a release cannot go out with the
 # shared modules unchecked.
 gate_release() {
+  lint
   run \
     tests/frontend/test_web_build.py \
     tests/frontend/test_web_unit_tests.py \

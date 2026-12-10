@@ -140,10 +140,10 @@ once per process that reads walks.
 
 | Workflow | Runs on | Does |
 |---|---|---|
-| `test.yml` | every push to `main`, every PR | A diff that only adds model YAML / snapshots / drafts runs `scripts/ci_spec_gate.py` (validate the changed snapshots); anything else runs ruff, pytest and the core/service boundary check. Both run `tools.corpus_admit verify` against the corpus pins. |
+| `test.yml` | every push to `main`, every PR | A diff that only adds model YAML / snapshots / drafts runs `scripts/ci_spec_gate.py` (validate the changed snapshots); anything else runs `scripts/ci_gates.sh full` — ruff over the whole repository, the corpus-pin keys, then the tests, which is also the set a person runs before pushing. Both lanes check the corpus pins. |
 | `regression.yml` | manual | The `regression` tests the default runs exclude (`-m regression`, up to 240 min): the per-model and minutes-long tests, and every parametrised test's non-first cases. |
-| `deploy.yml` | `main` push | Re-runs a release smoke subset, deploys, then runs the content smoke. |
-| `update-transformers.yml` | weekly + manual | Opens a PR bumping `transformers`. |
+| `deploy.yml` | `main` push | Waits for `tests` on the commit, then `scripts/ci_gates.sh release` (ruff + the release subset) in its own freshly installed environment, deploys, and runs the content smoke. |
+| `update-transformers.yml` | nightly + manual | Re-locks the model-loading stack and commits it straight to `main`, but only if `scripts/ci_gates.sh golden` passes — the two pinned surfaces must not move. |
 
 ## One-time setup
 

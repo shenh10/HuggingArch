@@ -6,12 +6,9 @@
 # snapshots) and `tools.corpus_admit verify --changed` (measure the
 # changed models against the corpus pins) instead of the full suite.
 # Anything else — Python, tests, web, library components, dims.yaml, and
-# any diff that adds a snapshot — runs pytest. `tools.corpus_admit verify`
-# runs on every lane.
-#
-# Full-suite excludes:
-#   tests/backend/hf/test_hf_models.py  — hits huggingface.co
-#   tests/backend/spec_worker/test_spec_worker.py — live coding-agent CLI
+# any diff that adds a snapshot — runs `scripts/ci_gates.sh full`, which is
+# where that lane's set is stated. `tools.corpus_admit verify` runs on every
+# lane: inside the gate on this one, as its own step on the spec-only one.
 
 name: tests
 
@@ -96,35 +93,16 @@ jobs:
         if: steps.kind.outputs.spec_only != 'true'
         run: npm ci --prefix web
 
-      # Static lint: catches the bug class that motivated adding this
-      # gate. A missing `from collections import Counter` (and a missing
-      # `import json` next to it) in backend/arch/validate/_matching.py
-      # sat in the codebase from the very first commit. Five sibling F821s
-      # in inference/weight_breakdown.py + rendering/_quant_match.py rode
-      # along, hidden because they sat under `from __future__ import
-      # annotations` (PEP 563 keeps annotations as strings → undefined
-      # names never get resolved at runtime). Pytest didn't catch any of
-      # them. Ruff scans them statically in milliseconds.
-      # Run BEFORE pytest so a CI failure surfaces fast.
-      #
-      # `.` — the whole repository, not `backend/`. The gate used to measure
-      # one package of it, so every finding in `kernel_bench/` (production
-      # code: the measured-kernel producer), `tools/`, `scripts/` and
-      # `tests/` was invisible: 18 of them had accumulated unseen, including
-      # a duplicate `rms_normalise` and two dict keys declared twice in
-      # `kernel_bench/`. Whole-repo is 1,215 files and still ~60 ms.
-      - name: Ruff (pyflakes — undefined names, unused imports)
-        if: steps.kind.outputs.spec_only != 'true'
-        run: uv run ruff check .
-
       - name: Run spec gate
         if: steps.kind.outputs.spec_only == 'true'
         run: uv run python scripts/ci_spec_gate.py run --paths-file /tmp/changed.txt
 
-      # Every lane: every snapshot has its key in every required corpus pin,
-      # no pin keeps a key for a snapshot that is gone, and the README counts
-      # are stated once each and match the repository.
+      # The lane that runs the gate gets this inside it; the spec-only lane
+      # skips the gate, so it asks here. Either way: every snapshot has its
+      # key in every required corpus pin, no pin keeps a key for a snapshot
+      # that is gone, and the README counts match the repository.
       - name: Corpus pins (keys, orphans, README counts)
+        if: steps.kind.outputs.spec_only == 'true'
         run: uv run python -m tools.corpus_admit verify
 
       # The spec-only lane skips pytest, so the models it changes are
@@ -137,12 +115,13 @@ jobs:
         if: steps.kind.outputs.stored_spec_check == 'yes'
         run: PYTHONPATH=. uv run python tools/check_stored_specs.py --local-only
 
-      # This gate's set is `scripts/ci_gates.sh full` — which tests, which
-      # exclusions, which marker. It is defined there and not here so that a
-      # person can run this gate on a merge result without retyping it; the
-      # script says why, and `tests/meta/test_ci_gates.py` keeps the command
-      # from coming back inline.
-      - name: Run pytest
+      # This gate's set is `scripts/ci_gates.sh full` — ruff over the whole
+      # repository, the corpus-pin keys, then the tests with their exclusions
+      # and marker. It is defined there and not here so that a person can run
+      # this gate on a merge result without retyping it; the script says why,
+      # and `tests/meta/test_ci_gates.py` keeps the set from coming back
+      # inline.
+      - name: Run the push gate (ruff, corpus pins, pytest)
         if: steps.kind.outputs.spec_only != 'true'
         run: scripts/ci_gates.sh full
 

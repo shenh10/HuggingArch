@@ -15,8 +15,8 @@
 ## Checklist
 
 - [ ] New model spec: validator output below (`valid: true`); CI runs the spec gate
-- [ ] Code change: `scripts/ci_gates.sh full` passes — the set the CI gate runs
-- [ ] `uv run ruff check .` is clean (code changes)
+- [ ] Code change: `scripts/ci_gates.sh full` passes — the set the CI gate
+      runs: ruff over the whole repository, the corpus-pin keys, then the tests
 - [ ] No new import of `backend/service/` from core (boundary test still passes)
 - [ ] Auth/admin changes add a **new** numbered migration (no edits to existing ones)
 - [ ] Schema / retired-field change (`backend/arch/schema/**`, `backend/arch/spec_parsing.py`): ran `PYTHONPATH=. ./.venv/bin/python tools/check_stored_specs.py` (use `--local-only` or `--db-json` when the live DB is unreachable; default is fail-closed)

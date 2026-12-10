@@ -149,11 +149,18 @@ def test_a_diff_that_adds_a_snapshot_runs_the_full_suite():
     assert g.is_spec_only(bundle, added=["backend/arch/models/org__new.yaml"])
 
 
-def test_workflow_runs_the_corpus_pin_verify_on_every_lane():
+def test_every_lane_runs_the_corpus_pin_verify():
+    """Both lanes check the pin keys: the lane that runs the push gate gets
+    it inside `scripts/ci_gates.sh full`, the spec-only lane (which skips the
+    gate) asks for it as its own step."""
     text = (REPO / ".github" / "workflows" / "test.yml").read_text(encoding="utf-8")
     assert "--added-file /tmp/added.txt" in text
     assert "--diff-filter=AR" in text
     verify = text.index("python -m tools.corpus_admit verify\n")
     step = text.rfind("- name:", 0, verify)
-    assert "if:" not in text[step:verify], "verify runs on every lane"
+    assert "spec_only == 'true'" in text[step:verify], "the spec-only lane's step"
     assert "python -m tools.corpus_admit verify --changed --paths-file /tmp/changed.txt" in text
+    entry = (REPO / "scripts" / "ci_gates.sh").read_text(encoding="utf-8")
+    full = entry[entry.index("gate_full() {"):].split("\n}", 1)[0]
+    assert "pin_keys" in full, "the push gate runs the pin-key check"
+    assert "tools.corpus_admit verify" in entry[entry.index("pin_keys() {"):]

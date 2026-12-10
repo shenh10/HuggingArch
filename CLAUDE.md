@@ -270,7 +270,7 @@ Component yaml / inline `blocks:` 里**不能出现 quant sibling tensor 名**�
 
 **Ruff 抓 bug 不抓风格**：gate 开 correctness 家族（`F, B, PLE, PLW, SIM, PERF, PIE, RUF`），纯审美族（`E / W / I / N / UP / COM`）刻意关闭。选用理由 + 本仓刻意约定的 ignore（中文注释 `RUF001-003`、FastAPI `Depends` 白名单等）都写在 `pyproject.toml` 的注释里；改规则前先读那段，别顺手加审美类。
 
-**门的范围是整个仓库**：三个 workflow 一律 `ruff check .`，不是 `ruff check backend/`。曾经只查 `backend/`，于是 `kernel_bench/`（生产代码）、`tools/`、`scripts/`、`tests/` 里的 18 条无人看见——包括 `rms_normalise` 定义了两遍、smoke 的两个 dim 用不同值声明了两遍（后一条静默胜出）。1215 个文件约 60 ms，没有理由再收窄。某条规则真的和某个目录的惯用法冲突时，写 `[tool.ruff.lint.per-file-ignores]` 并注明理由，**不要把目录排除在检查之外**——没人查的目录就是上次漏掉的那个。
+**门的范围是整个仓库**：`ruff check .`，不是 `ruff check backend/`。它是门的一部分，写在 `scripts/ci_gates.sh` 的 `lint`（`full` 和 `release` 都跑它），不在 workflow 里各写一遍。曾经只查 `backend/`，于是 `kernel_bench/`（生产代码）、`tools/`、`scripts/`、`tests/` 里的 18 条无人看见——包括 `rms_normalise` 定义了两遍、smoke 的两个 dim 用不同值声明了两遍（后一条静默胜出）。1215 个文件约 60 ms，没有理由再收窄。某条规则真的和某个目录的惯用法冲突时，写 `[tool.ruff.lint.per-file-ignores]` 并注明理由，**不要把目录排除在检查之外**——没人查的目录就是上次漏掉的那个。
 
 ### 5.5 测试
 

@@ -80,12 +80,10 @@ jobs:
           cache: npm
           cache-dependency-path: web/package-lock.json
       - run: npm ci --prefix web
-      # The whole repository, one spelling in all three workflows (see
-      # `test.yml`): a gate that measured only `backend/` left
-      # `kernel_bench/`, `tools/` and `scripts/` unchecked.
-      - run: uv run ruff check .
       # What a release must do on its own — a few minutes; the full suite is
       # the tests run waited for above. This is a different question from the
       # push gate's, so it is a different set, named `release` in
-      # `scripts/ci_gates.sh` alongside it rather than written out here.
+      # `scripts/ci_gates.sh` alongside it rather than written out here. Ruff
+      # over the whole repository is part of that set, so it is no longer a
+      # step of its own.
       - run: scripts/ci_gates.sh release
