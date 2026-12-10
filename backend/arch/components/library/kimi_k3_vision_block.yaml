@@ -4,7 +4,7 @@
 # linear_bias=false), with a separate qkv_hidden_size (d_vis_qkv=1536) larger than
 # the block hidden (d_vis_model=1024):
 #   residual = x; x = norm0(x); x = wo(attn(rope(wqkv(x)))); x = residual + x
-#   residual = x; x = norm1(x); x = fc1(gelu(fc0(x)));       x = residual + x
+#   residual = x; x = norm1(x); x = fc1(gelu_tanh(fc0(x)));  x = residual + x
 #
 # wqkv: d_vis_model -> 3·d_vis_qkv (fused, split q|k|v). Head dim d_vis_head = d_vis_qkv / n_vis_heads.
 # wo:   n_vis_heads·d_vis_head (= d_vis_qkv) -> d_vis_model.  mlp.fc0: d_vis_model -> d_vis_ffn ; mlp.fc1: d_vis_ffn -> d_vis_model.
@@ -39,7 +39,12 @@ graph:
   attn_residual:      { op: add, in: [x, wo], dim: d_vis_model }
   norm1:              { op: rmsnorm, in: attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   mlp.fc0:            { op: linear, in: norm1, dims: { in: d_vis_model, out: d_vis_ffn, bias: "0" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
-  mlp.gelu:           { op: gelu, in: mlp.fc0, dim: d_vis_ffn }
+  # `vision_config.activation_func` is `gelu_pytorch_tanh`, which the op
+  # registry's `config_names` declares to be `gelu_tanh` — a different
+  # elementwise function from the exact erf `gelu`, priced the same per
+  # element. The vision tower's `mm_projector.gelu` is a SEPARATE choice,
+  # selected by `vision_config.projector_hidden_act`, which is plain `gelu`.
+  mlp.gelu:           { op: gelu_tanh, in: mlp.fc0, dim: d_vis_ffn }
   mlp.fc1:            { op: linear, in: mlp.gelu, dims: { in: d_vis_ffn, out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
   out:                { op: add, in: [attn_residual, mlp.fc1], dim: d_vis_model }
 outputs: [out]

@@ -9,6 +9,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -276,3 +278,44 @@ def test_kda_gate_without_a_lower_bound_is_the_softplus_form():
     assert chain == []
     assert _head_split_source(gate).op == "softplus"
     assert rate.op == "scale_const" and rate.inputs_obj[0].src.op == "exp"
+
+
+# Kimi-K3's MoonViT tower picks its two activations from two DIFFERENT config
+# fields: the encoder MLP from `vision_config.activation_func`
+# (`gelu_pytorch_tanh`, the tanh approximation) and the multimodal projector
+# from `vision_config.projector_hidden_act` (`gelu`, the exact erf form).
+# Which op each config string names is declared once, by the op registry's
+# `config_names`, so the expected op is READ from that declaration here rather
+# than spelled again — the two forms cost the same per element, so no byte or
+# FLOP anchor can tell them apart.
+#
+# `run_activation_check` cannot cover this: its subject is the text
+# `config.hidden_act` and it deliberately scopes vision-tower activations out,
+# because WHICH config field names a given node's activation is not declared
+# anywhere (see the note in validate/_activation.py).
+
+VISION_ACTIVATION_FIELDS = (
+    ("vision_tower.encoder.blocks.mlp.gelu", "activation_func"),
+    ("mm_projector.gelu", "projector_hidden_act"),
+)
+
+
+def _program_nodes(model_id):
+    from backend.arch.eval.program import Program
+    resolved = shared_loader().match(snapshot_config(model_id),
+                                     model_id=model_id)
+    return Program.of(resolved).nodes()
+
+
+@pytest.mark.parametrize("node_path,config_field", VISION_ACTIVATION_FIELDS)
+def test_kimi_k3_vision_activations_are_the_ops_their_config_fields_name(
+        node_path, config_field):
+    from backend.arch.ops import op_for_config_name
+
+    model_id = "moonshotai/Kimi-K3"
+    vision = snapshot_config(model_id)["vision_config"]
+    want = op_for_config_name(str(vision[config_field]))
+    assert want is not None, (config_field, vision[config_field])
+    (node,) = [n for n in _program_nodes(model_id)
+               if n.display_path.split("__")[0] == node_path]
+    assert node.op == want, (node_path, config_field, vision[config_field])
