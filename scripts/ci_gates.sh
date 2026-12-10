@@ -118,14 +118,19 @@ gate_release() {
 # `-m ""` is required: the default addopts is `-m 'not regression'`, and the
 # pinned goldens are exactly what that deselects. An empty lane would be a
 # green run that compared nothing, which is the failure this lane exists to
-# prevent, so it is an error.
+# prevent, so it is an error — and so is a lane that printed some targets and
+# then died, which is the same green over fewer comparisons. Command
+# substitution is what makes the second one visible: `mapfile < <(…)` reports
+# the status of `mapfile`, so a lane that exited 3 after printing 2 of 25
+# targets ran those 2 and the gate passed.
 gate_pins() {
-  local lane=()
-  mapfile -t lane < <(uv run python -m tools.corpus_pins.lane)
-  if [ "${#lane[@]}" -eq 0 ]; then
+  local lane=() printed
+  printed="$(uv run python -m tools.corpus_pins.lane)" || exit
+  if [ -z "$printed" ]; then
     echo "the pin registry named no targets; nothing would be compared" >&2
     exit 1
   fi
+  mapfile -t lane <<< "$printed"
   echo "comparing ${#lane[@]} pinned targets:"
   printf '  %s\n' "${lane[@]}"
   run "${lane[@]}" -m "" -q
