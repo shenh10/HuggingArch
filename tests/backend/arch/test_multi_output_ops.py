@@ -35,6 +35,24 @@ from backend.arch.schema import (
     GraphNode,
     parse_input_ref,
 )
+from backend.rendering import _operands as operands
+
+
+def unread_sources(nodes):
+    """The drawn source nodes nothing in `nodes` reads.
+
+    Asked of the drawn payload's own owner for this fact
+    (`backend.rendering._operands`, which projects the IR's
+    `SpecIRNode.inputs_obj` onto the payload) rather than by spelling the
+    key the payload happens to carry it on: a reader that spells it gets silence
+    when the payload changes, and silence here reads as "every source is
+    an orphan". Nor is a producer id split on `.` — a producer never
+    carries a port suffix (`port` is its own field), while a node nested
+    in a component has dots in its own id."""
+    read = {producer for node in nodes
+            for producer in operands.producers(node)}
+    return [node["id"] for node in nodes
+            if node.get("is_source") and node["id"] not in read]
 
 
 class TestNewPrimitivesRegistered(unittest.TestCase):
@@ -327,15 +345,8 @@ class TestV4ProHCEndToEnd(unittest.TestCase):
         tname = ('dsv4_block__attn-dsv4_hca_attention_ffn-'
                  'dsv4_moe_sigmoid')
         nodes = nb.build_graph(tname)
-        ids = {n['id'] for n in nodes}
-        consumed = set()
-        for n in nodes:
-            for inp in n.get('inputs', []):
-                head = inp.split('.')[0] if '.' in inp else inp
-                if head in ids: consumed.add(head)
-                if inp in ids: consumed.add(inp)
         sources = [n['id'] for n in nodes if n.get('is_source')]
-        orphans = [s for s in sources if s not in consumed]
+        orphans = unread_sources(nodes)
         self.assertEqual(orphans, [],
                          f"dsv4_block has orphan parameter_vectors: {orphans}")
         # After Option B refactor, all 6 HC nn.Parameters live at block
@@ -402,15 +413,7 @@ class TestV4ProHCEndToEnd(unittest.TestCase):
         from backend.rendering._node_build import NodeBuilder
         nb = NodeBuilder(self.resolved, {}, {})
         nodes = nb.build_graph('dsv4_mtp_block')
-        ids = {n['id'] for n in nodes}
-        consumed = set()
-        for n in nodes:
-            for inp in n.get('inputs', []):
-                head = inp.split('.')[0] if '.' in inp else inp
-                if head in ids: consumed.add(head)
-                if inp in ids: consumed.add(inp)
-        sources = [n['id'] for n in nodes if n.get('is_source')]
-        orphans = [s for s in sources if s not in consumed]
+        orphans = unread_sources(nodes)
         self.assertEqual(
             orphans, [],
             f"dsv4_mtp_block has orphan parameter_vectors: {orphans}",
