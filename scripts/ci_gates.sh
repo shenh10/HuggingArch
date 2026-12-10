@@ -65,11 +65,24 @@ default_jobs() {
   echo $(( allowed > 3 ? allowed - 2 : 1 ))
 }
 
-# The suite, minus the two files that reach outside the repository:
-# tests/backend/hf/test_hf_models.py hits huggingface.co, and
-# tests/backend/spec_worker/test_spec_worker.py drives a live coding-agent
-# CLI. `full` and `regression` are the two halves of one partition over
-# these roots, so the roots and the exclusions are written here once.
+# The suite, minus two files. `full` and `regression` are the two halves of
+# one partition over these roots, so the roots and the exclusions are
+# written here once.
+#
+# tests/backend/hf/test_hf_models.py reaches outside the repository: it takes
+# the Hugging Face token out of the repo `.env` and analyzes six live hub ids
+# with `trust_remote_code=True`, so it needs the network and a credential.
+#
+# tests/backend/spec_worker/test_spec_worker.py has no reason that holds
+# today. The reason written here until this commit — "drives a live
+# coding-agent CLI" — is false: the file is 22 unit tests over the prompt
+# builder, `get_agent_cli()`, the Codex event parser and `_verify_spec_output`
+# with the writes patched, it starts no subprocess, and it passes in 4.6 s
+# offline. Its ~30 sibling files in the same directory all run in `full`; the
+# name of this one matches the package, which is the likeliest way it was
+# picked. Removing the exclusion changes what `full` collects (+22), which is
+# a decision with its own oracle, so it is left here and named for what it
+# is rather than given a reason that reading the file disproves.
 SUITE=(
   tests/
   --ignore=tests/backend/hf/test_hf_models.py
@@ -146,7 +159,14 @@ gate_regression() {
 # What a release must do on its own: the web app builds, the shared web/src
 # modules still behave as their contract tests say, the service layer stays
 # out of the core, and the app answers its root, health, cache-header,
-# estimate, model-list and agent endpoints. test_web_unit_tests.py is in this
+# estimate and agent endpoints.
+#
+# Not the model-list endpoint, though `tests/backend/api/test_supported_models_api.py`
+# is in the list below. That file holds one test, it walks every supported
+# model through `/analyze`, and it is `regression`-marked, so this gate
+# collects nothing from it — the entry is a name in a list with no question
+# behind it. deploy.yml's comment claimed the endpoint was covered; it was
+# not. test_web_unit_tests.py is in this
 # list and not only in `full` because it fails rather than skips when the
 # Node toolchain is missing under CI, so a release cannot go out with the
 # shared modules unchecked.
