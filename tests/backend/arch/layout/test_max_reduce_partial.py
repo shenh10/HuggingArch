@@ -211,6 +211,7 @@ def test_a_row_cut_finalize_is_recognised_as_a_reduce_scatter(reducer):
     from backend.arch.layout import lower
     from backend.arch.layout.edge import EdgeState
     from backend.arch.layout.groups import ProcessGroupFamily
+    from backend.arch.layout.propagation import LayoutPropagation
     from backend.arch.layout.layout import Replicated, sharded
     from backend.arch.layout.value import Partial
 
@@ -222,15 +223,13 @@ def test_a_row_cut_finalize_is_recognised_as_a_reduce_scatter(reducer):
                         Partial(reducer=reducer, group=group))
     required = EdgeState((whole, sharded(group)), None)
 
-    class Rule:
-        """The owner cells the recogniser compares: the required cut's and
-        the reducing group's are the same ones, which is the match."""
-
-        def axis_owner_cells(self, axis):
-            del axis
-            return tuple(range(TP))
-
-    assert lower.reduce_scatter(Rule(), arrived, required) \
+    # The rule a layout law is asked of is the one the walk builds: a
+    # stand-in answering the one call this law happens to make states the
+    # contract a second time, and the owner cells it would hand back are
+    # the very thing under test.
+    rule = LayoutPropagation(parallel=None, phase="prefill", families={},
+                             universe=group.ranks(), weights={}, env={})
+    assert lower.reduce_scatter(rule, arrived, required) \
         == (("tp", "reduce_scatter"),)
 
 
