@@ -88,15 +88,29 @@ def _check_axis_concat(nr, shapes) -> list:
     return issues
 
 
-def _check_contract_pair(nr, shapes) -> list:
-    """Every axis the op contracts away has one extent across the inputs
-    that carry it. The contracted axes are read from the op's own signature
-    (`signature_for`: the `shape_in` einsum template plus `shape_kind`) —
-    a label present at two or more input positions and absent from the
-    output. Only where the op declares that template a contract
-    (`OpSpec.input_rank_is_exact`); an illustrative template says nothing
-    about which axes meet. A template that does not fit the wired ranks is
-    `edge_consistency_errors`' finding, not this one."""
+def _check_shared_axes(nr, shapes) -> list:
+    """Every axis the op's signature says two of its inputs SHARE has one
+    extent on both. Which axes those are is read from the op's own signature
+    (`signature_for`: the `shape_in` einsum template plus `shape_kind`) — a
+    label at two or more input positions. Only where the op declares that
+    template exact (`OpSpec.input_rank_is_exact`); an illustrative template
+    says nothing about which axes meet. A template that does not fit the
+    wired ranks is `edge_consistency_errors`' finding, not this one.
+
+    Sharing a label IS the signature's statement that two axes are the same
+    index, so this holds for every shared label and not only for the ones
+    the output drops. It used to ask `consumed()` — labels absent from the
+    output — which is the question placement needs and a strictly smaller
+    one: `attention_score`'s selection is read on the score's own query rows,
+    `s_query` is in the output, and so two operands' disagreement about how
+    many query rows there are had no owner. Hy4's draft index builder handed
+    a score a selection built over a different stack's rows and reached the
+    layout, where the refusal came out as a remark about dim spellings.
+
+    The three label kinds whose extents are NOT meant to agree are the
+    signature's own: `concat` sums them, `selects` bounds them, `sizes` takes
+    the new extent from the node's dims.
+    """
     from backend.arch.axis_propagation import signature_for
     from backend.arch.ops import OP_REGISTRY
 
@@ -104,12 +118,14 @@ def _check_contract_pair(nr, shapes) -> list:
     if op_spec is None or not op_spec.input_rank_is_exact:
         return []
     rank_out = len(nr.shape_out) if nr.shape_out is not None else None
+    in_ranks = tuple(len(s) for s in shapes)
     sig = signature_for(
-        op_spec, _declared_rank_node(nr, rank_out or 0, [len(s) for s in shapes]),
-        rank_out)
+        op_spec, _declared_rank_node(nr, rank_out or 0, list(in_ranks)),
+        rank_out, in_ranks)
     if sig is None:
         return []
-    for label in sorted(sig.consumed()):
+    exempt = set(sig.concat) | set(sig.selects) | set(sig.sizes)
+    for label in sorted({lbl for one in sig.ins for lbl in one} - exempt):
         at = [(i, j) for i, j in sig.positions(label)
               if i < len(shapes) and j < len(shapes[i])]
         if len(at) < 2:
@@ -118,10 +134,13 @@ def _check_contract_pair(nr, shapes) -> list:
         for i, j in rest:
             if _equal_dim(shapes[i0][j0], shapes[i][j]):
                 continue
+            consumed = label in sig.consumed()
             return [Finding(
                 kind="contracted_axis_mismatch", node=nr.name, op=nr.op,
                 shapes=shapes,
-                detail=f"{nr.op} contracts axis {label}: input{i0}[{j0}]="
+                detail=f"{nr.op} "
+                    f"{'contracts' if consumed else 'reads both inputs on'} "
+                    f"axis {label}: input{i0}[{j0}]="
                     f"{shapes[i0][j0]} vs input{i}[{j}]={shapes[i][j]} — the "
                     f"two must be equal. Usually an upstream head_broadcast / "
                     f"view_split is missing, or {label} is bound to a "
@@ -150,15 +169,16 @@ def _check_node(resolved, nr, parent, issues) -> None:
 
     # AXIS_CONCAT: non-axis dims must match (or broadcast) — catches
     # concatenated tensors from different head-rank paths (the MLA k_pe
-    # broadcast bug). Everything else: the axes the op's own signature
-    # contracts must agree across inputs — catches a K whose d_head is not
-    # Q's (a k_eq_v path bypassing head_broadcast on DSv4-Pro), and the
-    # same on every attention variant whose template is a contract.
+    # broadcast bug). Everything else: the axes the op's own signature says
+    # two inputs SHARE must agree across them — catches a K whose d_head is
+    # not Q's (a k_eq_v path bypassing head_broadcast on DSv4-Pro), a score
+    # read on a selection built over another stack's query rows, and the
+    # same on every attention variant whose template is exact.
 
     if kind is ShapeKind.AXIS_CONCAT:
         found = _check_axis_concat(nr, shapes)
     else:
-        found = _check_contract_pair(nr, shapes)
+        found = _check_shared_axes(nr, shapes)
     issues.extend(replace(issue, template=parent) for issue in found)
 
 

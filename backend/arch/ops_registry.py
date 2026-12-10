@@ -411,6 +411,24 @@ register_op(OpSpec("attention_score",
     kv_storage_positions_per_query_fn=_s_kv,
     params_fn=_zero,
     shape_in=(("B", "n_heads", "s_query", "d_head"), ("B", "n_kv_heads", "s_kv", "d_head")),
+    # The selection's own axes, for the calls that wire one. Declared as
+    # ALTERNATE signatures because the operand is optional — `shape_in`'s
+    # count is the arity a call site must at least reach — and because the
+    # selection comes at two ranks: one index row per query (`[B, s_query,
+    # k]`, DSA), or one per KV head (`[B, n_kv_heads, s_query, k]`, MiniMax-M3
+    # MSA, where each index head picks its KV group's blocks). `s_query` and
+    # `B` are the QUERY's own labels: the indices name absolute positions, so
+    # a selection is read on the same batch and the same query rows as the
+    # score. Before this was declared, the layout law found those axes by
+    # comparing dim NAMES against the query's, which is a weaker identity
+    # than the signature's and reported a mismatch as "the selection must
+    # carry the query's s_query axis exactly once, found 0".
+    alt_shape_in=((("B", "n_heads", "s_query", "d_head"),
+                   ("B", "n_kv_heads", "s_kv", "d_head"),
+                   ("B", "s_query", "k")),
+                  (("B", "n_heads", "s_query", "d_head"),
+                   ("B", "n_kv_heads", "s_kv", "d_head"),
+                   ("B", "n_kv_heads", "s_query", "k"))),
     shape_out=("B", "n_heads", "s_query", "s_kv"),
     # Q · Kᵀ — specs pass K as [B, n_kv_heads, s_kv, d_head], the transpose is implicit
     # in the op semantics. Output prefix = Q's prefix; last dim = K's
@@ -2512,6 +2530,14 @@ register_op(OpSpec("dsa_attention_score",
     kv_storage_positions_per_query_fn=_s_kv,
     params_fn=_zero,
     shape_in=(("B", "n_heads", "s_query", "d_head"), ("B", "n_kv_heads", "s_kv", "d_head")),
+    # The selection's axes, at both ranks — see `attention_score`, which
+    # declares the same operand for the same reason.
+    alt_shape_in=((("B", "n_heads", "s_query", "d_head"),
+                   ("B", "n_kv_heads", "s_kv", "d_head"),
+                   ("B", "s_query", "k")),
+                  (("B", "n_heads", "s_query", "d_head"),
+                   ("B", "n_kv_heads", "s_kv", "d_head"),
+                   ("B", "n_kv_heads", "s_query", "k"))),
     shape_out=("B", "n_heads", "s_query", "s_kv"),
     # Q · K^T has the same implicit key transpose as dense attention_score.
     # The sparse mask changes the number of key positions read, not the key

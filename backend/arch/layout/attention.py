@@ -1,6 +1,7 @@
 """Attention, DSA indexer, and residual-stack layout handlers."""
 from __future__ import annotations
 import backend.arch.dims as dim_registry
+from backend.arch.axis_propagation import signature_for
 from backend.arch.op_names import (is_join_name, is_view_name,
                                    view_only_components)
 from backend.arch.ops import OP_REGISTRY, owns_lookup_table, repeats_input
@@ -279,23 +280,40 @@ def _under_selection(rule: LayoutPropagation, node: Any,
     group's blocks): its head axis is required as the score's KV heads are
     laid out.
 
-    Which axis is which is read off the axes themselves: the batch and query
-    axes are the query operand's own (same dim), the last is the selection,
-    and an axis left over is a head axis, which must have the key's head
-    extent — a selection over query heads is refused, not laid out as KV.
+    Which axis is which is READ OFF THE OP'S DECLARATION: the score declares
+    its selection operand's labels, and the same labels on the query name the
+    same index (`IndexSignature`). So the batch and query axes are wherever
+    the declaration puts the query's `B` and `s_query`, and an axis left over
+    is a head axis, which must have the key's head extent — a selection over
+    query heads is refused, not laid out as KV. This used to be found by
+    comparing the arriving dims' NAMES against the query's, which answered a
+    question about one tensor's axes with a fact about another's spelling:
+    Hy4's draft index builder hands a selection built over the TARGET's rows
+    to a draft block whose queries are its own, and the refusal that came out
+    was "the selection must carry the query's s_query axis exactly once,
+    found 0" — true of the spelling, silent about the two row counts.
     """
     if mask is None:
         raise ValueError(
             f"{node.display_path}: the selection operand arrived unplaced")
     selection = tuple(in_shapes[2])
-    batch_axis = _axis_carrying(node, selection, in_shapes[0][0], "B")
-    query_axis = _axis_carrying(node, selection, in_shapes[0][2], "s_query")
-    head_axes = [axis for axis in range(len(selection) - 1)
-                 if axis not in (batch_axis, query_axis)]
-    if len(head_axes) > 1:
-        raise ValueError(
-            f"{node.display_path}: a selection carries at most one head axis "
-            f"besides B and s_query, got {len(head_axes)}")
+    batch_axis, query_axis, head_axes = _selection_axes(
+        rule, node, len(scores.layout),
+        tuple(len(one) for one in in_shapes))
+    require_equal(
+        selection[query_axis], in_shapes[0][2],
+        lambda at: ValueError(
+            f"{node.display_path}: a selection holds one index row per "
+            f"query; its query axis has "
+            f"{at(value_of(selection[query_axis]))} rows, the query "
+            f"{at(value_of(in_shapes[0][2]))}"))
+    require_equal(
+        selection[batch_axis], in_shapes[0][0],
+        lambda at: ValueError(
+            f"{node.display_path}: a selection is read on the score's own "
+            f"batch; its batch axis has "
+            f"{at(value_of(selection[batch_axis]))} rows, the query "
+            f"{at(value_of(in_shapes[0][0]))}"))
     for axis in head_axes:
         require_equal(
             selection[axis], in_shapes[1][1],
@@ -344,16 +362,52 @@ def _under_selection(rule: LayoutPropagation, node: Any,
     return required
 
 
-def _axis_carrying(node: Any, shape: Sequence[Any], extent: Any,
-                    label: str) -> int:
-    """The one non-selection axis of `shape` made of `extent`'s dims."""
-    found = [axis for axis, dim in enumerate(shape[:-1])
-             if names_of(dim) == names_of(extent)]
-    if len(found) != 1:
+def _selection_axes(rule: LayoutPropagation, node: Any, rank_out: int,
+                     in_ranks: Tuple[int, ...]) -> Tuple[int, int, List[int]]:
+    """Where the score's declaration puts its selection operand's batch,
+    query and head axes — `(batch_axis, query_axis, head_axes)`.
+
+    One declaration answers it for both ranks the operand comes at, because
+    the op states the labels and the same label is the same index. A
+    declaration that does not describe the arriving selection is a refusal
+    here, not a guess: an op wired with a third operand it never declared has
+    no axes to read, and the walk would otherwise invent them.
+    """
+    rank = in_ranks[2]
+    spec = rule.declaration(node)
+    signature = signature_for(spec, node, rank_out, in_ranks)
+    if signature is None or len(signature.ins) < 3:
+        raise SpecRefusal(
+            f"{node.display_path}: {node.op!r} is wired with a selection but "
+            f"declares no shape for it, so which of its {rank} axes are the "
+            "score's batch and query rows is nobody's answer",
+            declaration="shape_in",
+            fix="declare the selection operand's axes on the op "
+                "(`shape_in` / `alt_shape_in`), naming the query's own `B` "
+                "and `s_query` labels where the selection carries them",
+            node=node.display_path)
+    query, indices = signature.ins[0], signature.ins[2]
+    if len(indices) != rank:
         raise ValueError(
-            f"{node.display_path}: the selection must carry the query's "
-            f"{label} axis exactly once, found {len(found)}")
-    return found[0]
+            f"{node.display_path}: the selection arrives at rank {rank}; "
+            f"{node.op!r} declares {len(indices)} axes {list(indices)}")
+    found = {}
+    for label in (query[0], query[2]):
+        at = [axis for axis, other in enumerate(indices) if other == label]
+        if len(at) != 1:
+            raise ValueError(
+                f"{node.display_path}: {node.op!r} declares the query's "
+                f"{label!r} axis {len(at)} times on its selection operand; "
+                "a selection carries each of them once")
+        found[label] = at[0]
+    batch_axis, query_axis = found[query[0]], found[query[2]]
+    head_axes = [axis for axis in range(len(indices) - 1)
+                 if axis not in (batch_axis, query_axis)]
+    if len(head_axes) > 1:
+        raise ValueError(
+            f"{node.display_path}: a selection carries at most one head axis "
+            f"besides {query[0]} and {query[2]}, got {len(head_axes)}")
+    return batch_axis, query_axis, head_axes
 
 
 def _score_pair(rule: LayoutPropagation, node: Any,

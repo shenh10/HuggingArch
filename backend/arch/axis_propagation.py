@@ -537,7 +537,9 @@ class IndexSignature:
             label for t in self.ins for label in t if label not in survives)
 
 
-def signature_for(spec, node, rank_out: Optional[int]) -> Optional[IndexSignature]:
+def signature_for(spec, node, rank_out: Optional[int],
+                  in_ranks: Optional[Tuple[int, ...]] = None
+                  ) -> Optional[IndexSignature]:
     """Derive the signature from what the op already declares.
 
     No op is re-declared. `shape_in` is the input half — it has been an einsum
@@ -549,15 +551,47 @@ def signature_for(spec, node, rank_out: Optional[int]) -> Optional[IndexSignatur
     mismatch, a variadic op, no template at all), and the caller keeps the
     positional dispatch. Refusing is the point: a signature that does not fit is
     not evidence about the node.
+
+    Among the signatures that do fit, the one that describes THESE operands
+    wins — as many of them as the node wires, each at the rank it arrives at.
+    An op with an optional operand declares the longer form as an alternative
+    (`attention_score`'s selection, which comes at two ranks), and the
+    canonical two-operand form fits a three-operand call too, by saying
+    nothing about its third tensor; a form naming the right number of
+    operands can still name the wrong rank for one. Either way a signature
+    gets reported while an operand's axes are mislabelled, which is the same
+    wrong answer as a mismatched output rank — the one outcome this
+    machinery exists to refuse rather than guess. Where nothing matches
+    (`permute` wires two operands and declares one on purpose), the first
+    fitting signature stands, as it always did.
+
+    `in_ranks` is for a caller that holds the arriving tensors and the node
+    does not — the layout walk, whose shapes live on the `Analysis` and not
+    on the IR node it is placing. Without them the ranks are unknown, the
+    rank half of the preference is vacuous, and an op with two forms of one
+    operand gets whichever is declared first.
     """
     if rank_out is None:
         return None
+    count = (len(in_ranks) if in_ranks is not None
+             else len(tuple(node.inputs_obj or ())))
+    wired = tuple(_input_rank(node, index, in_ranks)
+                  for index in range(count))
+    fitting = []
     for candidate in (spec.shape_in or (),
                       *tuple(spec.alt_shape_in or ())):
         sig = _signature_from_template(spec, node, rank_out, candidate)
-        if sig is not None:
+        if sig is None:
+            continue
+        if len(sig.ins) == len(wired) and all(
+                rank is None or len(one) == rank
+                for one, rank in zip(sig.ins, wired, strict=True)):
             return sig
-    return None
+        fitting.append((len(sig.ins) == len(wired), sig))
+    for counts, sig in fitting:
+        if counts:
+            return sig
+    return fitting[0][1] if fitting else None
 
 
 def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
