@@ -140,7 +140,7 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
                             's_attend': ('separable', '', 'attention_kernel'),
                             's_query': ('separable', '', 'attention_kernel')},
  'reuse_target_topk_indices': {'in': ('route', '', ''),
-                               'target_rows': ('recurrent', '', '')},
+                               'target_rows': ('route', '', '')},
  'topk': {'in': ('normalize', 'topk', '')}}
 
 #: Same pin for the spec-scoped custom ops.
@@ -385,6 +385,30 @@ class TestPlanSeam(unittest.TestCase):
 
     def test_an_op_outside_the_plan_has_no_seam(self):
         self.assertIsNone(self._seam("rmsnorm", 0))
+
+
+class TestRecurrenceDeclarationsReachTheirLaw(unittest.TestCase):
+    """An op declaring `carries_recurrent_state` must be placed by the law
+    that reads it.
+
+    The registration gate pairs the declaration with its `recurrent` axis
+    tags, but nothing paired either with the LAW: a draft index builder
+    declared both halves and was laid out by `geometry.index_gather`, which
+    reads only `AxisUse.plan`. The declaration bought no layout and only an
+    obligation on the spec that ran it.
+    """
+
+    def test_every_recurrence_is_handled_by_the_recurrent_family(self):
+        from backend.arch.layout.propagation import _HANDLERS
+        for name, spec in sorted(OP_REGISTRY.items()):
+            if not spec.carries_recurrent_state:
+                continue
+            handler = _HANDLERS.get(name)
+            self.assertIsNotNone(handler, name)
+            self.assertEqual(
+                handler.__module__, "backend.arch.layout.recurrent",
+                f"{name} declares `carries_recurrent_state` but is placed by "
+                f"{handler.__module__}, which never reads it")
 
 
 class TestRoutedZoneCorpus(unittest.TestCase):

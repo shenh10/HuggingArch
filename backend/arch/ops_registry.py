@@ -2547,17 +2547,21 @@ register_op(OpSpec("dsa_topk_mask",
 # DimMap: `signature_for` reads the labels off these two templates.
 #
 # It couples along both of its operand's own axes and along neither of the
-# ones it builds. `target_rows` carries the state it streams across decode
-# steps (`carries_recurrent_state`; a `state:` cache entry names the node as
-# its carrier), and every draft row is built from the anchor position that
-# axis ends at, so no cut of it leaves a rank able to build a row. `in` is
-# the snapshot's width, which the builder FILTERS by position and compacts:
-# any output slot may come from any input slot, the same gather coupling
-# `gather` declares on its own `in`. The rows and the width it writes are new
-# indices no cut of the operand reaches.
+# ones it builds, and both couplings are the same kind: a cut of either
+# leaves the rank without something it has no way to fetch. `target_rows`
+# ends at the anchor position every draft row is built from; `in` is the
+# snapshot's width, which the builder FILTERS by position and compacts, so
+# any output slot may come from any input slot. Both are `route` — the repair
+# is a re-partition of the operand, with nothing to reduce — which is the
+# coupling `gather` declares on its own `in`.
+#
+# It is NOT a recurrence. A recurrence rewrites a state matrix it owns every
+# step (`mamba2_scan`, `gated_delta_rule`, both placed by the recurrent
+# family's law); this reads the target step's snapshot and owns nothing
+# across steps. The rows and the width it writes are new indices no cut of
+# the operand reaches.
 register_op(OpSpec("reuse_target_topk_indices",
     couples_on=("target_rows", "in"),
-    carries_recurrent_state=True,
     # Both edges carry a SELECTION of cache positions, not an activation: the
     # operand is the target layer's `dsa_topk_mask` output and the product is
     # wired to a sparse attention's selection port. int32 on both sides, as
