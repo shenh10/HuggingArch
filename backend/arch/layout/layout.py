@@ -35,7 +35,7 @@ from typing import Any, Optional, Tuple, Union
 
 import sympy as sp
 
-from backend.arch.eval.dim import (apply, ceil_div, require,
+from backend.arch.eval.dim import (apply, ceil_div, require, require_equal,
                                    require_multiple, same_law,
                                    settled_non_negative, varies)
 from backend.arch.eval.refusal import LayoutRefusal
@@ -110,10 +110,35 @@ def _divided(extent: int, num_shards: int) -> int:
 
 
 def _check_segment_total(layout: "Segmented", extent: int) -> None:
+    """A Segmented axis is consumed with the extent its segments tile.
+
+    Stated as the condition it is (`require_equal`), which is the only
+    reading that holds in both domains: `!=` on two laws is SymPy's
+    STRUCTURAL inequality, so a consumer naming the same quantity another
+    way — the step's `Max(1, s_input) + 3` beside the cases a phase writes
+    for it — was refused for a walk that is right at every point, while two
+    laws that genuinely differ were refused here instead of at the point
+    that breaks them. Numbers still decide it on the spot."""
     total = sum(ext for _, ext, _ in layout.segments)
-    if total != extent:
-        raise ValueError(f"Segmented tiles {total} elements but was "
-                         f"consumed with extent {extent}")
+    require_equal(
+        total, extent,
+        lambda at: ValueError(f"Segmented tiles {at(total)} elements but "
+                              f"was consumed with extent {at(extent)}"))
+
+
+def _check_factor_product(layout: "Flattened", extent: int) -> None:
+    """A Flattened axis is consumed with the extent its factors multiply
+    to — the Segmented law one constructor over (`_check_segment_total`),
+    and stated the same way, once, for the three readers that asked it in
+    their own words."""
+    expected = 1
+    for factor_extent in layout.factor_extents:
+        expected *= factor_extent
+    require_equal(
+        expected, extent,
+        lambda at: ValueError(f"Flattened factors multiply to "
+                              f"{at(expected)} but were consumed with "
+                              f"extent {at(extent)}"))
 
 
 def _check_index(index: int, extent: int) -> None:
@@ -127,13 +152,7 @@ def _factor_indices(layout: "Flattened", index: int,
                     extent: int) -> Tuple[int, ...]:
     """Decode one row-major flattened index into factor coordinates."""
     _check_index(index, extent)
-    expected = 1
-    for factor_extent in layout.factor_extents:
-        expected *= factor_extent
-    if extent != expected:
-        raise ValueError(
-            f"Flattened factors multiply to {expected} but were consumed "
-            f"with extent {extent}")
+    _check_factor_product(layout, extent)
     remaining = index
     reversed_indices = []
     for factor_extent in reversed(layout.factor_extents):
@@ -471,29 +490,19 @@ class Flattened:
         tensor_layout(self.factors)
 
     def logical_local_extent(self, extent: int) -> int:
-        expected = 1
+        _check_factor_product(self, extent)
         local = 1
         for factor, factor_extent in zip(
                 self.factors, self.factor_extents, strict=True):
-            expected *= factor_extent
             local *= logical_local_extent(factor, factor_extent)
-        if extent != expected:
-            raise ValueError(
-                f"Flattened factors multiply to {expected} but were "
-                f"consumed with extent {extent}")
         return local
 
     def physical_local_extent(self, extent: int) -> int:
-        expected = 1
+        _check_factor_product(self, extent)
         local = 1
         for factor, factor_extent in zip(
                 self.factors, self.factor_extents, strict=True):
-            expected *= factor_extent
             local *= physical_local_extent(factor, factor_extent)
-        if extent != expected:
-            raise ValueError(
-                f"Flattened factors multiply to {expected} but were "
-                f"consumed with extent {extent}")
         return local
 
     def owner_ranks(self, index: int, extent: int,

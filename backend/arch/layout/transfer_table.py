@@ -474,12 +474,13 @@ def _concat(axes, args) -> CellResult:
     offset = 0
     for axis, extent in zip(axes, args["extents"], strict=True):
         if isinstance(axis, Segmented):
-            total = sum(segment_extent for _, segment_extent, _ in axis.segments)
-            require_equal(
-                total, extent,
-                lambda at, total=total, extent=extent: ValueError(
-                    f"Segmented tiles {at(total)} elements but concat "
-                    f"received {at(extent)}"))
+            # That the segments tile the extent concat received is asked
+            # before any cell runs, of every input axis of every relation
+            # that carries an extent
+            # (`_validate_input_extents` → `physical_local_extent` →
+            # `layout._check_segment_total`), and asked there as the same
+            # condition. Asking it again here could never be the statement
+            # that answers.
             for _, segment_extent, child in axis.segments:
                 pieces.append((offset, segment_extent, child))
                 offset += segment_extent

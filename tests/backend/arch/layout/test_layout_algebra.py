@@ -13,6 +13,7 @@ import unittest
 from fractions import Fraction
 from pathlib import Path
 
+import pytest
 import sympy as sp
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -20,6 +21,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch import layout
 from backend.arch.eval import dim
+from backend.arch.eval.refusal import node_context, refusal_node
 from backend.arch.layout.groups import ProcessGroupFamily
 
 
@@ -347,6 +349,84 @@ class TestSliceRules(unittest.TestCase):
         self.assertIsInstance(both, layout.Segmented)
         with self.assertRaises(ValueError):
             layout.slice_axis(fused, 0, 30, 48)   # cuts into Q's block
+
+
+class TestSegmentTotalIsOneCondition(unittest.TestCase):
+    """A Segmented axis is consumed with the extent its segments tile.
+
+    One statement, written as the condition it is (`require_equal`), for
+    every consumer: `transfer` asks it of every input axis before any cell
+    runs (`_validate_input_extents` -> `physical_local_extent`), so the
+    concat cell's own copy of it could never be the statement that
+    answered.
+    """
+
+    def _axis(self, extent):
+        rep = layout.replicated(TP8.ranks())
+        return layout.Segmented(segments=((0, extent, rep), (extent, 3, rep)))
+
+    def test_numbers_decide_it_where_they_are_asked(self):
+        with self.assertRaises(ValueError) as refused:
+            layout.physical_local_extent(self._axis(5), 9)
+        self.assertIn("consumed with extent 9", str(refused.exception))
+        table = layout.transfer_table
+        with self.assertRaises(ValueError) as concat:
+            table.transfer(table.CONCAT, (self._axis(5),), extents=(9,))
+        self.assertIn("consumed with extent 9", str(concat.exception))
+
+    def test_two_laws_of_one_extent_are_the_points_to_compare(self):
+        # The step's own law beside the plain count: one number at every
+        # prompt of one or more, two expressions, and `!=` on them is
+        # SymPy's structural inequality — which refused the walk outright.
+        s = sp.Symbol("s_input", integer=True, nonnegative=True)
+        axis = self._axis(sp.Max(1, s) + 1)
+        with dim.assuming() as ledger:
+            layout.physical_local_extent(axis, s + 4)
+            held = [a for a in ledger.held if a.condition.func is sp.Eq]
+        self.assertEqual(len(held), 1)
+        held[0].at({"s_input": 7})                   # the point says it holds
+        with self.assertRaises(ValueError) as refused:
+            held[0].at({"s_input": 0})               # and where it does not
+        self.assertIn("tiles 5 elements", str(refused.exception))
+
+
+    @pytest.mark.xfail(strict=True, reason="the overlap of an interval and a "
+                       "segment has no owner yet (`whole_interval`'s sibling)")
+    def test_the_slice_consumer_cannot_reach_its_point_yet(self):
+        """The reader that SLICES such an axis does not get to the point.
+
+        Stating the extent as a condition lets the walk go on, and the slice
+        consumer goes on into `Segmented.slice_axis`'s `if lo >= hi` over a
+        symbolic offset — a question with no owner, which SymPy answers with
+        a bare `TypeError` naming no site. Strict, so the commit that
+        declares the overlap law beside `whole_interval` has to come back
+        here and drop the mark.
+        """
+        s = sp.Symbol("s_input", integer=True, nonnegative=True)
+        table = layout.transfer_table
+        with dim.assuming(), node_context("w__blk"):
+            try:
+                table.transfer(table.SLICE, (self._axis(sp.Max(1, s) + 1),),
+                               start=2, stop=8, extent=s + 4)
+            except ValueError as refused:
+                # A refusal of this engine's own, which names who asked.
+                self.assertIsNotNone(refusal_node(refused))
+
+    def test_the_same_law_one_constructor_over(self):
+        """A Flattened axis is consumed with the extent its factors
+        multiply to: one statement (`_check_factor_product`) for the three
+        readers that each asked it in their own words."""
+        rep = layout.replicated(TP8.ranks())
+        flat = layout.flattened((rep, layout.sharded(TP8)), (4, 8))
+        with self.assertRaises(ValueError) as refused:
+            layout.physical_local_extent(flat, 31)
+        self.assertIn("multiply to 32", str(refused.exception))
+        s = sp.Symbol("s_input", integer=True, nonnegative=True)
+        law = layout.flattened((rep, rep), (sp.Max(1, s), 4))
+        with dim.assuming() as ledger:
+            layout.physical_local_extent(law, 4 * s + 4)
+            self.assertEqual([a.condition for a in ledger.held],
+                             [sp.Eq(4 * sp.Max(1, s), 4 * s + 4)])
 
 
 class TestUniformFiber(unittest.TestCase):
