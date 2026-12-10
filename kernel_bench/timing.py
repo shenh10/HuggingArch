@@ -1,10 +1,19 @@
 """Kernel timing. torch-guarded so the module imports on a CPU box (for
-`plan` + tests). Uses CUDA events on GPU; falls back to a wall-clock loop on
-CPU so CPU-runnable ops (e.g. the torch GEMM baseline) can be measured too."""
+`plan` + tests). Device-event timed on an accelerator (`device.DeviceBackend`
+names which); falls back to a wall-clock loop only when the box has no
+accelerator at all, so CPU-runnable ops (e.g. the torch GEMM baseline) can
+still be measured.
+
+The fallback is the dangerous edge, so it is a decision and not a default:
+a box WITH an accelerator never reaches it. Before the device backend
+existed this module asked `torch.cuda.is_available()`, so an Ascend box
+answered "no GPU" and every row it produced was a CPU wall-clock number
+wearing an accelerator's SKU."""
 from __future__ import annotations
 
-from typing import Callable, List, Optional, Protocol
+from typing import Any, Callable, List, Optional, Protocol
 
+from .device import DeviceBackend, detect_backend
 from .providers import LatencyStats
 
 
@@ -24,6 +33,45 @@ class RankGroup(Protocol):
     def slowest(self, samples: List[float]) -> List[float]:
         """Each sample's max over the ranks: a collective has finished when
         its last rank has."""
+
+
+class DistRankGroup:
+    """`RankGroup` over a `torch.distributed` process group, on any device.
+
+    The one implementation of the three meeting points. The CUDA group
+    (`comm._Rank`) and the external harness's ranks (`rankworker`) both
+    are one, so "a measurement's latency is the group's" is decided in
+    one place, inside the clock, before any row exists: every rank's
+    `build_row` then sees the group's samples and derives its achieved
+    columns from them. Aggregating per-rank ROWS afterwards was the second
+    producer that let a row's bandwidth and its latency disagree.
+
+    float32 on the wire: it is the one reduction type both NCCL and HCCL
+    carry for MAX without qualification, and a microsecond sample keeps
+    far more precision in it than the four decimals a row is written with.
+    """
+
+    def __init__(self, dist: Any, tensor_device: Any) -> None:
+        import torch
+        self._dist = dist
+        self._where = tensor_device
+        self._one = torch.zeros(1, dtype=torch.float32, device=tensor_device)
+
+    def _max(self, values: List[float]) -> List[float]:
+        import torch
+        t = torch.tensor([float(v) for v in values], dtype=torch.float32,
+                         device=self._where)
+        self._dist.all_reduce(t, op=self._dist.ReduceOp.MAX)
+        return [float(x) for x in t.tolist()]
+
+    def agree(self, value: float) -> float:
+        return self._max([value])[0]
+
+    def align(self) -> None:
+        self._dist.all_reduce(self._one)
+
+    def slowest(self, samples: List[float]) -> List[float]:
+        return self._max(samples)
 
 
 # Wall-clock a single (provider, shape) measurement may take. `iters` samples
@@ -46,6 +94,7 @@ def time_callable(
     iters: int = 60,
     flush_l2: bool = True,
     budget_s: float = TIME_BUDGET_S,
+    device: Optional[DeviceBackend] = None,
     group: Optional[RankGroup] = None,
 ) -> LatencyStats:
     """Time `call`, reducing per-launch samples to p50/p95/mean microseconds.
@@ -84,12 +133,25 @@ def time_callable(
     inside either window moves the difference, both ways), not only the
     launch's own tail.
 
-    `group` (GPU only): this call is one rank of a collective, and every rank
-    of it is in this same function now. The sizing reads the slowest rank's
-    probe, each window opens after an on-GPU meeting point, and each sample
-    is the slowest rank's (`RankGroup`). Without it, nothing changes."""
+    `group` (an accelerator): this call is one rank of a collective, and
+    every rank of it is in this same function now. Every decision a rank
+    could make differently is made from the group's value (`agree`): the
+    probe that sizes the samples — so the too-slow refusal and the counts
+    are one decision, not N — the host time, and whether the sweep held.
+    Each window opens after an on-device meeting point (`align`) and each
+    sample is the slowest rank's (`slowest`), so the stats returned here,
+    and everything a row derives from them, are the group's. Without it,
+    nothing changes."""
     import torch
-    if not torch.cuda.is_available():
+    dev = device if device is not None else detect_backend()
+    if dev is None:
+        if group is not None:
+            # No device clock means no on-device meeting point and no
+            # slowest-rank samples: a group timed here would publish one
+            # rank's wall clock as the group's.
+            raise RuntimeError(
+                "a collective group is timed on its device's clock; this "
+                "process has no accelerator")
         import time
         for _ in range(warmup):
             call()
@@ -111,12 +173,16 @@ def time_callable(
     # flat memory and no log line for 30+ minutes.
     import time as _time
     call()
-    torch.cuda.synchronize()
+    dev.synchronize()
     _t0 = _time.perf_counter()
     call()
-    torch.cuda.synchronize()
+    dev.synchronize()
     per_call = max(_time.perf_counter() - _t0, 1e-9)
     if group is not None:
+        # BEFORE the threshold below, so every rank of a group tests the
+        # same number against it: the refusal and the sample counts are
+        # then the same on every rank, and no rank leaves the others
+        # waiting at a meeting point it will never reach.
         per_call = group.agree(per_call)
 
     remaining = max(1, warmup - 2)
@@ -132,28 +198,41 @@ def time_callable(
 
     # Host time to issue one call: how long the CPU takes to queue its
     # kernels, read off the warmup launches (no sync inside the measurement).
-    host_s = 0.0
+    #
+    # The MEDIAN, not the max. Without a sync inside the loop the queue fills,
+    # and once it is full the enqueue itself blocks until the device drains a
+    # slot — so the slowest sample is back-pressure, not launch cost. On CUDA
+    # the two are close enough that the max was a safe over-estimate; on an
+    # Ascend 910C they differ by two orders of magnitude (a 4096^3 bf16 matmul
+    # measured 62 us typical against a 9,595 us worst sample). The max then
+    # claimed the host needed ~9.6 ms to issue a call, so nothing could be
+    # judged long enough to cover it and every row was marked unheld.
+    # The median is what "how long does issuing one call take" asks for, and
+    # the hold is still sized at twice it. Across a group the slowest rank's
+    # median is the one every rank holds to.
+    host_samples = []
     for _ in range(remaining):
         _h0 = _time.perf_counter()
         call()
-        host_s = max(host_s, _time.perf_counter() - _h0)
-    torch.cuda.synchronize()
+        host_samples.append(_time.perf_counter() - _h0)
+    dev.synchronize()
+    host_samples.sort()
+    host_s = host_samples[len(host_samples) // 2] if host_samples else 0.0
     if group is not None:
         host_s = group.agree(host_s)
 
     sweep = None
     if flush_l2:
         # 2× L2 so one sweep evicts prior residents (fallback 128 MiB when the
-        # property is unavailable). torch spells it `L2_cache_size`; keep the
-        # lowercase fallback for older builds.
-        props = torch.cuda.get_device_properties(0)
-        l2_bytes = (getattr(props, "L2_cache_size", 0)
-                    or getattr(props, "l2_cache_size", 0) or (128 << 20))
+        # property is unavailable). Read off the device, never a table
+        # (`DeviceBackend.l2_bytes`); the 128 MiB fallback is for a device
+        # that will not say.
         failed = None
         try:
+            l2_bytes = dev.l2_bytes() or (128 << 20)
             scratch = torch.zeros(2 * int(l2_bytes) // 4, dtype=torch.float32,
-                                  device="cuda")
-            sink = torch.empty((), dtype=torch.float32, device="cuda")
+                                  device=dev.tensor_device)
+            sink = torch.empty((), dtype=torch.float32, device=dev.tensor_device)
         except Exception as e:
             failed = e
         # In a group, one rank that cannot allocate must not leave the others
@@ -172,27 +251,57 @@ def time_callable(
             torch.amax(scratch, dim=0, out=sink)
 
         # The window also queues the drain sweep after the call, so the hold
-        # must cover its host time too.
+        # must cover its host time too. Timed twice and the second taken:
+        # the first call allocates the 2x-L2 scratch and compiles the kernel
+        # (9.6 ms on a 910C against 24 us steady), and a hold sized at a
+        # one-off would stand in for nothing.
+        sweep()
+        dev.synchronize()
         _h0 = _time.perf_counter()
         sweep()
         host_s += _time.perf_counter() - _h0
-        torch.cuda.synchronize()
+        dev.synchronize()
 
     # The start event must not fire before the call's kernels are queued. If
-    # the GPU drains the flush before the CPU has issued the call, it idles
+    # the device drains the flush before the CPU has issued the call, it idles
     # between the two events and the launch path is timed as kernel time:
     # FA3/FA4's Python launch (~90 us) outlasts an H100's ~35 us flush, so a
-    # 5 us prefill read 79 us, slower than torch SDPA beside it. A GPU-side
+    # 5 us prefill read 79 us, slower than torch SDPA beside it. A device-side
     # spin queued ahead of the start event, longer than the host time, keeps
-    # the queue full; the events then bracket GPU work only.
-    hold_cycles = _hold_cycles(torch, 2.0 * host_s + 20e-6)
+    # the queue full; the events then bracket device work only.
+    #
+    # A device with no spin (Ascend: `DeviceBackend.spin`) keeps the queue
+    # full another way — the sweep itself is queued work, and where it
+    # outlasts the host path it serves. That is a MEASURED property of the
+    # box, not an assumption: `sweep_holds` records whether it held, and a
+    # sweep too short to cover the host path leaves the window unguarded,
+    # which the method name then reports rather than hides.
+    hold_cycles = _hold_cycles(dev, 2.0 * host_s + 20e-6)
+    sweep_holds: Optional[bool] = None
+    if sweep is not None and not hold_cycles:
+        # What has to outlast the host path is whatever the device is still
+        # working on when the CPU queues the call. Two things are: the sweep
+        # just queued, and — because the samples run back to back with no
+        # sync between them — the previous sample's own launch. So the guard
+        # is the pair, and a kernel that runs longer than it takes to issue
+        # guards its own window.
+        #
+        # Measured on a 910C, 4096^3 bf16 matmul (per_call 666 us, host 62
+        # us typical): holding the queue 8x longer moved the result 0.1%.
+        sweep_holds = (_sweep_gpu_s(dev, sweep) + per_call) > host_s
+        if group is not None:
+            # Each rank timed its own sweep, so each could answer this
+            # differently and the group's one row would carry whichever
+            # method rank 0 saw. Held only if it held on every rank.
+            sweep_holds = group.agree(0.0 if sweep_holds else 1.0) == 0.0
 
     def window(body, cold=True):
-        start = torch.cuda.Event(enable_timing=True)
-        end = torch.cuda.Event(enable_timing=True)
+        start = dev.event()
+        end = dev.event()
         if cold and sweep is not None:
             sweep()
-        torch.cuda._sleep(hold_cycles)
+        if hold_cycles:
+            dev.spin(hold_cycles)
         if group is not None:
             group.align()
         start.record()
@@ -217,7 +326,7 @@ def time_callable(
         else:
             samples.append((window(launch_then_sweep), window(sweep),
                             window(lambda: None, cold=False)))
-    torch.cuda.synchronize()
+    dev.synchronize()
 
     def elapsed_us(w):
         return w[0].elapsed_time(w[1]) * 1000.0
@@ -237,25 +346,62 @@ def time_callable(
     p95 = us[min(n - 1, round(0.95 * (n - 1)))]
     mean = sum(us) / n
     return LatencyStats(p50_us=p50, p95_us=p95, mean_us=mean, samples=n,
-                        timing_method="l2_drain" if sweep is not None else "warm_l2")
+                        timing_method=_method(dev, sweep, hold_cycles,
+                                              sweep_holds))
 
 
 _CYCLES_PER_S: list = []
 
 
-def _hold_cycles(torch, seconds: float) -> int:
-    """`torch.cuda._sleep` cycles that keep the GPU busy for `seconds`
-    (capped at 50 ms: a call that synchronizes inside itself has a host time
-    that includes its own GPU time, and no hold helps it). The spin rate is
-    measured once per process rather than read from a nominal clock."""
+def _method(dev: DeviceBackend, sweep, hold_cycles: int,
+            sweep_holds: Optional[bool]) -> str:
+    """Which clock timed this row, in `benchmarks.TIMING_METHODS` terms.
+
+    Two devices that reach a number by different routes must not record the
+    same method: a reader comparing an Ascend row against an NVIDIA one has
+    to be able to see that one was guarded by a spin and the other by its
+    own sweep. So the name carries the device's hold, not just whether L2
+    was drained.
+    """
+    if sweep is None:
+        return "warm_l2"
+    if hold_cycles:
+        return "l2_drain"
+    return "l2_drain_sweep_hold" if sweep_holds else "l2_drain_unheld"
+
+
+def _sweep_gpu_s(dev: DeviceBackend, sweep) -> float:
+    """How long one sweep occupies the device, in seconds — what decides
+    whether it can stand in for a spin hold."""
+    start, end = dev.event(), dev.event()
+    start.record()
+    sweep()
+    end.record()
+    dev.synchronize()
+    return start.elapsed_time(end) / 1e3
+
+
+def _hold_cycles(dev: DeviceBackend, seconds: float) -> int:
+    """Spin cycles that keep the device busy for `seconds` (capped at 50 ms:
+    a call that synchronizes inside itself has a host time that includes its
+    own device time, and no hold helps it). The spin rate is measured once
+    per process rather than read from a nominal clock.
+
+    Zero when the device has no spin primitive (`DeviceBackend.spin`), which
+    is not a failure: the caller then asks whether the sweep covers the host
+    path instead."""
     if not _CYCLES_PER_S:
         probe = 1_000_000
-        a = torch.cuda.Event(enable_timing=True)
-        b = torch.cuda.Event(enable_timing=True)
-        torch.cuda._sleep(probe)          # first launch pays its own setup
-        a.record()
-        torch.cuda._sleep(probe)
-        b.record()
-        torch.cuda.synchronize()
-        _CYCLES_PER_S.append(probe / max(a.elapsed_time(b) * 1e-3, 1e-9))
+        if not dev.spin(probe):           # first launch pays its own setup
+            _CYCLES_PER_S.append(0.0)     # no spin on this device
+        else:
+            a, b = dev.event(), dev.event()
+            a.record()
+            dev.spin(probe)
+            b.record()
+            dev.synchronize()
+            _CYCLES_PER_S.append(
+                probe / max(a.elapsed_time(b) * 1e-3, 1e-9))
+    if not _CYCLES_PER_S[0]:
+        return 0
     return int(min(seconds, 0.05) * _CYCLES_PER_S[0])

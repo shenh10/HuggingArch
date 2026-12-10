@@ -530,6 +530,13 @@ def _factor_run(entry: Any, wanted: set) -> Tuple[str, ...]:
 #: it.
 PAGE_AXIS = "kv_block_size"
 
+#: How far a collective's group physically reaches, when it reaches past
+#: one chassis (`comm_cost.comm_reach`: `scaleup` / `scaleout`). A VARIANT
+#: axis on every collective signature, so it identifies by presence and a
+#: group inside one host — the default, and every row measured so far —
+#: keys exactly as it did before the axis existed.
+COMM_DOMAIN_AXIS = "n_comm_domain"
+
 
 def _contract_axes(inputs: Tuple[TensorLayout, ...],
                    structural: Tuple[str, ...]) -> Tuple[str, ...]:
@@ -810,6 +817,28 @@ class OpSignature:
         signature cannot leave it out."""
         return self._axes_of(self.inputs)
 
+    @property
+    def variant_axes(self) -> Tuple[str, ...]:
+        """`variant_dims`, plus the axes every cell of this shape projection
+        is keyed on by its own declaration.
+
+        A collective (`shape_projection == "collective"`) always declares
+        `COMM_DOMAIN_AXIS`: how far a group reaches is a fact of the
+        measurement's placement, not of one kernel, so every collective cell
+        can be measured on a chassis, inside a scale-up domain and across
+        domains. DERIVED here rather than written into each catalog entry,
+        for the same reason `cell_dims` derives the page: `routed_all_to_all`
+        was the sixth collective and the one that left the axis out, which
+        made its crossing rows unreadable while the write side still stamped
+        them. A new collective cannot leave it out.
+
+        Consumers must read this, not `variant_dims`: the two differ on every
+        collective signature that does not list the axis by hand."""
+        if (self.shape_projection == "collective"
+                and COMM_DOMAIN_AXIS not in self.variant_dims):
+            return (*self.variant_dims, COMM_DOMAIN_AXIS)
+        return self.variant_dims
+
     def _axes_of(self, inputs: Tuple[TensorLayout, ...]) -> Tuple[str, ...]:
         paged = ((PAGE_AXIS,) if self.reads_paged_cache
                  and PAGE_AXIS not in self.structural_axes else ())
@@ -964,7 +993,7 @@ class OpSignature:
         if self._identity_dims is not None:
             required, optional = self._identity_dims, ()
         else:
-            required, optional = self.cell_dims, self.variant_dims
+            required, optional = self.cell_dims, self.variant_axes
         if not required and not optional:
             return shape_json
         # A shape cell that does not parse is a broken row, not a shape that

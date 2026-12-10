@@ -129,6 +129,8 @@ class DeploymentContext:
     #: dispatch audited only on the unsharded embedding path reads it; this
     #: is a request/deployment fact, not a graph-match condition.
     tensor_parallel: int = 1
+    #: The degree of the MoE expert-parallel world (`ParallelConfig.ep_moe`).
+    expert_parallel: int = 1
     #: The card the rows' kernels dispatch on, as the environment a
     #: dispatch asks (`framework_bindings.CardEnvironment`) — the one road
     #: from a row's deployment to its card; the binding carries none. Not
@@ -812,6 +814,7 @@ def _deployment_key(deployment: DeploymentContext) -> Tuple[Any, ...]:
     return (deployment.framework, deployment.parallel_signature,
             deployment.gpu_sku, deployment.phase,
             deployment.kv_block_size, deployment.tensor_parallel,
+            deployment.expert_parallel,
             deployment.framework_binding, deployment.card)
 
 
@@ -831,7 +834,8 @@ def _capture_row_template(row: Mapping[str, Any], identity: RowIdentity,
         else binding.deployed(replace(
             binding.deployment,
             kv_block_size=deployment.kv_block_size,
-            tensor_parallel=deployment.tensor_parallel)))
+            tensor_parallel=deployment.tensor_parallel,
+            expert_parallel=deployment.expert_parallel)))
     node = identity._node_of(row)
     op = identity.op_of(row, node)
     signature = get_signature(op_signature(op))
@@ -1001,11 +1005,24 @@ def point_keys(cell: Any, rows: Sequence[Mapping[str, Any]],
     binding = deployment.framework_binding
     served = (deployment.kv_block_size,
               None if binding is None else cell.analysis.program
-              .scan_chunk_size(binding.ssm_chunk_size_from))
+              .scan_chunk_size(binding.ssm_chunk_size_from),
+              None if binding is None else cell.analysis.program
+              .sinkhorn_iters(binding.hc_sinkhorn_iters_from))
+    # The card's placement, for the collective cells that key on how far
+    # their group reaches. Part of the memo key beside the served choices:
+    # two deployments of one analysis on cards of different domain sizes
+    # place the same group differently, and must not share an identity.
+    # One object, minted by `gpu_specs_placement`, not two ints a caller
+    # could get half-right (B1).
+    from .comm_cost import gpu_specs_placement
+    placement = gpu_specs_placement(deployment.gpu_sku)
+    served = (*served, placement.ranks_per_host,
+              placement.ranks_per_scaleup_domain)
     identity = cell.identities.get(served)
     if identity is None:
         identity = cell.identities[served] = RowIdentity(
-            cell, kv_block_size=served[0], ssm_chunk_size=served[1])
+            cell, kv_block_size=served[0], ssm_chunk_size=served[1],
+            sinkhorn_iters=served[2], placement=placement)
     # The deployment key once per point, not once per row: keying the
     # binding by structure means hashing it, measured at 130 µs — fine
     # per point, eight seconds per job per row.
@@ -1080,6 +1097,7 @@ def build_deployment_context(
     """
     sig = parallel_signature(parallel)
     tp = 1 if parallel is None else parallel.tp_attention
+    ep = 1 if parallel is None else parallel.ep_moe
     return DeploymentContext(
         framework=framework,
         framework_binding=framework_binding,
@@ -1088,6 +1106,7 @@ def build_deployment_context(
         phase=phase,
         kv_block_size=deployment_kv_block_size(framework_binding, kv_block_size),
         tensor_parallel=tp,
+        expert_parallel=ep,
         card=card)
 
 

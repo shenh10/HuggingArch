@@ -390,6 +390,8 @@ TIMING_METHODS: Dict[str, str] = {
     # second one inside it, after the launch, that drains the launch's own
     # dirty lines; the sweep's own cost is timed alone and subtracted.
     "l2_drain": "L2 swept clean before the launch; its own write-back drained inside the window",
+    "l2_drain_sweep_hold": "L2 drained; the sweep itself held the queue (no spin on this device)",
+    "l2_drain_unheld": "L2 drained, queue NOT held: the window may include host launch overhead",
     # GPU with `flush_l2=False`: inputs may still be in L2 from the last call.
     "warm_l2": "no L2 flush; the launch may read what the previous one left in cache",
     # No GPU: `perf_counter` around the call.

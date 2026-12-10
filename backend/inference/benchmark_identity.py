@@ -12,10 +12,17 @@ same row identity the route looks up at request time.
 from __future__ import annotations
 
 from .op_signatures import (
-    PAGE_AXIS, OpSignature, get_signature, op_bindings, op_signature,
-    output_width,
+    COMM_DOMAIN_AXIS, PAGE_AXIS, OpSignature, get_signature, op_bindings,
+    op_signature, output_width,
     spec_get, zip_engine_layouts,
 )
+from .comm_cost import (COMM_REACH_HOST, ScaleupPlacement,
+                        comm_reach_for_placement)
+
+#: The key a row gets when no placement was handed in: every group keyed as
+#: intra-host, which is what a sheet with no domain wider than its chassis
+#: means (and what every row before the axis existed carried).
+_NO_PLACEMENT = ScaleupPlacement.none()
 from backend.arch.ops import OpSpec
 from backend.arch.activation_formats import ACTIVATION_FORMATS
 from backend.arch.dtypes import (
@@ -574,7 +581,7 @@ def _contract_identity(op: str, shape_in: Any, shape_out: Any,
         if (v_w and d_head and v_w != d_head
                 and "d_v_head" in sig.identity_dims):
             dims["d_v_head"] = v_w
-        for axis in sig.variant_dims:
+        for axis in sig.variant_axes:
             if axis in dims or axis in layout_axes:
                 continue
             raw = spec.get(axis)
@@ -696,7 +703,8 @@ class CommLaunch:
 
 
 def _collective_identity(comm: Optional[CommLaunch],
-                         sig: Optional[OpSignature]) -> Optional[str]:
+                         sig: Optional[OpSignature],
+                         reach: Optional[str] = None) -> Optional[str]:
     """`{n_comm_elems, n_comm_ranks, n_comm_stride}` — the buffer one launch
     moves, the group it moves it over, and that group's spacing on the mesh.
 
@@ -727,6 +735,9 @@ def _collective_identity(comm: Optional[CommLaunch],
         if value is None or value <= 0:
             return None
         dims[axis] = int(value)
+    if (reach and int(reach) != COMM_REACH_HOST
+            and COMM_DOMAIN_AXIS in sig.variant_axes):
+        dims[COMM_DOMAIN_AXIS] = int(reach)
     return json.dumps(dims, separators=(",", ":"), sort_keys=True)
 
 
@@ -940,6 +951,7 @@ def identity_shape_from_shape_in(
     spec_dims: Optional[Dict[str, Any]] = None,
     shape_in_exact: Any = None,
     comm: Optional[CommLaunch] = None,
+    comm_reach_: Optional[str] = None,
     routed_rows: Optional[int] = None,
     operand_ports: Any = None,
 ) -> Optional[str]:
@@ -1004,7 +1016,7 @@ def identity_shape_from_shape_in(
         # shape only sometimes is: an all-gather's `shape_in` is one rank's
         # shard while the launch's payload is the gathered buffer. The walk
         # already states the payload it priced, so read that.
-        return _collective_identity(comm, sig)
+        return _collective_identity(comm, sig, comm_reach_)
     # One launch's whole geometry, for every projection below: the walk's
     # floored extents are means wherever the law divides, and no kernel runs
     # a fraction of a row.
@@ -1463,7 +1475,19 @@ class RowIdentity:
 
     def __init__(self, analysis: Any, *,
                  kv_block_size: Optional[int] = None,
-                 ssm_chunk_size: Optional[int] = None) -> None:
+                 ssm_chunk_size: Optional[int] = None,
+                 sinkhorn_iters: Optional[int] = None,
+                 placement: Optional[Any] = None) -> None:
+        # How far a collective's group reaches, for the cells that declare
+        # `COMM_DOMAIN_AXIS`. `placement` is a `comm_cost.ScaleupPlacement`
+        # — produced by `comm_cost.gpu_specs_placement(card)` and by nothing
+        # else, so this key cannot be built with the chassis width alone and
+        # the domain left at None (B1: that is exactly how a 32-rank group
+        # came to be keyed as scale-out while the write side stamped
+        # scaleup, and the measurement was permanently invisible). Absent
+        # placement leaves every group keyed as intra-host, which is what a
+        # sheet with no domain wider than its chassis means.
+        self._placement = placement if placement is not None else _NO_PLACEMENT
         # The serving choices a cell may be keyed on, which the deployment
         # makes and the model does not: the paged-KV page (`PAGE_AXIS`; the
         # framework binding states it and a request may override it) and the
@@ -1473,7 +1497,8 @@ class RowIdentity:
         # None is not stated: a cell that declares the axis then has no
         # identity, rather than one keyed on a guessed value.
         self._served = {axis: int(value) for axis, value in (
-            (PAGE_AXIS, kv_block_size), ("ssm_chunk_size", ssm_chunk_size))
+            (PAGE_AXIS, kv_block_size), ("ssm_chunk_size", ssm_chunk_size),
+            ("sinkhorn_repeat", sinkhorn_iters))
             if value is not None}
         self._leaves = gqa_leaf_variants(analysis)
         self._result = analysis
@@ -1962,6 +1987,15 @@ class RowIdentity:
         return keyed_as.op, attach_gqa_sinks(
             shape_json, bool(keyed_as.leaf.get("sinks"))), (shape_in, shape_out)
 
+    def _reach_of(self, comm: Optional[CommLaunch]) -> Optional[str]:
+        """How far this launch's group reaches, or None when the row is no
+        collective or the card named no host size. None keys exactly as
+        every row did before the axis existed."""
+        if comm is None or self._placement.ranks_per_host is None:
+            return None
+        return comm_reach_for_placement(comm.world, self._placement,
+                                        comm.stride)
+
     def _identity(self, op: str, row: Dict[str, Any], leaf: Dict[str, Any],
                   shape_in: Any, shape_out: Any, *, exact: bool,
                   ports: Any = None) -> Optional[str]:
@@ -1999,7 +2033,8 @@ class RowIdentity:
             # A BARE collective's whole cell: it has no local math, so its
             # payload, group and mesh spacing are the launch, and the row
             # states all three. None for every row that is not one.
-            comm=CommLaunch.from_row(row),
+            comm=(launch := CommLaunch.from_row(row)),
+            comm_reach_=self._reach_of(launch),
             # The routed buffer's rows, read off the row's own wire
             # identity — the same count the overlay's padding reads
             # (`launch_rows`), so a key and its geometry name one launch.

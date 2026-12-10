@@ -94,6 +94,7 @@ for _signature, _build, _params in (("all_reduce", _all_reduce, None),
         serves=KernelSignature(signature=_signature, activation=TORCH_FLOAT),
         build=_build,
         impl_params=_params,
+        world="n_comm_ranks",
     ))
 
 
@@ -125,4 +126,5 @@ register(Provider(
     serves=KernelSignature(signature="allreduce_fused_rmsnorm",
                            activation=TORCH_FLOAT),
     build=_allreduce_rmsnorm,
+    world="n_comm_ranks",
 ))

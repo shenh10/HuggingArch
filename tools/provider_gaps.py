@@ -114,7 +114,7 @@ def _env(providers):
     H100 is unavailable, which `unverified_providers` already prints.
     """
     from kernel_bench.env import Env
-    return Env(torch_version=None, cuda_available=True, device_name=None,
+    return Env(torch_version=None, device="cuda", device_name=None,
                gpu_sku="H100_SXM", peak_bw_gbps=None, sm="sm_90",
                libs={p.import_name: "0" for p in providers})
 

@@ -57,7 +57,7 @@ def _provider(kernel_impl: str):
 
 
 def _env(devices) -> Env:
-    return Env("2.9", True, "RTX 4090", "RTX-4090", 1008.0, sm="sm_89",
+    return Env("2.9", "cuda", "RTX 4090", "RTX-4090", 1008.0, sm="sm_89",
                libs={"torch": "2.9"}, library="torch", devices=devices)
 
 
@@ -305,3 +305,102 @@ def test_a_pair_measures_every_collective_and_checks_it():
         assert rows[impl]["outcome"] in ("", "measured"), rows[impl]
         assert rows[impl]["cross_check"] == "passed", rows[impl]
         assert float(rows[impl]["p50_us"]) > 0
+
+
+# --- B7: device backend declares its own harness, no string branches --------
+
+def test_cuda_uses_inprocess_group():
+    """CUDA declares uses_external_group=False: collective cells go through
+    comm.Group, the in-process NCCL harness."""
+    from kernel_bench.device import backend_named
+    dev = backend_named("cuda")
+    assert dev.uses_external_group is False
+    assert dev.dist_backend_name == "nccl"
+    assert dev.visible_devices_key == "CUDA_VISIBLE_DEVICES"
+
+
+def test_npu_uses_external_group():
+    """NPU declares uses_external_group=True: collective cells go through
+    the external multi-process group harness (group.py / HCCL).
+    Not conditioned on torch_npu being installed: backend_named raises
+    NoDeviceBackend if the import is missing, so the test is skipped."""
+    pytest.importorskip("torch_npu")
+    from kernel_bench.device import backend_named
+    dev = backend_named("npu")
+    assert dev.uses_external_group is True
+    assert dev.dist_backend_name == "hccl"
+    assert dev.visible_devices_key == "ASCEND_RT_VISIBLE_DEVICES"
+
+
+def test_unknown_device_raises_not_silently_uses_wrong_harness():
+    """B7: a third device must not silently fall through to the in-process
+    harness or to gloo. backend_named raises NoDeviceBackend so the
+    caller gets an explicit error, not a collective that runs as the
+    identity of one buffer."""
+    from kernel_bench.device import NoDeviceBackend, backend_named
+    with pytest.raises(NoDeviceBackend):
+        backend_named("xpu_fictional")
+
+
+def test_dist_backend_raises_for_unknown_device():
+    """group.dist_backend raises for a non-empty unknown device name rather
+    than silently returning gloo, which would run HCCL collectives on CPU."""
+    from kernel_bench.device import NoDeviceBackend
+    from kernel_bench.group import dist_backend
+    with pytest.raises(NoDeviceBackend):
+        dist_backend("xpu_fictional")
+
+
+def test_dist_backend_returns_gloo_for_none():
+    """None device (CPU-only test environment) is a valid, explicit case:
+    gloo is the CPU backend and the measurement is gated by provider.world
+    before any collective tensor moves."""
+    from kernel_bench.group import dist_backend
+    assert dist_backend(None) == "gloo"
+    assert dist_backend("") == "gloo"
+
+
+def test_the_dispatch_site_refuses_an_undeclared_device():
+    """The invariant the two driver.py call sites must keep: an unknown
+    device raises OUT of the dispatch, rather than falling through to
+    `p.build` — which would run a collective as the identity of one
+    buffer and report a number."""
+    from kernel_bench.device import NoDeviceBackend, collective_harness_of
+    from kernel_bench.driver import _build_case
+    from kernel_bench.invocation import Invocation
+    from kernel_bench.providers import all_providers
+    from tests.kernel_bench.test_collective_group import _env
+
+    p = next(x for x in all_providers() if x.kernel_impl == "hccl_all_reduce")
+    inv = Invocation(signature="all_reduce", op="all_reduce",
+                     dims={"n_comm_elems": 8, "n_comm_ranks": 2,
+                           "n_comm_stride": 1},
+                     dtype_env={"activation": "bf16"}, phase="prefill", tp=1)
+    env = _env()
+    env.device = "xpu_fictional"          # type: ignore[misc]
+    with pytest.raises(NoDeviceBackend):
+        _build_case(p, inv, env, {})
+    with pytest.raises(NoDeviceBackend):
+        collective_harness_of("xpu_fictional")
+
+
+def test_the_table_and_the_live_backend_agree():
+    """One declaration: what `collective_harness_of` answers and what
+    `backend_named` fills onto a live backend are the same three facts."""
+    pytest.importorskip("torch_npu")
+    from kernel_bench.device import backend_named, collective_harness_of
+    for name in ("cuda", "npu"):
+        h = collective_harness_of(name)
+        d = backend_named(name)
+        assert (d.uses_external_group, d.dist_backend_name,
+                d.visible_devices_key) == (
+            h.external, h.dist_backend_name, h.visible_devices_key), name
+
+
+def test_a_device_without_a_harness_cannot_be_added_alone():
+    """`_COLLECTIVE_HARNESS` and `DEVICES` must name the same set, checked
+    at import. This pins the check itself, so adding a device to one and
+    not the other is an error rather than a silently-wrong dispatch."""
+    from kernel_bench import device as d
+    assert set(d._COLLECTIVE_HARNESS) == set(d.DEVICES)
+    d._check_harness_declarations()       # holds on the shipped table

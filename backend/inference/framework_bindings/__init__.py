@@ -165,12 +165,17 @@ class ServingDeployment:
     #: The vocabulary-parallel tensor-parallel degree (the attention TP
     #: world), or None when the caller did not state a parallel deployment.
     tensor_parallel: Optional[int] = None
+    #: The expert-parallel degree (`ep_moe`), or None when the caller did
+    #: not state a parallel deployment. A MoE dispatch that splits on
+    #: whether experts stay on one rank reads this, not `tensor_parallel`.
+    expert_parallel: Optional[int] = None
 
     @classmethod
     def of(cls, *, server_flags: Optional[Mapping[str, ServerOption]] = None,
            activation_dtype: Optional[str] = None,
            kv_block_size: Optional[int] = None,
-           tensor_parallel: Optional[int] = None) -> "ServingDeployment":
+           tensor_parallel: Optional[int] = None,
+           expert_parallel: Optional[int] = None) -> "ServingDeployment":
         flags = []
         for name, value in (server_flags or {}).items():
             if isinstance(value, int) and not isinstance(value, bool):
@@ -182,13 +187,14 @@ class ServingDeployment:
                     f"server option {name!r} is a boolean, string, or "
                     f"integer, not {value!r}")
         return cls(tuple(sorted(flags)), activation_dtype, kv_block_size,
-                   tensor_parallel)
+                   tensor_parallel, expert_parallel)
 
     @classmethod
     def at(cls, *, activation_dtype: Optional[str],
            server_flags: Optional[Mapping[str, ServerOption]] = None,
            kv_block_size: Optional[int] = None,
-           tensor_parallel: Optional[int] = None) -> "ServingDeployment":
+           tensor_parallel: Optional[int] = None,
+           expert_parallel: Optional[int] = None) -> "ServingDeployment":
         """The deployment an estimate request describes: its activation
         dtype and the server options it set. A dtype the tables do not know
         leaves that fact unknown."""
@@ -199,7 +205,8 @@ class ServingDeployment:
             dtype = None
         return cls.of(server_flags=server_flags, activation_dtype=dtype,
                       kv_block_size=kv_block_size,
-                      tensor_parallel=tensor_parallel)
+                      tensor_parallel=tensor_parallel,
+                      expert_parallel=expert_parallel)
 
     def flag(self, name: str, default: ServerOption) -> ServerOption:
         return dict(self.server_flags).get(name, default)
@@ -244,7 +251,11 @@ class ResolvedLaunch:
         activation = env.get("activation")
         if not isinstance(activation, str):
             raise ValueError("a resolved launch states its activation dtype")
-        return cls(activation, env)
+        try:
+            dtype = canonical(activation).lower()
+        except UnknownDtype:
+            dtype = None
+        return cls(dtype, env)
 
     @property
     def unquantized_bf16(self) -> bool:
@@ -373,15 +384,21 @@ class DispatchCondition:
     activation_dtype: Tuple[str, ...] = ()
     kv_block_size: Tuple[int, ...] = ()
     tensor_parallel: Tuple[int, ...] = ()
+    expert_parallel: Tuple[int, ...] = ()
     device: Tuple[str, ...] = ()
     min_compute_capability: Optional[Tuple[int, int]] = None
     below_compute_capability: Optional[Tuple[int, int]] = None
     unquantized_bf16_launch: Optional[bool] = None
+    #: The launch's output-slot dtype (`ResolvedLaunch.dtype_env["output"]`).
+    #: A W8A8 quantise cell writes int8; its activation slot is still the
+    #: wide tensor it reads. Empty: the condition does not ask.
+    output_dtype: Tuple[str, ...] = ()
     graph: GraphCondition = field(default_factory=GraphCondition)
     server_flag_value: ServerOption = True
 
-    KEYS = frozenset({"server_flag", "activation_dtype", "device",
-                      "kv_block_size", "tensor_parallel",
+    KEYS = frozenset({"server_flag", "activation_dtype", "output_dtype",
+                      "device",
+                      "kv_block_size", "tensor_parallel", "expert_parallel",
                       "min_compute_capability", "below_compute_capability",
                       "unquantized_bf16_launch",
                       "architectures",
@@ -406,13 +423,13 @@ class DispatchCondition:
     #: cards of one environment answer them alike by construction.
     DEPLOYMENT_KEYS: ClassVar[FrozenSet[str]] = frozenset(
         {"server_flag", "activation_dtype", "kv_block_size",
-         "tensor_parallel"})
+         "tensor_parallel", "expert_parallel"})
     #: The keys the precision-resolved LAUNCH decides, supplied per row by
     #: `point_keys` after `precision_launches` has materialized the walk.
     #: They are neither card nor request facts and are never guessed from a
     #: checkpoint id.
     LAUNCH_KEYS: ClassVar[FrozenSet[str]] = frozenset(
-        {"unquantized_bf16_launch"})
+        {"unquantized_bf16_launch", "output_dtype"})
 
     def holds_for(self, deployment: ServingDeployment,
                   launch: Optional["ResolvedLaunch"] = None) -> bool:
@@ -423,10 +440,18 @@ class DispatchCondition:
         launch, not the request's model dtype."""
         activation = (deployment.activation_dtype if launch is None
                       else launch.activation_dtype)
+        output = (None if launch is None
+                  else launch.dtype_env.get("output"))
+        if output is not None:
+            try:
+                output = canonical(str(output)).lower()
+            except UnknownDtype:
+                output = str(output).lower()
         return ((self.server_flag is None
                 or deployment.flag(*self.server_flag)
                     == self.server_flag_value)
                 and _among(activation, self.activation_dtype)
+                and _among(output, self.output_dtype)
                 and (self.unquantized_bf16_launch is None
                      or (launch is not None
                          and launch.unquantized_bf16
@@ -437,7 +462,11 @@ class DispatchCondition:
                 and (not self.tensor_parallel
                      or (deployment.tensor_parallel is not None
                          and deployment.tensor_parallel
-                         in self.tensor_parallel)))
+                         in self.tensor_parallel))
+                and (not self.expert_parallel
+                     or (deployment.expert_parallel is not None
+                         and deployment.expert_parallel
+                         in self.expert_parallel)))
 
     def card_predicate(self) -> Any:
         """This condition's card keys (`CARD_KEYS`) as one predicate over
@@ -474,8 +503,10 @@ class DispatchCondition:
                            ("head_dim", self.graph.head_dim),
                            ("phase", self.graph.phase),
                            ("activation_dtype", self.activation_dtype),
+                           ("output_dtype", self.output_dtype),
                            ("kv_block_size", self.kv_block_size),
                            ("tensor_parallel", self.tensor_parallel),
+                           ("expert_parallel", self.expert_parallel),
                            ("device", self.device)):
             if value:
                 out[key] = list(value)
@@ -558,7 +589,7 @@ class DispatchCondition:
                 raise ValueError(f"{where}: `when.{key}` is a list of integers")
             return tuple(value)
 
-        for key in ("kv_block_size", "tensor_parallel"):
+        for key in ("kv_block_size", "tensor_parallel", "expert_parallel"):
             if any(value <= 0 for value in integers(key)):
                 raise ValueError(
                     f"{where}: `when.{key}` is a list of positive integers")
@@ -645,8 +676,11 @@ class DispatchCondition:
             server_flag=flag,
             activation_dtype=tuple(canonical(n).lower()
                                    for n in names("activation_dtype")),
+            output_dtype=tuple(canonical(n).lower()
+                               for n in names("output_dtype")),
             kv_block_size=integers("kv_block_size"),
             tensor_parallel=integers("tensor_parallel"),
+            expert_parallel=integers("expert_parallel"),
             device=tuple(n.lower() for n in names("device")),
             min_compute_capability=minimum,
             below_compute_capability=below,
@@ -1195,6 +1229,22 @@ class EdgeDtype:
     KEYS = frozenset({"roles", "dtype", "when", "source_anchor"})
 
 
+class FrameworkNotOnDevice(ValueError):
+    """A request named a framework on a card whose device the framework
+    does not run on (`FrameworkBinding.devices`) — vLLM on an Ascend NPU,
+    vLLM-Ascend on an NVIDIA GPU. Refused rather than answered: the rows
+    would price the other platform's kernels. A ValueError, so the API
+    answers it 400 with this message."""
+
+    def __init__(self, framework: str, devices: Tuple[str, ...],
+                 device: str):
+        self.framework, self.devices, self.device = framework, devices, device
+        super().__init__(
+            f"{framework} runs on {', '.join(devices)}, not on a {device} "
+            f"card: pick a framework whose binding lists `{device}` in its "
+            f"`devices`, or a card it runs on.")
+
+
 @dataclass(frozen=True)
 class FrameworkBinding:
     """One framework's binding — a frozen, ordered list of fused_op entries
@@ -1263,6 +1313,10 @@ class FrameworkBinding:
     #: `RowIdentity`. Empty only on a binding built in code without one; a
     #: file must declare it.
     ssm_chunk_size_from: Tuple[str, ...] = ()
+    #: Checkpoint-config fields this framework reads the Sinkhorn round
+    #: count from (`hc_sinkhorn_iters` / `mhc_sinkhorn_iterations`). Empty
+    #: when the framework runs no such kernel.
+    hc_sinkhorn_iters_from: Tuple[str, ...] = ()
     #: Launches this framework selects for a quantised matmul, in file order.
     precision_launches: Tuple[PrecisionLaunch, ...] = ()
     #: Roles whose output the kernel this framework dispatches to requires
@@ -1274,6 +1328,13 @@ class FrameworkBinding:
     #: order. Conditions here select AFTER precision/key derivation; they never
     #: restate weight dtype, quant scheme, activation format, or MMA dtype.
     kernel_dispatches: Tuple[KernelDispatch, ...] = ()
+    #: The devices this framework runs on at all (`gpu_specs.csv`
+    #: `device`): `cuda` for vLLM, sglang and DeepInfer, `npu` for
+    #: vLLM-Ascend. It is the framework's fact, so the framework's file
+    #: declares it, once, and a deployment on any other device is refused
+    #: where a binding meets a card (`refuse_unless_on`). Empty only on a
+    #: binding built in code without one; a file must declare it.
+    devices: Tuple[str, ...] = ()
 
     #: The class this framework SERVES a checkpoint's declared architecture
     #: with, where the two differ: `{<declared class>: <serving class>}`.
@@ -1288,8 +1349,10 @@ class FrameworkBinding:
     architecture_served_as: Tuple[Tuple[str, str], ...] = ()
 
     #: The fields of a binding file.
-    KEYS = frozenset({"framework", "audited_at", "op_implementations",
+    KEYS = frozenset({"framework", "audited_at", "devices",
+                      "op_implementations",
                       "kv_block_size", "ssm_chunk_size",
+                      "hc_sinkhorn_iters",
                       "precision_launches", "edge_dtypes",
                       "kernel_dispatches", "architecture_served_as"})
 
@@ -1451,6 +1514,15 @@ class FrameworkBinding:
                                  for launch in self.precision_launches
                                  for when in launch.whens
                                  if when.server_flag is not None)
+
+    def refuse_unless_on(self, device: Optional[str]) -> None:
+        """Refuse a card whose `gpu_specs.csv` device this framework does
+        not run on. The card is not a field of `ServingDeployment` on this
+        tree (`CardEnvironment` answers it); the estimate path calls this
+        with the SKU's device when the binding meets a card."""
+        if (self.devices and device is not None
+                and device not in self.devices):
+            raise FrameworkNotOnDevice(self.framework, self.devices, device)
 
     def deployed(self, deployment: ServingDeployment) -> "FrameworkBinding":
         """This binding, answering its conditions against `deployment`. A
@@ -2052,6 +2124,7 @@ def _load_framework_bindings_dir(
                 f"{framework!r} is `{framework}.yaml` — one binding per "
                 f"framework.")
         audited_at = _audited_at(data.get("audited_at"), fname)
+        devices = _devices(data.get("devices"), fname)
         if "kv_block_size" not in data:
             raise ValueError(
                 f"framework_bindings/{fname}: no `kv_block_size`. It is the "
@@ -2082,6 +2155,20 @@ def _load_framework_bindings_dir(
                 f"present wins. It is an axis of the `mamba2_scan` "
                 f"measurement cell, so it is declared, not defaulted; got "
                 f"{ssm_chunk!r}.")
+        hc_raw = data.get("hc_sinkhorn_iters")
+        if hc_raw is None:
+            hc_from: Tuple[str, ...] = ()
+        else:
+            hc_from_list = (hc_raw.get("from_config")
+                            if isinstance(hc_raw, dict)
+                            and set(hc_raw) == {"from_config"} else None)
+            if (not isinstance(hc_from_list, list) or not hc_from_list
+                    or not all(isinstance(f, str) and f for f in hc_from_list)
+                    or len(set(hc_from_list)) != len(hc_from_list)):
+                raise ValueError(
+                    f"framework_bindings/{fname}: `hc_sinkhorn_iters` is "
+                    f"`{{from_config: [<field>, ...]}}`; got {hc_raw!r}.")
+            hc_from = tuple(hc_from_list)
         served_as = _architecture_served_as(
             data.get("architecture_served_as"), fname)
         op_impls_raw = data.get("op_implementations") or {}
@@ -2141,15 +2228,56 @@ def _load_framework_bindings_dir(
             op_implementations=tuple(impls),
             kv_block_size=(None if kv_block is None else int(kv_block)),
             ssm_chunk_size_from=tuple(ssm_from),
+            hc_sinkhorn_iters_from=hc_from,
             precision_launches=precision_launches,
             edge_dtypes=edge_dtypes,
             kernel_dispatches=kernel_dispatches,
+            devices=devices,
         )
         # The one place a condition's architecture lists are read through
         # the framework's own resolution (`_resolved_architectures`).
         out[framework] = (_resolved_architectures(binding, served_as)
                           if served_as else binding)
+        _check_entry_devices(out[framework], fname)
     return out
+
+
+def _devices(raw: Any, fname: str) -> Tuple[str, ...]:
+    """A file's `devices:`: the non-empty list of `gpu_specs.csv` devices the
+    framework runs on. Declared, not defaulted — a framework that left it out
+    would run everywhere — and each must be a device some card has, or the
+    binding could never deploy."""
+    if (not isinstance(raw, list) or not raw
+            or not all(isinstance(d, str) and d for d in raw)
+            or len(set(raw)) != len(raw)):
+        raise ValueError(
+            f"framework_bindings/{fname}: `devices` is the non-empty list of "
+            f"devices (`gpu_specs.csv` `device`) this framework runs on, "
+            f"declared once per file; got {raw!r}.")
+    known = {g.device for g in gpu_specs.load_gpu_specs()}
+    unknown = sorted(set(d.lower() for d in raw) - known)
+    if unknown:
+        raise ValueError(
+            f"framework_bindings/{fname}: `devices` names {unknown}, which no "
+            f"row of gpu_specs.csv has (devices there: {sorted(known)}).")
+    return tuple(d.lower() for d in raw)
+
+
+def _check_entry_devices(binding: FrameworkBinding, fname: str) -> None:
+    """An entry's `when: device` narrows a kernel inside the framework's
+    `devices`; naming a device outside them states a kernel the framework
+    can never be deployed to run, so it is refused at load."""
+    whens = [w for _op, impl in binding.op_implementations for w in impl.whens]
+    whens += [w for launch in binding.precision_launches for w in launch.whens]
+    whens += [w for d in binding.kernel_dispatches for w in d.whens]
+    whens += [w for e in binding.edge_dtypes for w in e.whens]
+    outside = sorted({d for w in whens for d in w.device}
+                     - set(binding.devices))
+    if outside:
+        raise ValueError(
+            f"framework_bindings/{fname}: an entry's `when: device` names "
+            f"{outside}, outside the framework's `devices` "
+            f"{list(binding.devices)}.")
 
 
 def _append_op_implementation(impls: list, op_name: str, impl_data: Any,

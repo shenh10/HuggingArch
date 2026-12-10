@@ -5324,6 +5324,23 @@ register_ref("conv2d", RefSpec(_conv2d_inputs, _conv2d_reference))
 # The bare collectives: one contiguous payload over a group
 # ---------------------------------------------------------------------------
 
+def _collective_rank_seeds(inv: Invocation, ranks: int):
+    """The draw each rank of this cell uses, or None on an unkeyed smoke.
+
+    Owned by `Invocation.seed_for_rank`. This module reads the method; it
+    does not mix `seed + rank` itself, so two ranks cannot disagree about
+    what the others held. The bytes a rank actually holds are not this
+    draw: they are rank 0's buffer turned by `comm.rank_tensor`, which is
+    what `comm.Group` applies (`RefSpec.per_rank`) and what the oracle
+    reduces. The seeds stay on the inputs so a rank can still name the
+    draw `seed_for_rank` would have made.
+    """
+    try:
+        return tuple(inv.seed_for_rank(r) for r in range(ranks))
+    except ValueError:
+        return None
+
+
 def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
     """One payload buffer, the group that moves it, and the group's spacing.
 
@@ -5348,16 +5365,29 @@ def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]
     0's turned by `comm.rank_tensor`, which is what lets the oracle below
     compute the exchange from rank 0's copy alone — and what keeps a launch
     that never communicated (on one process every collective is the
-    identity) from agreeing with it.
+    identity) from agreeing with it. `comm.Group` applies that turn after
+    this function, and only on the peers; a caller that already knows its
+    rank (the multi-host harness, one process per die) gets the turn here,
+    from `inv.rank`, so the two paths hold the same bytes.
     """
     import torch
     dims = _dims(inv)
+    ranks = int(dims["n_comm_ranks"])
+    payload = torch.randn(*_shape(inv, "payload"),
+                          dtype=_dtype(inv.dtype), device=device, generator=gen)
+    rank = int(inv.rank)
+    if rank:
+        from .comm import rank_tensor
+        payload = rank_tensor(payload, rank, ranks)
     out = {
-        "payload": torch.randn(*_shape(inv, "payload"),
-                               dtype=_dtype(inv.dtype), device=device, generator=gen),
-        "n_comm_ranks": int(dims["n_comm_ranks"]),
+        "payload": payload,
+        "n_comm_ranks": ranks,
         "n_comm_stride": int(dims["n_comm_stride"]),
+        "rank": rank,
     }
+    seeds = _collective_rank_seeds(inv, ranks)
+    if seeds is not None:
+        out["rank_seeds"] = seeds
     # Only what this signature's cell declares: the flat exchange's inputs
     # must not so much as LOOK at a routing axis, or every collective would
     # read dims its cell does not have
@@ -5370,38 +5400,60 @@ def _collective_inputs(inv: Invocation, device: str, gen: Any) -> Dict[str, Any]
     return out
 
 
+def _canonical_payload(inputs: Dict[str, Any]):
+    """Rank 0's buffer, recovered when `payload` is already this rank's copy.
+
+    `rank_tensor` rolls by `rank * (n // world + 1)`. Rank 0's copy is the
+    buffer itself, so a reference asked on rank 0 — `comm.Group`'s
+    cross-check, and a caller that passed the canonical buffer with no
+    rank — is unchanged.
+    """
+    payload = inputs["payload"]
+    world = int(inputs["n_comm_ranks"])
+    rank = int(inputs.get("rank", 0) or 0)
+    if rank == 0 or payload.numel() <= 1:
+        return payload
+    n = payload.numel()
+    shift = (rank * (n // world + 1)) % n
+    return payload.reshape(-1).roll(-shift).reshape(payload.shape)
+
+
 def _ranks_payload(inputs: Dict[str, Any]) -> Tuple[int, int, list]:
     """(ranks, an equal share, every rank's flattened payload in fp32)."""
     from .comm import rank_tensor
-    world, p = int(inputs["n_comm_ranks"]), inputs["payload"]
-    return world, p.numel() // world, [
-        rank_tensor(p, r, world).reshape(-1).float() for r in range(world)]
+    canonical = _canonical_payload(inputs)
+    world = int(inputs["n_comm_ranks"])
+    return world, canonical.numel() // world, [
+        rank_tensor(canonical, r, world).reshape(-1).float() for r in range(world)]
 
 
 def _all_reduce_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with the sum of every rank's payload."""
+    """Every rank ends with the sum of every rank's payload."""
     _, _, flat = _ranks_payload(inputs)
     return sum(flat)
 
 
 def _all_gather_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with every rank's own shard (rank r's r-th), in order."""
+    """Every rank ends with every rank's own shard (rank r's r-th), in order."""
     import torch
     world, k, flat = _ranks_payload(inputs)
     return torch.cat([flat[r][r * k:(r + 1) * k] for r in range(world)])
 
 
 def _reduce_scatter_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with slice 0 of the sum."""
+    """This rank ends with its slice of the sum. Rank 0 keeps the first."""
     _, k, flat = _ranks_payload(inputs)
-    return sum(f[:k] for f in flat)
+    rank = int(inputs.get("rank", 0) or 0)
+    return sum(f[rank * k:(rank + 1) * k] for f in flat)
 
 
 def _all_to_all_reference(inputs: Dict[str, Any]) -> Any:
-    """Rank 0 ends with slice 0 of every rank's payload, in rank order."""
+    """This rank ends with its slice of every rank's payload, in rank order.
+    Rank 0 keeps the first slice of each."""
     import torch
     _, k, flat = _ranks_payload(inputs)
-    return torch.cat([f[:k] for f in flat])
+    rank = int(inputs.get("rank", 0) or 0)
+    return torch.cat([f[rank * k:(rank + 1) * k] for f in flat])
 
 
 for _name, _reference in (("all_reduce", _all_reduce_reference),

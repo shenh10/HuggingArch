@@ -467,6 +467,36 @@ def one_line(text: str) -> str:
     return flat if len(flat) <= limit else flat[:limit - 1] + "…"
 
 
+
+def _cell_text(inv: "Invocation") -> str:
+    """The cell this launch measured, as the row states it.
+
+    The dims, and -- for a collective group that reached past one chassis
+    -- where it reached (`comm_domain`). The reach is not a dim, so it
+    does not live in `inv.dims`; it joins here, at the one place the row's
+    cell is written, so the shape on disk and the key coverage asks about
+    cannot say different things about one measurement.
+
+    Intra-host writes nothing, which is what keeps every row measured
+    before the axis existed byte-identical.
+    """
+    dims = dict(inv.dims)
+    reach = getattr(inv, "comm_domain", 0) or 0
+    if int(reach) > 1:
+        from backend.inference.op_signatures import (COMM_DOMAIN_AXIS,
+                                                     get_signature)
+        sig = get_signature(inv.signature)
+        # Ask the signature, not a proxy (`"n_comm_ranks" in dims`): the
+        # write side and the query side must share one criterion for which
+        # cells carry the axis (B6 — `routed_all_to_all` stamped on write
+        # but not keyed on lookup, so its crossing rows never matched).
+        if (sig is not None
+                and COMM_DOMAIN_AXIS in sig.variant_axes) or (
+                sig is None and "n_comm_ranks" in dims):
+            dims[COMM_DOMAIN_AXIS] = int(reach)
+    return json.dumps(dims, separators=(",", ":"), sort_keys=True)
+
+
 def build_row(
     inv: Invocation,
     provider: Provider,

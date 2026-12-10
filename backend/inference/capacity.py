@@ -1596,8 +1596,12 @@ def _capacity_preparation(
         calibration_rows=knobs.calibration_rows,
         deployment=ServingDeployment.at(
             activation_dtype=resolved_precision.model_dtype,
-            server_flags=knobs.framework_options),
+            server_flags=knobs.framework_options,
+            tensor_parallel=parallel.tp_attention,
+            expert_parallel=parallel.ep_moe),
     )
+    if framework_binding is not None:
+        framework_binding.refuse_unless_on(card.spec.device)
 
     artifacts = all_artifacts = basis.artifacts
     # Weights kept in host memory are not GPU weights: every per-rank weight
