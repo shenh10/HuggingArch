@@ -560,6 +560,28 @@ def signature_for(spec, node, rank_out: Optional[int]) -> Optional[IndexSignatur
     return None
 
 
+def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
+    """The axis an axis-rewriting kind acts on within a `rank`-axis template,
+    or None when it falls outside it.
+
+    Three kinds rewrite one axis — AXIS_REPLACE, AXIS_SELECT, AXIS_CONCAT —
+    and all three read it from the same two declarations: the op's own
+    `axis_locked`, else the call site's `axis`, else the last axis. Resolving
+    it once is what makes its BOUNDS one answer too: an axis outside the
+    template means the template does not describe this node, which is
+    `signature_for`'s documented `None` and not an IndexError inside one
+    branch. Each branch used to resolve it for itself, and two of the three
+    wrote their own half of the bound (`lp >= len(in0)`, never the negative
+    end) while AXIS_CONCAT wrote none — a `concat` whose call site named axis
+    3 of rank-3 operands raised `IndexError: tuple index out of range` out of
+    the middle of a walk.
+    """
+    locked = (spec.axis_locked if spec.axis_locked is not None
+              else (node.axis if node.axis is not None else -1))
+    at = _norm(locked, rank)
+    return at if 0 <= at < rank else None
+
+
 def _signature_from_template(spec, node, rank_out, raw):
     """One candidate template's signature, or None when it does not fit."""
     if not raw and _shape_kind(spec) is ShapeKind.PERMUTE:
@@ -591,11 +613,8 @@ def _signature_from_template(spec, node, rank_out, raw):
     if kind is ShapeKind.PRESERVE:
         out_labels = in0
     elif kind is ShapeKind.AXIS_REPLACE:
-        locked = (spec.axis_locked if spec.axis_locked is not None
-                  else (node.axis if node.axis is not None
-                        else -1))
-        lp = _norm(locked, len(in0))
-        if not spec.out_key or lp >= len(in0):
+        lp = _rewritten_axis(spec, node, len(in0))
+        if not spec.out_key or lp is None:
             return None
         if spec.is_view_op:
             # A narrowing keeps the label and takes a new extent.
@@ -607,19 +626,15 @@ def _signature_from_template(spec, node, rank_out, raw):
     elif kind is ShapeKind.AXIS_SELECT:
         # A selection keeps the index it selects along — top-k's k picks are
         # positions of the axis it ranks — at extent min(input axis, out_key).
-        locked = (spec.axis_locked if spec.axis_locked is not None
-                  else (node.axis if node.axis is not None
-                        else -1))
-        lp = _norm(locked, len(in0))
-        if not spec.out_key or lp >= len(in0):
+        lp = _rewritten_axis(spec, node, len(in0))
+        if not spec.out_key or lp is None:
             return None
         out_labels = in0
         selects = {in0[lp]: spec.out_key}
     elif kind is ShapeKind.AXIS_CONCAT:
-        locked = (spec.axis_locked if spec.axis_locked is not None
-                  else (node.axis if node.axis is not None
-                        else -1))
-        ax = _norm(locked, len(in0))
+        ax = _rewritten_axis(spec, node, len(in0))
+        if ax is None:
+            return None
         # The concat axis is ONE index. The templates give it a different name
         # per input — `in_a` against `in_b` — because the extents differ, which
         # is what `concat` already means: same index, extents summed. Leaving

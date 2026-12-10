@@ -589,6 +589,53 @@ class TestRankOut(unittest.TestCase):
                                 f"({none} None)")
 
 
+class TestRewrittenAxisBounds(unittest.TestCase):
+    """An axis-rewriting kind's axis is resolved once, bounds included.
+
+    `signature_for` promises `None` when the templates do not describe a node
+    — "a signature that does not fit is not evidence about the node" — and an
+    axis outside the template is the plainest case of not fitting. All three
+    kinds that rewrite one axis read it from the same two declarations
+    (`axis_locked`, else the call site's `axis`, else the last), so they
+    answer its bounds from one place too.
+    """
+
+    @staticmethod
+    def _signature(op, node, rank_out_):
+        from backend.arch.axis_propagation import signature_for
+        from backend.arch.ops import OP_REGISTRY
+        return signature_for(OP_REGISTRY[op], node, rank_out_)
+
+    def test_an_axis_past_the_template_does_not_fit(self):
+        """`concat` on axis 3 of rank-3 operands: Inkling's draft wrote it
+        after a `sum_reduce` had dropped the head axis, and it raised
+        `IndexError: tuple index out of range` from inside the AXIS_CONCAT
+        branch instead of refusing."""
+        node = _Node(3, axis=3, in_ranks=(3, 3))
+        self.assertIsNone(self._signature("concat", node, 3))
+        # the caller falls back to positional dispatch rather than crashing
+        self.assertEqual(rank_out("concat", node, (3, 3)), 3)
+
+    def test_an_axis_past_the_negative_end_does_not_fit(self):
+        """The two kinds that did bound their axis bounded only the positive
+        end, so axis -4 of a rank-3 template resolved to -1 and labelled the
+        LAST axis — a plausible-but-wrong answer, the one outcome this
+        machinery must never give."""
+        for op, rank in (("concat", 3), ("slice", 3), ("topk", 3)):
+            node = _Node(rank, axis=-(rank + 1), in_ranks=(rank,) * 2)
+            self.assertIsNone(self._signature(op, node, rank), op)
+
+    def test_axes_inside_the_template_still_resolve(self):
+        """The guard refuses only what does not fit: the ordinary call sites,
+        and the rank-4 form `alt_shape_in` carries, are unchanged."""
+        inside = self._signature("concat", _Node(3, axis=-1, in_ranks=(3, 3)), 3)
+        self.assertIsNotNone(inside)
+        self.assertEqual(inside.ins[0], ("B", "s_ctx", "in_a"))
+        rank4 = self._signature("concat", _Node(4, axis=3, in_ranks=(4, 4)), 4)
+        self.assertIsNotNone(rank4)
+        self.assertEqual(rank4.ins[0], ("B", "n_heads", "s_ctx", "in_a"))
+
+
 class TestDimMapValidator(unittest.TestCase):
     """The inspector's per-op DimMap consistency check runs clean on the
     shipped models (their dataflow geometry is dim-correspondence-consistent),
