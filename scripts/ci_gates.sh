@@ -48,22 +48,39 @@ cd "$(dirname "$0")/.."
 # fast the same tests run, never which ones. Under CI the machine is the
 # runner and `auto` is right. Locally `auto` counts the host's visible CPUs,
 # which on a cgroup-limited box overshoots badly (112 visible, 12 allowed),
-# so a local run budgets from the quota instead. Lower it with GATE_JOBS when
-# something else is using the box.
+# so a local run budgets from the quota instead, less two so a 12-CPU
+# budget runs ~10 workers and leaves the box responsive. Lower it further
+# with GATE_JOBS when something else is using the machine.
+#
+# Both cgroup generations are read, because a box that reports neither gets
+# `auto` — and `auto` on a limited box is the overshoot this exists to
+# avoid, so "I could not find the quota" must not look like "there is no
+# quota". v2 states quota and period on one line in `cpu.max` (`max` when
+# unlimited); v1 states them in two files, with `-1` for unlimited.
+cpu_quota() {
+  local quota period
+  if [ -r /sys/fs/cgroup/cpu.max ]; then
+    read -r quota period < /sys/fs/cgroup/cpu.max
+  elif [ -r /sys/fs/cgroup/cpu/cpu.cfs_quota_us ] \
+    && [ -r /sys/fs/cgroup/cpu/cpu.cfs_period_us ]; then
+    read -r quota < /sys/fs/cgroup/cpu/cpu.cfs_quota_us
+    read -r period < /sys/fs/cgroup/cpu/cpu.cfs_period_us
+    [ "$quota" = -1 ] && quota=max
+  else
+    return 1
+  fi
+  [ "$quota" = max ] && return 1
+  echo $(( quota / period ))
+}
+
 default_jobs() {
-  if [ -n "${CI:-}" ] || [ ! -r /sys/fs/cgroup/cpu.max ]; then
+  local allowed
+  if [ -n "${CI:-}" ] || ! allowed="$(cpu_quota)"; then
     echo auto
     return
   fi
-  local quota period
-  read -r quota period < /sys/fs/cgroup/cpu.max
-  if [ "$quota" = max ]; then
-    echo auto
-  else
-    echo $(( quota / period ))
-  fi
+  echo $(( allowed > 3 ? allowed - 2 : 1 ))
 }
-JOBS="${GATE_JOBS:-$(default_jobs)}"
 
 # The suite, minus the two files that reach outside the repository:
 # tests/backend/hf/test_hf_models.py hits huggingface.co, and
@@ -162,4 +179,6 @@ if ! declare -F "gate_$gate" > /dev/null; then
   echo "gates: $(names | tr '\n' ' ')" >&2
   exit 2
 fi
+# After `list`, so naming the gates never depends on reading the machine.
+JOBS="${GATE_JOBS:-$(default_jobs)}"
 "gate_$gate"
