@@ -107,10 +107,10 @@ def _layout_family_problems(kwargs: dict) -> list[str]:
             "OpSpec declares no layout family: declare "
             "layout_family=\"linear\" for an op applying one [Out, In] "
             "weight (weight_shape=(Out, In), out_key=Out), or "
-            "layout_family=\"recurrent\" for a head-wise recurrence "
-            "(carries_recurrent_state=True and axis_use tagging two axes "
-            "recurrent, one with param=\"state\"); an op of neither kind is "
-            "expressed with registered ops"]
+            "layout_family=\"recurrent\" for a recurrence "
+            "(carries_recurrent_state=True and axis_use tagging every axis "
+            "it streams its state along recurrent); an op of neither kind "
+            "is expressed with registered ops"]
     if family == "recurrent" and "axis_use" not in kwargs:
         return ["a recurrent-family OpSpec declares axis_use for every "
                 "couples_on axis"]

@@ -1,7 +1,7 @@
-"""Conv1d, Mamba-2, gated-delta, and headwise-recurrence layout handlers."""
+"""Conv1d, Mamba-2, gated-delta, and declared-recurrence layout handlers."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+from typing import (TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple)
 
 if TYPE_CHECKING:
     from .propagation import LayoutPropagation
@@ -13,70 +13,85 @@ from .edge import EdgeState
 from .layout import aligned, axis_fully_replicated, paired_heads
 
 
-def headwise_recurrence(
+def recurrence(
         rule: LayoutPropagation, node: Any, states: List[Optional[Any]],
         in_shapes: Sequence[Any],
         ) -> Tuple[List[Any], Any]:
-    """Three-input per-head recurrence with a complete local state."""
-    if len(states) != 3 or any(state is None for state in states):
-        raise ValueError(
-            f"{node.display_path}: headwise recurrence expects three "
-            "resolved inputs")
-    inputs = list(states)
-    if any(len(state.layout) != 4 for state in inputs):
-        raise ValueError(
-            f"{node.display_path}: headwise recurrence expects rank-4 "
-            "inputs")
-    if len(in_shapes) != 3 or any(
-            shape is None or len(shape) != 4 for shape in in_shapes):
-        raise ValueError(
-            f"{node.display_path}: headwise recurrence needs three "
-            "rank-4 input shapes")
-    for axis, label in ((0, "B"), (1, "heads"), (2, "s_ctx")):
-        first = inputs[0].layout[axis]
-        for other in inputs[1:]:
-            rule.align(node, first, other.layout[axis], label)
-    for other in inputs[1:]:
-        rule.align(
-            node, inputs[0].layout[3], other.layout[3], "d_head")
-    for axis, label in ((0, "batch"), (1, "head"), (2, "sequence"),
-                        (3, "state-width")):
-        for shape in in_shapes[1:]:
-            require_equal(
-                shape[axis], in_shapes[0][axis],
-                lambda at, axis=axis, label=label: ValueError(
-                    f"{node.display_path}: {label} extents do not agree: "
-                    f"{[at(value_of(one[axis])) for one in in_shapes]}"))
-    if any(state.workload != inputs[0].workload for state in inputs[1:]):
-        raise ValueError(
-            f"{node.display_path}: headwise recurrence mixed routed "
-            "and token-domain workload evidence")
+    """The recurrent family's law, read off the op's own declaration.
 
-    # The declaration tags two recurrent axes: the state-width axis (its
-    # `param` is `state`) and the sequence axis the state runs along. The
-    # handler's positional convention — axis 2 sequence, axis 3 width — is
-    # the family's; which labels those are is the op's.
-    recurrent = {axis: use for axis, use in custom_axis_use(rule.declaration(node)).items()
-                 if use.category == RECURRENT}
-    state_axes = [axis for axis, use in recurrent.items() if use.param == "state"]
-    if len(recurrent) != 2 or len(state_axes) != 1:
+    A recurrence cannot be cut along the axes it streams its state over, so
+    this holds whole every axis the declaration tags `recurrent`, on every
+    operand that carries it. How many operands there are, what rank each
+    has and where those axes sit is the declaration's to say — its operand
+    shapes name each axis, `axis_use` tags them, and the two are checked
+    against each other at load — not this law's to assume. The law that
+    assumed three rank-4 operands with the state axis last placed GLA's
+    q/k/v recurrence and refused, mid-walk, every declaration shaped
+    otherwise.
+
+    Operands naming the same axis must already agree on it, in layout and
+    in extent (whatever brought them together, the walk priced). The
+    product follows the first operand that arrived: the family's shape
+    kinds keep its axes where they are, and extents are the DimMap's.
+    """
+    spec = rule.declaration(node)
+    uses = custom_axis_use(spec)
+    operands = spec.operand_shapes
+    arriving = [index for index, state in enumerate(states)
+                if state is not None]
+    if not arriving:
         raise ValueError(
-            f"{node.display_path}: a head-wise recurrence declares exactly two "
-            f"recurrent axes, one of them the state (`param: state`); "
-            f"{node.op!r} declares {sorted(recurrent)}")
-    state_axis = state_axes[0]
-    seq_axis = next(axis for axis in recurrent if axis != state_axis)
-    required = []
-    for state in inputs:
-        need = rule.whole_axis(
-            node, state, 2, recurrent[seq_axis], f"{seq_axis} (recurrent order)")
-        need = rule.whole_axis(
-            node, need, 3, recurrent[state_axis],
-            "d_head (recurrent state)")
-        required.append(need)
-    query, _key, value = required
-    return required, EdgeState(
-        (*query.layout[:3], value.layout[3]), None, query.workload)
+            f"{node.display_path}: {node.op!r} is a recurrence over its "
+            f"operands and none of its {len(states)} inputs resolved")
+    if any(index >= len(operands) for index in arriving):
+        raise ValueError(
+            f"{node.display_path}: {node.op!r} receives {len(states)} "
+            f"inputs and declares {len(operands)} operand(s)")
+
+    required = list(states)
+    for index in arriving:
+        need = states[index]
+        labels = operands[index]
+        if len(need.layout) != len(labels):
+            raise ValueError(
+                f"{node.display_path}: operand {index} of {node.op!r} "
+                f"arrives at rank {len(need.layout)}; its declaration names "
+                f"{len(labels)} axes {[str(one) for one in labels]}")
+        for axis, label in enumerate(labels):
+            use = uses.get(str(label))
+            if use is not None and use.category == RECURRENT:
+                need = rule.whole_axis(
+                    node, need, axis, use, f"{label} (recurrent)")
+        required[index] = need
+
+    anchor: Dict[str, Tuple[int, int]] = {}
+    for index in arriving:
+        for axis, label in enumerate(operands[index]):
+            key = str(label)
+            first = anchor.setdefault(key, (index, axis))
+            if first == (index, axis):
+                continue
+            rule.align(node, required[first[0]].layout[first[1]],
+                       required[index].layout[axis], key)
+            left = in_shapes[first[0]] if first[0] < len(in_shapes) else None
+            right = in_shapes[index] if index < len(in_shapes) else None
+            if left is None or right is None:
+                continue
+            require_equal(
+                right[axis], left[first[1]],
+                lambda at, key=key, left=left, right=right, axis=axis,
+                first=first: ValueError(
+                    f"{node.display_path}: {key} extents do not agree: "
+                    f"{at(value_of(left[first[1]]))} and "
+                    f"{at(value_of(right[axis]))}"))
+
+    product = required[arriving[0]]
+    if any(required[index].workload != product.workload
+           for index in arriving[1:]):
+        raise ValueError(
+            f"{node.display_path}: {node.op!r} mixed routed and "
+            "token-domain workload evidence")
+    return required, EdgeState(product.layout, None, product.workload)
 
 
 def gated_delta_rule(

@@ -572,7 +572,8 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
             "my_recurrence": CustomOpSpec(
                 flops="0", params="0",
                 signature={"x": ["B", "s_ctx", "d_model"]},
-                couples_on=[], shape_kind="preserve",
+                couples_on=["s_ctx"], shape_kind="preserve",
+                axis_use={"s_ctx": {"category": "recurrent", "param": "state"}},
                 carries_recurrent_state=True, description="t"),
         })
 
@@ -584,7 +585,9 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
                 "my_recurrence": CustomOpSpec(
                     flops="0", params="0",
                     signature={"x": ["B", "s_ctx", "d_model"]},
-                    couples_on=[], shape_kind="preserve",
+                    couples_on=["s_ctx"], shape_kind="preserve",
+                    axis_use={"s_ctx": {"category": "recurrent",
+                                        "param": "state"}},
                     carries_recurrent_state=True, description="t"),
             })
 

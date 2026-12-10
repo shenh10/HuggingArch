@@ -129,10 +129,12 @@ op out by.
 - `layout_family="linear"`: the op applies one `[Out, In]` weight and
   contracts its operand's last axis. Declare `weight_shape=("Out", "In")`,
   `out_key="Out"` and `couples_on=("In",)`; the axis use is derived.
-- `layout_family="recurrent"`: the op is a recurrence over heads. Declare
-  `carries_recurrent_state=True` and
+- `layout_family="recurrent"`: the op is a recurrence. Declare
+  `carries_recurrent_state=True` and tag EVERY axis it streams its state
+  along — the law holds exactly those whole, wherever `shape_in` puts them —
+  e.g.
   `axis_use={{"<seq axis>": AxisUseDecl(category="recurrent", param="<state axis>"), "<state axis>": AxisUseDecl(category="recurrent", param="state")}}`,
-  with `couples_on` naming exactly those two axes.
+  with `couples_on` naming exactly the tagged axes.
 
 ### 3. `dims.yaml`
 Registry entries for symbols your proposal introduces — a YAML mapping

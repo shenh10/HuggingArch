@@ -1413,13 +1413,22 @@ _HANDLERS = {
 
 def family_handler(family: Optional[str]):
     """The transition handler of a layout family (`ops_base.LAYOUT_FAMILIES`):
-    a `[Out, In]` weight is a linear map, a recurrent state a head-wise
-    recurrence. Any other family — a custom op's `geometry` — has no generic
-    law, and a node of it reaching the walk is a modeling gap."""
+    a `[Out, In]` weight is a linear map, a recurrent state a recurrence.
+
+    One family, one law — and each law reads the op's own declaration for
+    the rest: which labels its weight carries, which of its axes stream a
+    state. A family that named a law for one shape of declaration (three
+    rank-4 operands) handed it to every op declaring the family, and the
+    mismatch surfaced as an exception mid-walk; what a declaration must say
+    for its family's law to place it is checked where declarations are
+    (`ops_base.recurrent_declaration_gap`).
+
+    Any other family — a custom op's `geometry` — has no generic law, and a
+    node of it reaching the walk is a modeling gap."""
     if family == "linear":
         return _linear.custom_linear
     if family == "recurrent":
-        return _recurrent.headwise_recurrence
+        return _recurrent.recurrence
     return None
 
 
@@ -1467,7 +1476,7 @@ def layout_gap(op_name: str, op_spec: Any = None) -> Optional[str]:
         f"op {op_name!r} has no layout law: no hand-written handler and no "
         "declared layout family. Express the step with registered ops that "
         "have one; an op proposal declares `layout_family=\"linear\"` (one "
-        "`[Out, In]` weight) or `layout_family=\"recurrent\"` (a head-wise "
-        "recurrence, with its `axis_use`) on its OpSpec, and a spec "
-        "`custom_ops` entry declares the same families by its weight or "
-        "`carries_recurrent_state`")
+        "`[Out, In]` weight) or `layout_family=\"recurrent\"` (a recurrence "
+        "whose `axis_use` tags every axis it streams its state along) on "
+        "its OpSpec, and a spec `custom_ops` entry declares the same "
+        "families by its weight or `carries_recurrent_state`")

@@ -613,6 +613,51 @@ COMBINE_OP = "combine"
 #: each the law `layout/propagation.py` `family_handler` dispatches to.
 LAYOUT_FAMILIES = ("linear", "recurrent")
 
+
+def recurrent_declaration_gap(family: Optional[str], carries_state: bool,
+                              axis_use: Mapping[str, Any]) -> Optional[str]:
+    """What a recurrence still owes the law that lays it out, or None.
+
+    The recurrent family's law (`layout/recurrent.py::recurrence`) is read
+    off the declaration: it holds whole, on every operand carrying it, each
+    axis the declaration tags `recurrent`, and it reads where those axes sit
+    from the operand shapes. So the declaration owes it two halves of one
+    fact — the node streams a state across steps, and the axes that state
+    runs along — and either half alone is a declaration the law cannot
+    place: a tagged axis with no state is a coupling of some other kind,
+    while a state with no tagged axis would be laid out as if it were
+    separable along its own recurrence.
+
+    One rule, asked by both declaration kinds that can enter the family: an
+    `OpSpec` naming it outright (an op proposal) and a `CustomOpSpec`, whose
+    `carries_recurrent_state` puts it there. Restating it on either side is
+    how the YAML side came to check nothing at all.
+    """
+    tagged = sorted(axis for axis, use in axis_use.items()
+                    if use.category == "recurrent")
+    if family != "recurrent" and not carries_state and not tagged:
+        return None
+    if carries_state and tagged:
+        return None
+    owed = []
+    if not carries_state:
+        owed.append("`carries_recurrent_state`, the state it streams across "
+                    "decode steps (named by a `state:` cache entry's "
+                    "`carrier:`)")
+    if not tagged:
+        owed.append("an `axis_use` tag of `recurrent` on every axis that "
+                    "state runs along, with `couples_on` naming the same "
+                    "axes")
+    return ("a recurrence declares both halves of one fact, and this "
+            f"declaration still owes {' and '.join(owed)}. The recurrent "
+            "layout law holds whole exactly the tagged axes, at the "
+            "positions the op's own operand shapes put them, so either "
+            "half alone is a declaration no law can place: a tagged axis "
+            "with no state is a coupling of some other kind (window / "
+            "contract / normalize), and a state with no tagged axis would "
+            "be laid out as separable along its own recurrence")
+
+
 class ProcessorStep(str, Enum):
     """The steps of a multimodal processor's work an op can be
     (`OpSpec.processor_step`). The vocabulary's one definition; `OpSpec`
@@ -911,11 +956,14 @@ class OpSpec:
     # The layout law of an op the layout walk has no hand-written handler
     # for — an op an op proposal adds. `linear`: one `[Out, In]` weight
     # contracting the operand's last axis (`weight_shape: (Out, In)` with
-    # `out_key: Out`), its axis use derived. `recurrent`: a recurrence over
-    # heads (`carries_recurrent_state`), its `axis_use` tagging exactly two
-    # axes `recurrent`, one of them the state (`param: "state"`). None: the
-    # op's law is its entry in `layout/propagation.py` `_HANDLERS` and its
-    # axis use is `layout/axis_use.py` `AXIS_USE`.
+    # `out_key: Out`), its axis use derived. `recurrent`: a recurrence
+    # (`carries_recurrent_state`) whose `axis_use` tags every axis it
+    # streams its state along `recurrent` — the law holds exactly those
+    # whole, at the positions this op's own operand shapes put them, so a
+    # one-operand recurrence and a Q/K/V one are the same law with
+    # different declarations (`recurrent_declaration_gap`). None: the op's
+    # law is its entry in `layout/propagation.py` `_HANDLERS` and its axis
+    # use is `layout/axis_use.py` `AXIS_USE`.
     layout_family: Optional[str] = None
     # How the op couples along each `couples_on` axis, for the recurrent
     # family (the linear family's is derived).
@@ -1442,17 +1490,10 @@ class OpSpec:
                     f"{where}: a linear-family op's axis use is derived (In "
                     "contracts by sum); leave `axis_use` undeclared")
         else:
-            recurrent = {axis: use for axis, use in self.axis_use.items()
-                         if use.category == "recurrent"}
-            states = [axis for axis, use in recurrent.items()
-                      if use.param == "state"]
-            if not self.carries_recurrent_state or len(recurrent) != 2 \
-                    or len(states) != 1:
-                raise ValueError(
-                    f"{where}: the recurrent family runs a state over heads; "
-                    "declare `carries_recurrent_state=True` and tag exactly "
-                    "two axes `recurrent` in `axis_use`, one of them with "
-                    "`param='state'`")
+            gap = recurrent_declaration_gap(
+                family, self.carries_recurrent_state, self.axis_use)
+            if gap is not None:
+                raise ValueError(f"{where}: {gap}")
         tagged = set(self.layout_axis_use())
         if tagged != set(self.couples_on or ()):
             raise ValueError(
@@ -1572,21 +1613,35 @@ class OpSpec:
         """
         return self.has_weight() and self.weight_tensor_suffix == ""
 
-    def arity(self) -> int:
-        """How many inputs it reads.
+    @property
+    def operand_shapes(self) -> Tuple[Tuple[Any, ...], ...]:
+        """Each operand's declared axis labels, in call order.
 
         `shape_in` encodes one input as a flat tuple of axis names and two or
-        more as a tuple of those, so asking this question requires knowing
-        the encoding. Asked here, the encoding is known in one place.
+        more as a tuple of those, so asking what any one operand's labels are
+        requires knowing the encoding. Decoded here, once: a law reading a
+        declaration to find an axis it must place — the recurrent family's —
+        asks this and never meets the encoding. Empty for an op that declares
+        no template (a view, taking whatever arrives). `alt_shape_in` carries
+        the further ranks the same op accepts; this is its primary form.
+        """
+        if not self.shape_in:
+            return ()
+        if isinstance(self.shape_in[0], tuple):
+            return tuple(tuple(shape) for shape in self.shape_in)
+        return (tuple(self.shape_in),)
+
+    def arity(self) -> int:
+        """How many inputs it reads.
 
         An empty `shape_in` is two different declarations: `shape_kind:
         SOURCE` says nothing arrives — a parameter, a buffer, a state the op
         produces from itself — while a view or permute op leaves it empty
         because its one input's shape is whatever arrives.
         """
-        if self.shape_in:
-            return (len(self.shape_in)
-                    if isinstance(self.shape_in[0], tuple) else 1)
+        operands = self.operand_shapes
+        if operands:
+            return len(operands)
         return 0 if self.shape_kind is ShapeKind.SOURCE else 1
 
 

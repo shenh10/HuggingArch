@@ -5,7 +5,8 @@ from typing import (Any, Dict, List, Optional, Tuple)
 
 from pydantic import (BaseModel, Field, model_validator)
 
-from backend.arch.ops_base import INPUT_ROLE_VOCABULARY
+from backend.arch.ops_base import (INPUT_ROLE_VOCABULARY,
+                                   recurrent_declaration_gap)
 # Declared with the op registry, which registered ops share with custom ops.
 from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
 from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
@@ -135,14 +136,23 @@ class CustomOpSpec(BaseModel):
         return ()  # weights are declared via weight_shape, not a TensorDecl list
 
     @property
+    def operand_shapes(self) -> Tuple[Tuple[Any, ...], ...]:
+        """Each operand's declared axis labels, in call order — the
+        `signature:` values. The same question `OpSpec.operand_shapes`
+        answers in its own encoding, so a law reading a declaration to find
+        an axis it must place asks one attribute whichever kind it was
+        handed."""
+        return tuple(tuple(shape) for shape in self.signature.values())
+
+    @property
     def shape_in(self) -> Tuple:
         """The axis labels of the op's FIRST operand, the vocabulary
         `couples_on` names (see its own note above). A registered op states
         these as `OpSpec.shape_in`; a YAML op states them as its first
         `signature:` entry, and a reader of either asks one attribute rather
         than probing for two."""
-        first = next(iter(self.signature.values()), None)
-        return tuple(first) if first else ()
+        operands = self.operand_shapes
+        return operands[0] if operands else ()
 
     @property
     def alt_shape_in(self) -> Tuple:
@@ -181,7 +191,14 @@ class CustomOpSpec(BaseModel):
         """Which layout law the op follows, from what it declares: a linear
         map (`is_linear_map`); a recurrent state makes it `recurrent`;
         anything else is `geometry`, whose coupling only its author's
-        `axis_use` can state."""
+        `axis_use` can state.
+
+        The family names the law, and the law reads the rest of this
+        declaration — how many operands, their shapes, which of their axes
+        the recurrence streams a state along — rather than assuming one
+        shape. `_recurrent_declaration_is_complete` refuses here what the
+        law could not place, so a declaration gets an answer at load rather
+        than an exception in the middle of a walk."""
         if self.is_linear_map:
             return "linear"
         if self.carries_recurrent_state:
@@ -289,6 +306,22 @@ class CustomOpSpec(BaseModel):
                 f"exactly the tagged axes {sorted(expected)} — every coupled "
                 "axis says HOW it couples (axis_use), and no untagged axis "
                 "couples")
+        return self
+
+    @model_validator(mode="after")
+    def _recurrent_declaration_is_complete(self) -> "CustomOpSpec":
+        """A recurrence declares what its layout law reads off it.
+
+        The same rule an op proposal's `OpSpec` answers at registration —
+        asked here because this side's family is DERIVED from
+        `carries_recurrent_state`, so until now a YAML recurrence could
+        enter the family having said nothing about which axes it streams a
+        state along, and meet the law 400 lines into a walk instead.
+        """
+        gap = recurrent_declaration_gap(
+            self.layout_family, self.carries_recurrent_state, self.axis_use)
+        if gap is not None:
+            raise ValueError(f"CustomOpSpec: {gap}")
         return self
 
     def arity(self) -> int:
