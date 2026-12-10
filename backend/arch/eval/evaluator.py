@@ -661,19 +661,36 @@ class Evaluator:
                     else (lead * values[0], *values[1:]))
             if entry.width is not None:
                 axes = (*axes, eval_dim_expr(entry.width, scope.flat_dims()))
-        state = (None if self.rule.is_trivial
-                 else self.rule.model_input_state(
-                     entry.name, axes, encoder=entry.encoder))
+        state = self._arrival(entry.name, axes, encoder=entry.encoder)
         return Carried(shape=Shape(out=axes), state=state,
                        origin=Reference.fixed(model_input=entry.name))
+
+    def _arrival(self, name: str, axes: Sequence[Any], *,
+                 encoder: bool) -> Any:
+        """Where model input `name` arrives (`Rule.model_input_state`),
+        named with the input it is.
+
+        An input is a thing this walk handles, like a node, so the walk says
+        which one it is handling (`refusal.node_context`) — and here it has
+        to, because what the rule states about an arrival is a condition on
+        the point (the sequence cut's `IndivisibleSequence`), refused by
+        whoever reads the walk at a point that breaks it, long after this
+        scope is gone. That refusal is the only one of its kind a request
+        ever sees, and an input is seeded before the per-node loop, so
+        nothing downstream can put the name back: every node the cut reaches
+        states the same condition again, and one condition is held once,
+        under the first site that stated it (`dim.Assumption.site`)."""
+        if self.rule.is_trivial:
+            return None
+        with node_context(name):
+            return self.rule.model_input_state(name, axes, encoder=encoder)
 
     def _handed(self, name: str, tensor: Any, scope: Scope) -> Carried:
         """An encoder's output as the language model receives it: `[B, rows,
         width]`, the rows one request's items hand over, laid out as an
         encoder's rows are — whole, the batch with the request."""
         axes = (scope.binding["B"], tensor.rows, tensor.width)
-        state = (None if self.rule.is_trivial
-                 else self.rule.model_input_state(name, axes, encoder=True))
+        state = self._arrival(name, axes, encoder=True)
         # Nothing this walk evaluates produced it.
         return Carried(shape=Shape(out=axes), state=state,
                        origin=Reference.fixed())

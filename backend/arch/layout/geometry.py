@@ -326,13 +326,24 @@ def slice_axis(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeSta
     graphs that declare only the slice width remain representable when
     segment identity cannot affect placement: every contiguous segment
     run of that width is tried and all candidates must derive the same
-    layout. Distinguishable candidates without `start` are a hard error,
-    never a guess. A whole-axis slice is the identity for every
-    constructor. A proper subinterval of a Block/Product cut cannot stay
-    cut (the ranks would hold unequal pieces), so the axis is required
-    whole — the gather is priced by the walk — and the slice is taken of
-    the replicated axis. An empty interval is Replicated (the table's
-    empty-range rule).
+    layout — a run of that width by the identity of the laws (`same_law`),
+    one that comes to the width at some points only being no run of it:
+    which segments a slice comes out of is topology, and a layout's may not
+    be the workload's (`layout.whole_interval`). Distinguishable candidates
+    without `start` are a hard error, never a guess. A whole-axis slice is
+    the identity for every constructor. A proper subinterval of a
+    Block/Product cut cannot stay cut (the ranks would hold unequal
+    pieces), so the axis is required whole — the gather is priced by the
+    walk — and the slice is taken of the replicated axis. An empty
+    interval is Replicated (the table's empty-range rule).
+
+    Whether the interval lies inside the axis — `0 <= start <= stop <=
+    extent` — is the table's to say, stated once at the SLICE door
+    (`transfer_table._require_args`) and said there the way a walk over the
+    workload's symbols can be asked it: a condition on the point
+    (`dim.require`), refused now where the numbers decide it and recorded
+    otherwise. Nothing here restates it; this handler only hands the table
+    the interval the graph declares.
     """
     _index, state = rule.sole(node, states)
     if not in_shapes or not in_shapes[0] \
@@ -357,18 +368,11 @@ def slice_axis(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeSta
     else:
         out_extent = _whole(_eval_tracked(
             _slot_source(node, "out"), rule.env.get(node.uid) or {}))
-    if out_extent < 0:
-        raise ValueError(
-            f"{node.display_path}: slice width {out_extent} is negative")
     axis = state.layout[ax]
     binding = rule.env.get(node.uid) or {}
     declared_start = binding.get("start")
     if declared_start is not None:
         start = _whole(declared_start)
-        if start < 0 or start + out_extent > in_extent:
-            raise ValueError(
-                f"{node.display_path}: slice interval [{start}, "
-                f"{start + out_extent}) exceeds extent {in_extent}")
         result = transfer(SLICE, (axis,), start=start,
                           stop=start + out_extent, extent=in_extent)
         if not isinstance(result, Derived) and not isinstance(axis, Segmented):
@@ -385,15 +389,22 @@ def slice_axis(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeSta
         cell = rule.cell(node, f"slice of axis {ax}", result)
         (out_axis,) = cell.out_axes
     elif isinstance(axis, Segmented) and not same_law(out_extent, in_extent):
+        # Which run of segments the window comes out of is asked of the
+        # laws, by identity (`same_law`), never by comparing them: a run
+        # whose extents come to the width at some points only would make
+        # the slice's topology the workload's, which a layout may not be
+        # (`layout.whole_interval`), and `>=` and `==` on two laws answer
+        # that question the two broken ways — the first raises on a law it
+        # cannot order, the second takes sympy's STRUCTURAL equality for
+        # the question and answers a different one in silence.
         starts = []
         for i in range(len(axis.segments)):
             total = 0
             for _offset, extent, _child in axis.segments[i:]:
-                total += extent
-                if total >= out_extent:
+                total = total + extent
+                if same_law(total, out_extent):
+                    starts.append(axis.segments[i][0])
                     break
-            if total == out_extent:
-                starts.append(axis.segments[i][0])
         derived = {
             rule.cell(node, "segment slice",
                        transfer(SLICE, (axis,), start=start,
@@ -404,7 +415,9 @@ def slice_axis(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeSta
             raise ValueError(
                 f"{node.display_path}: slice width {out_extent} does "
                 "not tile any run of the declared segments of "
-                f"{axis!r}")
+                f"{axis!r} — a run has to come to the width by the laws "
+                "they are, not at some points only; declare `start` to "
+                "name the offset")
         if len(derived) > 1:
             raise ValueError(
                 f"{node.display_path}: slice width {out_extent} "

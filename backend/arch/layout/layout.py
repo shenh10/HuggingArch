@@ -679,12 +679,20 @@ def slice_axis(layout: AxisLayout, start: int, stop: int,
     proper subintervals are REJECTED — they would empty some ranks and
     break the symmetry theorem; segment-internal slicing goes through
     Segmented. Segmented: per-segment intersection, recursing into hit
-    segments. Product: whole axis only (phase-1 conservative stance)."""
+    segments. Product: whole axis only (phase-1 conservative stance).
+
+    Whether the interval lies inside the axis is NOT asked here. The table
+    states that once, at the SLICE door, which is the only way in
+    (`transfer_table._require_args` ahead of `_slice_segmented`), and states
+    it the way a walk over the workload's symbols can be asked it: a
+    condition on the point. This asked it a second time and under a
+    different law — `start < stop`, an empty interval forbidden where the
+    door allows one — and the two only failed to clash because a third party
+    covered for them: the table answers every empty range before it reaches
+    any cell (`_is_empty_range`), so the stricter half was never exercised.
+    Whether an empty interval is a legal one is the table's to decide, in
+    one place."""
     _reject_unknown(layout)
-    require(
-        sp.And(sp.Le(0, start), sp.Lt(start, stop), sp.Le(stop, extent)),
-        lambda at: ValueError(
-            f"bad interval [{at(start)}, {at(stop)}) of {at(extent)}"))
     return layout.slice_axis(start, stop, extent)
 
 

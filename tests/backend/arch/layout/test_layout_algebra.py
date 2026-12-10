@@ -322,6 +322,22 @@ class TestSliceRules(unittest.TestCase):
             layout.slice_axis(b, 0, 8, 16)
         self.assertEqual(layout.slice_axis(b, 0, 16, 16), b)
 
+    def test_the_interval_is_the_tables_question_not_the_columns(self):
+        """Whether `[start, stop)` lies inside the axis has one declaration,
+        at the SLICE door (`transfer_table._require_args`), and it is the
+        door that decides whether an empty interval is a legal one (the
+        table answers one before any column is reached,
+        `_is_empty_range`). The column takes the interval it is handed."""
+        table = layout.transfer_table
+        rep = layout.replicated(TP8.ranks())
+        self.assertIs(layout.slice_axis(rep, 5, 5, 8), rep)
+        with self.assertRaises(ValueError) as refused:
+            table.transfer(table.SLICE, (rep,), start=5, stop=5, extent=4)
+        self.assertIn("bad interval [5, 5) of 4", str(refused.exception))
+        self.assertIsInstance(
+            table.transfer(table.SLICE, (rep,), start=2, stop=2, extent=8),
+            table.Derived)
+
     def test_segmented_slices_per_segment(self):
         q, kv = layout.sharded(TP8), layout.block(TP8, PAIRS)
         fused = layout.segmented([(0, 32, q), (32, 8, kv), (40, 8, kv)])

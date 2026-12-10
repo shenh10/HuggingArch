@@ -10,6 +10,19 @@ attribute, never from the message. The step of the analysis it was raised
 in — the capacity entry point running, `stage_context` — is stamped the same
 way (`analysis_stage`), and read back by `refusal_stage`.
 
+Not every site is a graph node: the analysis also handles things a node does
+not name — a model input as it arrives (`Evaluator._arrival`), an
+aggregation of rows — and each of those names itself here too, in this same
+attribute. A site is what a reader has to be told to act on the refusal,
+and they are all one vocabulary.
+
+A refusal the node's handling only STATES — a condition on the point, which
+the walk records and a reader refuses at the point it reads
+(`dim.require`, `Analysis.admit`) — is raised long after that loop has
+moved on, so the node is read off the loop when the condition is stated
+(`current_node`) and named on the refusal replayed. Nobody restates it: the
+same attribute, stamped by the same `node_context`.
+
 A refusal whose cause is a declaration the spec writer can change is raised
 as a `SpecRefusal`: it names the declaration and the fix. A refusal the engine
 raises because it lacks a capability is an `EngineGap`: it names the
@@ -21,10 +34,16 @@ states no owner, and is not claimed for any side.
 from __future__ import annotations
 
 from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Iterator, Optional, Tuple
 
 NODE_ATTR = "analysis_node"
 STAGE_ATTR = "analysis_stage"
+
+#: The node the analysis is handling, for a refusal raised once the per-node
+#: loop has gone — a condition on the point (`dim.require`), replayed by
+#: whoever reads the walk there (`Analysis.admit`).
+_NODE: ContextVar[Optional[str]] = ContextVar("analysis_node", default=None)
 
 
 class LayoutRefusal(ValueError):
@@ -77,13 +96,32 @@ class DeploymentRefusal(LayoutRefusal):
 @contextmanager
 def node_context(display_path: str) -> Iterator[None]:
     """Name `display_path` on any refusal raised inside, unless a deeper
-    per-node loop already named one — on it, or on a refusal it wraps."""
+    per-node loop already named one — on it, or on a refusal it wraps.
+
+    It is also the node whatever runs inside is handling (`current_node`),
+    which a refusal raised LATER has to be told: a condition on the point
+    is recorded here and refused after this scope has gone."""
+    token = _NODE.set(display_path)
     try:
         yield
     except ValueError as exc:
         if refusal_node(exc) is None:
             vars(exc)[NODE_ATTR] = display_path
         raise
+    finally:
+        _NODE.reset(token)
+
+
+def current_node() -> Optional[str]:
+    """The node of the innermost per-node loop running (`node_context`), or
+    None outside one.
+
+    For a refusal that cannot be raised inside that scope: a walk over the
+    workload's symbols records a condition and the point refuses it
+    (`dim.require`, `Analysis.admit`), by which time no node is being
+    handled, so the node is taken here when the condition is stated and
+    named on the refusal replayed."""
+    return _NODE.get()
 
 
 def refusal_node(exc: Optional[BaseException]) -> Optional[str]:

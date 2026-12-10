@@ -57,7 +57,7 @@ from __future__ import annotations
 
 
 import math
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -68,6 +68,7 @@ from typing import (Any, Callable, Dict, FrozenSet, Iterable, Iterator, List,
 import sympy as sp
 
 from backend.arch.law_text import Cases, Quotient, read_law
+from backend.arch.eval.refusal import current_node, node_context
 
 
 def _parts(other: Any):
@@ -258,8 +259,19 @@ class Dim:
     def __ge__(self, o): _e, v = _parts(o); return self.value >= v
 
     def __hash__(self) -> int:
-        """On the VALUE, matching `__eq__`. An extent is used as a dict key in
-        exactly the places it stands for a size."""
+        """On the VALUE, because `__eq__` is, and Python holds a hash to
+        whatever equality says.
+
+        `__eq__` on the value is only the right reading where the value is a
+        number: on two laws it is SymPy's structural answer, which is a
+        different question from the one the writer asked — the reason
+        `is_zero`, `equal` and `require_equal` exist and the reason an
+        extent's equality is not a justification for anything. This exists
+        to keep the two halves of one contract agreeing, not to serve a
+        caller: no live key hashes a `Dim`, because every reader that keys
+        on a size projects it to a value first (`expr_of` in
+        `flops.record_binding`, `expr_of`/`value_of` in
+        `cache_view._tensor_sig`)."""
         return hash(self.value)
 
     def __repr__(self) -> str:
@@ -779,17 +791,30 @@ class Assumption:
     `condition` is a SymPy boolean over the value halves — expressions in the
     workload's symbols: `Mod(s_ctx, 8) = 0` for a cut that must divide.
     `refusal(at)` builds the exception for a point that breaks it; `at`
-    reads an expression at that point, so the message names its numbers."""
+    reads an expression at that point, so the message names its numbers.
+    `site` is the FIRST of the sites that stated it — a node, or the model
+    input whose arrival did (`refusal.current_node`) — which the refusal
+    names: by the time a point breaks a condition the walk that wrote it is
+    long over, and "bad interval [0, 6) of 4" of an unnamed node in a
+    78-layer graph is a refusal nobody can act on. First, because one
+    condition is held once (`Assumed.record`) and `site` is not part of
+    what makes two conditions one: `Mod(s, 2) = 0` is stated by every node
+    the cut reaches, and each of them names a site a reader can act on."""
 
     condition: Any
     refusal: Callable[[Callable[[Any], Any]], Exception] = field(
         compare=False, hash=False)
+    site: Optional[str] = field(default=None, compare=False, hash=False)
 
     def at(self, point: Mapping[str, Any]) -> None:
-        """Raise this condition's refusal when `point` breaks it."""
+        """Raise this condition's refusal when `point` breaks it, named with
+        the site that stated it (`refusal.node_context`, the same attribute
+        a refusal raised under the per-node loop carries)."""
         if self.holds(point):
             return
-        raise self.refusal(lambda expr: _read_at(expr, point))
+        with (node_context(self.site) if self.site is not None
+              else nullcontext()):
+            raise self.refusal(lambda expr: _read_at(expr, point))
 
     def holds(self, point: Mapping[str, Any]) -> bool:
         """Whether `point` satisfies this condition."""
@@ -812,7 +837,8 @@ class Assumed:
         self.domain = domain if domain is not None else Domain()
 
     def record(self, assumption: Assumption) -> None:
-        """Hold `assumption`, unless it is already held. Nothing is proved
+        """Hold `assumption`, unless it is already held — in which case the
+        site already holding it stays (`Assumption.site`). Nothing is proved
         here: a condition joins the domain as it is stated, and the point
         answers it."""
         if assumption in self.held:
@@ -845,7 +871,9 @@ def require(condition: Any,
     the walk is every point's, and whether a point meets the condition is
     asked of that point (`Analysis.admit`) with the refusal a walk there
     would raise. `at` reads an expression at the point the check is made,
-    so the refusal names its numbers."""
+    so the refusal names its numbers, and the node whose handling stated it
+    (`refusal.current_node`) is kept with it, so the refusal at the point
+    names the site as one raised here would."""
     condition = sp.sympify(condition)
     if condition is sp.true:
         return
@@ -856,7 +884,7 @@ def require(condition: Any,
         raise ValueError(
             f"whether {condition} holds depends on the point, and no walk "
             f"is recording the conditions its formulas hold under")
-    ledger.record(Assumption(condition, refusal))
+    ledger.record(Assumption(condition, refusal, current_node()))
 
 
 def require_equal(a: Any, b: Any,
