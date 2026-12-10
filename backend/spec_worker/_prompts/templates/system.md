@@ -519,13 +519,18 @@ Parse the JSON output + stderr:
             Look at `shapes` to see exactly where the rank/dim
             broke (e.g. `[1,64,1,128] | [1,8,1,64]` says input1
             has 8 heads but input0 has 64).
-          * `contracted_axis_mismatch`: an op got inputs
-            whose contracted axis disagrees — `detail` names the axis
-            (`d_head` between Q and K, `s_kv` between the probabilities
-            and V) and both extents. Q and K must both end on the same
-            head width after head_split / RoPE / concat — a common cause is
-            mixing Q's `d_qk_nope + d_qk_rope` with K's `d_qk_nope`
-            (forgot to RoPE-pad K).
+          * `axis_extent_mismatch`: two inputs of one op disagree
+            on an axis the op's signature says they share — `detail`
+            names the axis and both extents. The axis may be one the op
+            contracts (`d_head` between Q and K, `s_kv` between the
+            probabilities and V) or one that survives into the output
+            (the query rows between a score and the selection that says
+            which positions it reads). Read `detail`: Q and K must end on
+            the same head width after head_split / RoPE / concat (a common
+            cause is mixing Q's `d_qk_nope + d_qk_rope` with K's
+            `d_qk_nope` — forgot to RoPE-pad K), while a selection
+            disagreeing on the query rows means the index buffer is built
+            over a different set of rows than the score it gates.
         These are pure dataflow geometry bugs — params often line
         up while the actual tensor shapes don't compose. Fix the
         upstream node that produced the mismatched shape; re-run.

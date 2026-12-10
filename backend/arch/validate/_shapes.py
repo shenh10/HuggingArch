@@ -4,8 +4,8 @@ For every multi-input op in every used block template, verifies that the
 upstream-derived input shapes are mutually consistent in the way the op
 needs:
   • `axis_concat`        — all inputs share rank; non-axis dims agree
-  • exact-template ops   — every axis the op's signature contracts away has
-                           one extent across the inputs that carry it
+  • exact-template ops   — every axis the op's signature says two of its
+                           inputs SHARE has one extent across them
 
 Returns a list of `shape_mismatches` dicts with `{template, node, op,
 kind, shapes, msg}`. Surfaces dataflow geometry bugs at validate time
@@ -136,15 +136,22 @@ def _check_shared_axes(nr, shapes) -> list:
                 continue
             consumed = label in sig.consumed()
             return [Finding(
-                kind="contracted_axis_mismatch", node=nr.name, op=nr.op,
+                # One kind, because there is one repair: make the two
+                # producers agree. Whether the output keeps the label
+                # (`consumed`) is in the detail, where this node's facts
+                # belong; it does not change what the author has to fix, so
+                # it is not a second question for the kind to name.
+                kind="axis_extent_mismatch", node=nr.name, op=nr.op,
                 shapes=shapes,
                 detail=f"{nr.op} "
                     f"{'contracts' if consumed else 'reads both inputs on'} "
                     f"axis {label}: input{i0}[{j0}]="
                     f"{shapes[i0][j0]} vs input{i}[{j}]={shapes[i][j]} — the "
-                    f"two must be equal. Usually an upstream head_broadcast / "
-                    f"view_split is missing, or {label} is bound to a "
-                    f"different dim on one side.",
+                    f"signature says these are one index, so one of the two "
+                    f"producers is wired at the wrong extent: an upstream "
+                    f"head_broadcast / view_split is missing, {label} is "
+                    f"bound to a different dim on one side, or that operand "
+                    f"is built over other rows than this op reads it on.",
             )]
     return []
 
@@ -189,10 +196,10 @@ def _run_shape_consistency_check(resolved, block_results) -> list:
 
       * `axis_concat`  — all inputs share rank; non-axis dims agree
                          pairwise (axis dim sums).
-      * exact-template ops — every label the op's `shape_in` signature
-                         contracts away (on two or more inputs) has one
-                         extent: d_head between Q and K, s_kv between the
-                         probabilities and V.
+      * exact-template ops — every label the op's signature puts on two or
+                         more inputs has one extent there: d_head between Q
+                         and K, s_kv between the probabilities and V, the
+                         query rows between a score and its selection.
       * `preserve`-multi (add/mul) — all inputs share full shape.
       * `explicit` / `source` — no generic cross-input rule; the
         DimMap is the declaration.

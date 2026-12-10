@@ -485,8 +485,9 @@ per-rank formula can show which axis the parallelism landed on.
 Making shape first-class is what lets the validator run a **geometric
 consistency check without executing any numerics** (§4): supported op rules
 check rank agreement, matching non-axis dims, and one extent on every axis an
-op's signature contracts (the Q/K head width, the key axis of the
-probabilities and V).
+op's signature puts on two of its inputs (the Q/K head width, the key axis of
+the probabilities and V, the query rows of a score and of the selection that
+says which positions it reads).
 Their findings (`shape_mismatches`) are publish-gate errors: a graph whose
 tensors do not compose cannot ship merely because its checkpoint bytes add up.
 They prove the tensors compose, not that the graph computes what `forward()`

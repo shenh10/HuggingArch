@@ -1,7 +1,8 @@
 """Every axis an op's signature says two of its inputs SHARE has one extent
 on both — read from the op's declared signature, for every op whose template
 is exact. Sharing a label is the signature's statement that the two axes are
-the same index, so the rule holds whether or not the output drops it."""
+the same index, so the rule holds whether or not the output drops it, and one
+finding kind names it: the repair is the same either way."""
 from __future__ import annotations
 
 import sys
@@ -23,7 +24,7 @@ def test_a_dsa_key_of_another_head_width_is_refused():
     score = _node("dsa_attention_score", [1, 128, 8, 4096])
     assert _check_shared_axes(score, [[1, 128, 8, 192], [1, 1, 4096, 192]]) == []
     (finding,) = _check_shared_axes(score, [[1, 128, 8, 192], [1, 1, 4096, 199]])
-    assert finding.kind == "contracted_axis_mismatch"
+    assert finding.kind == "axis_extent_mismatch"
     assert "d_head" in finding.detail
 
 

@@ -157,6 +157,32 @@ class TestSpecWorker(unittest.TestCase):
         prompt = _sys.build_system_prompt()
         self.assertIn("HuggingArch Spec System", prompt)
 
+    def test_the_findings_the_prompt_teaches_are_ones_a_check_can_emit(self):
+        """The prompt is where a spec author learns what a validate finding
+        means and how to repair it, so a kind named there that no check
+        constructs is a word the author is taught and no producer can write.
+        Read from the two ends: the kinds the prompt names, against the
+        `kind=` literals the checks build their findings with. The rule
+        behind `axis_extent_mismatch` widened from the axes an op contracts
+        to every axis two of its inputs share, and nothing was red while the
+        prompt still explained the narrower one.
+        """
+        import re
+        from pathlib import Path
+
+        from backend.spec_worker._prompts import system as _sys
+
+        _sys._load_template.cache_clear()
+        prompt = _sys.build_system_prompt()
+        checks = Path(__file__).resolve().parents[3] / "backend/arch/validate"
+        produced = {
+            kind for module in checks.glob("*.py")
+            for kind in re.findall(r'kind="([a-z_]+)"', module.read_text())
+        }
+        taught = set(re.findall(r"`([a-z_]+_mismatch)`", prompt))
+        self.assertTrue(taught, "the prompt names no finding kinds")
+        self.assertEqual(sorted(taught - produced), [])
+
     def test_reuse_priority_names_bases_before_new_drafts(self):
         """The authoring policy is observable in both prompt layers."""
         from backend.spec_worker._prompts import system as _sys
