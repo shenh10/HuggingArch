@@ -33,6 +33,7 @@ from backend.arch.eval.dim import value_of
 from backend.arch.layout.edge import EdgeState
 from backend.arch.layout.groups import ProcessGroupFamily
 from backend.arch.layout.linear import normalize_axis
+from backend.arch.layout.propagation import LayoutPropagation
 
 MODEL = "deepseek-ai/DeepSeek-V4-Flash"
 
@@ -270,14 +271,28 @@ def test_axes_are_declared_on_the_nodes(prefill_ragged):
             assert nodes["kv_pair"][0].axis == nodes["score_pair"][0].axis == 2
 
 
+SCOPE8 = frozenset(range(8))
+
+
+def _rule(env=None):
+    """The rule a layout law is asked of — the real one.
+
+    `LayoutPropagation` is the only thing that answers a law's questions,
+    so it is what a law is handed here. A stand-in listing the calls one
+    law happens to make would be a second statement of that contract, and
+    the first time the contract grows the stand-in is the only reader that
+    does not have the answer.
+    """
+    return LayoutPropagation(parallel=None, phase="prefill", families={},
+                             universe=SCOPE8, weights={}, env=env or {})
+
+
 def _normalize(axis, layout_in):
-    rep = layout.replicated(frozenset(range(8)))
-    rule = SimpleNamespace(sole=lambda node, states: (0, states[0]),
-                           replicated=lambda: rep)
+    rep = layout.replicated(SCOPE8)
     node = SimpleNamespace(op="softmax_act", axis=axis, display_path="smax",
                            inputs_obj=(), shape=None, dims_raw={})
     state = EdgeState(tuple(layout_in), None, None)
-    required, out = normalize_axis(rule, node, [state], [()])
+    required, out = normalize_axis(_rule(), node, [state], [()])
     return rep, required[0], out
 
 
@@ -346,27 +361,6 @@ def test_cp_gathers_the_sequence_before_the_fold():
     assert window_flops(2, 1000) == window_flops(1, 1000)
 
 
-class _Rule:
-    """The four calls the geometry laws make of a propagation rule."""
-
-    def __init__(self, env):
-        self.env = env
-
-    def sole(self, node, states):
-        return 0, states[0]
-
-    def replicated(self):
-        return layout.replicated(frozenset(range(8)))
-
-    def cell(self, node, what, result):
-        return result.require(what, node.display_path)
-
-    def whole_axis(self, node, state, index, use=None, what=""):
-        fixed = list(state.layout)
-        fixed[index] = self.replicated()
-        return EdgeState(tuple(fixed), state.value, state.workload)
-
-
 def _split(axis, layout_in, shape, factors):
     from backend.arch.eval.dim import Dim
     from backend.arch.layout.geometry import view_split
@@ -374,7 +368,7 @@ def _split(axis, layout_in, shape, factors):
     node = SimpleNamespace(
         op="view_split", axis=axis, uid=1, display_path="split", shape=None, out_shape=None,
         dims_raw={k: k for k in names}, inputs_obj=())
-    rule = _Rule({1: {k: Dim.symbol(k, v) for k, v in factors.items()}})
+    rule = _rule({1: {k: Dim.symbol(k, v) for k, v in factors.items()}})
     state = EdgeState(tuple(layout_in), None, None)
     return view_split(rule, node, [state], [tuple(shape)])
 

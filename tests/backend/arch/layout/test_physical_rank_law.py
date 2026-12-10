@@ -33,6 +33,7 @@ from backend.arch.layout.physical import (
     rank_definitions,
     rank_law_shape,
 )
+from backend.arch.layout.propagation import LayoutPropagation
 from tests.snapshots import resolve_snapshot, shared_loader
 
 GEMMA = "google/gemma-4-12B-it"
@@ -125,8 +126,11 @@ _NODE = SimpleNamespace(op="swa_attention_score", display_path="score")
 
 
 def _rule(scheme="pcp", phase="prefill"):
-    return SimpleNamespace(parallel=SimpleNamespace(cp_scheme=scheme),
-                           phase=phase)
+    """The rule the law is asked of — the real one, so that the contract it
+    reads has one statement rather than this file's guess at it."""
+    return LayoutPropagation(parallel=ParallelConfig(cp_scheme=scheme),
+                             phase=phase, families={},
+                             universe=frozenset({0}), weights={}, env={})
 
 
 @pytest.mark.parametrize("context,queries,cp,window", [
