@@ -29,6 +29,16 @@ audited_at:
   tag: v0.5.22
   commit: baa9befa381511cd4d56f83980951e5a45fffc6d
 
+# The platforms the audited release dispatches these kernels on: sglang's
+# kernels and the Triton recurrences it imports were read on CUDA (much of
+# its own dispatch gates on `_is_cuda`), and nobody read another platform's
+# here. Declared once and scoping every `when:` below
+# (`_on_audited_devices`): a card that says it is some other platform runs
+# NO entry of this file, including the entries whose source checks no
+# platform and so state no `device:` themselves. An undescribed GPU is not
+# such a card and is unaffected.
+devices: [cuda]
+
 # The class sglang SERVES a checkpoint's declared architecture with, where
 # the two differ. sglang's V4.1 config normalizer rewrites `architectures:
 # ["DeepseekV41ForCausalLM"]` to `["DeepseekV4ForCausalLM"]`

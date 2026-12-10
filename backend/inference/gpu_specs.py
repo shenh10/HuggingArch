@@ -195,6 +195,16 @@ def check_compute_capability(spec: GPUSpec) -> None:
             "`major.minor` (e.g. 9.0)")
 
 
+def sheet_devices() -> FrozenSet[str]:
+    """Every platform the sheet states (`GPUSpec.device`), lowercased.
+
+    What a framework binding may declare it was audited on
+    (`framework_bindings` `devices:`): a binding names platforms the sheet
+    has cards of, so a misspelled one is a load error rather than a file
+    whose kernels no card ever matches."""
+    return frozenset(g.device.lower() for g in load_gpu_specs() if g.device)
+
+
 def get_gpu(sku: str) -> Optional[GPUSpec]:
     for g in load_gpu_specs():
         if g.sku == sku:

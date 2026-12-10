@@ -17,15 +17,22 @@ latency it measured, remain the corpus row's identity.
 There is one binding per framework. It describes the latest release its facts
 were read at, named by `audited_at: {tag, commit}`; re-auditing at a newer
 release moves the facts and the tag together, and nothing keeps the old one.
+It also names the PLATFORMS that release dispatches these kernels on
+(`devices:`, `gpu_specs.csv`'s `device`), and that statement reaches every
+`when:` in the file at load (`_on_audited_devices`): a card of another
+platform takes no entry here and is priced on the naive graph, rather than
+as if it ran a file of CUDA kernels. A framework that does serve that
+platform brings its own binding, audited on its own source.
 
 Cross-validation at load time: every `fused_op` referenced by a binding
 must exist in `backend/inference/fusion_plans/`. Bindings pointing to
 unknown fused_ops are rejected with an explicit error naming the file.
 
-An entry whose kernel the framework runs only under conditions says so in
-`when:`, a closed vocabulary checked at load (`DispatchCondition`). The
-deployment answers six keys — a server flag, the activation dtype, the
-device, the minimum compute capability, the paged-KV page, and the
+An entry whose kernel the framework runs only under FURTHER conditions says
+so in `when:`, a closed vocabulary checked at load (`DispatchCondition`).
+The deployment answers six keys — a server flag, the activation dtype, the
+device (narrowing within the file's platforms), the minimum compute
+capability, the paged-KV page, and the
 vocabulary tensor-parallel degree — through
 `FrameworkBinding.deployed`; the graph answers the rest
 (`eval.fusion.GraphCondition`) during the rewrite. A key outside the
@@ -379,6 +386,22 @@ class DispatchCondition:
     unquantized_bf16_launch: Optional[bool] = None
     graph: GraphCondition = field(default_factory=GraphCondition)
     server_flag_value: ServerOption = True
+    #: The platforms this condition's binding was NOT audited on: the sheet's
+    #: own device vocabulary (`gpu_specs.sheet_devices`) less the file's
+    #: `devices:`, stamped onto every condition at load
+    #: (`_on_audited_devices`). A card that STATES one of them does not run
+    #: this file's kernels, whatever else the entry asks — which is how an
+    #: entry that asks nothing refuses it too. Not a `when:` key: the file
+    #: states its platforms once (`FrameworkBinding.devices`) and nothing
+    #: here is an author's to write.
+    #:
+    #: It refuses a card that says it is another platform, NOT a build with
+    #: no card: an undescribed GPU states no device, so an entry that asks
+    #: for none still fires on it, as it did before this scope existed (the
+    #: concession `eval.fusion.Fusion.rewrite` documents). An entry that
+    #: does ask (`device:`) keeps refusing it, having asked for a fact
+    #: nobody answered.
+    refused_devices: Tuple[str, ...] = ()
 
     KEYS = frozenset({"server_flag", "activation_dtype", "device",
                       "kv_block_size", "tensor_parallel",
@@ -451,6 +474,12 @@ class DispatchCondition:
         if self.device:
             parts.append(sp.Or(*(sp.Eq(CardVocabulary.device(device), 1)
                                  for device in self.device)))
+        # The file's platform scope: not a card of another platform
+        # (`refused_devices`). Stated as the refusal rather than as "one of
+        # mine" so that a card stating no platform at all — the undescribed
+        # GPU — is not read as a card of the wrong one.
+        parts.extend(sp.Eq(CardVocabulary.device(device), 0)
+                     for device in self.refused_devices)
         if self.min_compute_capability is not None:
             parts.append(cc >= CardEnvironment.capability_of(
                 self.min_compute_capability))
@@ -1287,9 +1316,16 @@ class FrameworkBinding:
     #: rather than each entry remembering to list both names.
     architecture_served_as: Tuple[Tuple[str, str], ...] = ()
 
+    #: The platforms (`gpu_specs.csv` `device`) the audited release
+    #: dispatches the kernels in this file on — vLLM's and sglang's are
+    #: CUDA. Declared once per file and reaching every `when:` in it at
+    #: load (`_on_audited_devices`), so a card off these platforms matches
+    #: no entry here instead of being priced as if it ran them.
+    devices: Tuple[str, ...] = ()
+
     #: The fields of a binding file.
     KEYS = frozenset({"framework", "audited_at", "op_implementations",
-                      "kv_block_size", "ssm_chunk_size",
+                      "kv_block_size", "ssm_chunk_size", "devices",
                       "precision_launches", "edge_dtypes",
                       "kernel_dispatches", "architecture_served_as"})
 
@@ -1478,10 +1514,17 @@ class FrameworkBinding:
         absorbed is not matched again."""
         out = []
         for op_name, impl in self.op_implementations:
+            # An entry stating no condition at all — a binding built in
+            # code, never a loaded file, where every entry carries at least
+            # the file's platform (`_on_audited_devices`).
             if not impl.whens:
                 out.append((op_name, None, impl.crosses, sp.true))
-            out.extend((op_name, when.graph, impl.crosses,
-                        when.card_predicate())
+            # A condition that asks the walk nothing is `None` here, the way
+            # such an entry has always been: the platform it does carry is
+            # the CARD's part of the condition, not the walk's.
+            out.extend((op_name,
+                        when.graph if when.graph != GraphCondition() else None,
+                        impl.crosses, when.card_predicate())
                        for when in impl.whens
                        if when.holds_for(self.deployment))
         return tuple(out)
@@ -1744,8 +1787,10 @@ def _serving_classes(listed: Tuple[str, ...],
     return listed + resolved
 
 
-def _resolved_architectures(value: Any, served_as: Mapping[str, str]) -> Any:
-    """`value` with EVERY `GraphCondition` in it read through `served_as`.
+def _rewritten(value: Any, rewrite: Any) -> Any:
+    """`value` with `rewrite` applied to every node inside it, children
+    first — one recursion for the passes a parsed binding takes over its
+    own conditions (`_resolved_architectures`, `_on_audited_devices`).
 
     One pass over the whole parsed binding, rather than a map each parser
     is handed: a binding holds conditions in four places today
@@ -1758,24 +1803,97 @@ def _resolved_architectures(value: Any, served_as: Mapping[str, str]) -> Any:
     between them, and nothing outside them: a new field holding conditions
     is covered the day it is added.
     """
-    if isinstance(value, GraphCondition):
-        return replace(
-            value,
-            architectures=_serving_classes(value.architectures, served_as),
-            excluded_architectures=_serving_classes(
-                value.excluded_architectures, served_as))
     if isinstance(value, (list, tuple)):
-        parts = [_resolved_architectures(item, served_as) for item in value]
+        parts = [_rewritten(item, rewrite) for item in value]
         fields_of = getattr(type(value), "_fields", None)
         if fields_of is not None:                      # a named tuple
-            return type(value)(*parts)
-        return type(value)(parts)
+            return rewrite(type(value)(*parts))
+        return rewrite(type(value)(parts))
     if (is_dataclass(value) and not isinstance(value, type)
             and type(value).__module__ == __name__):
-        return replace(value, **{
-            f.name: _resolved_architectures(getattr(value, f.name), served_as)
+        value = replace(value, **{
+            f.name: _rewritten(getattr(value, f.name), rewrite)
             for f in dataclass_fields(value) if f.init})
-    return value
+    return rewrite(value)
+
+
+def _resolved_architectures(value: Any, served_as: Mapping[str, str]) -> Any:
+    """`value` with EVERY `GraphCondition` in it read through `served_as`
+    (`_rewritten`)."""
+    def rewrite(node: Any) -> Any:
+        if isinstance(node, GraphCondition):
+            return replace(
+                node,
+                architectures=_serving_classes(node.architectures, served_as),
+                excluded_architectures=_serving_classes(
+                    node.excluded_architectures, served_as))
+        return node
+    return _rewritten(value, rewrite)
+
+
+def _holds_whens(node: Any) -> bool:
+    """Whether `node` is one of this module's entries whose `when:`
+    alternatives are its own field (`FusionImplementation`, `EdgeDtype`,
+    `PrecisionLaunch`, `KernelDispatch`) — asked of the parsed structure
+    rather than listed, so a fifth such entry is covered the day it is
+    added."""
+    return (is_dataclass(node) and not isinstance(node, type)
+            and type(node).__module__ == __name__
+            and any(f.name == "whens" for f in dataclass_fields(node)))
+
+
+def _on_audited_devices(value: Any, devices: Tuple[str, ...],
+                        fname: str) -> Any:
+    """`value` with every `when:` in it scoped to the PLATFORMS this binding
+    was audited on (`FrameworkBinding.devices`, the file's `devices:`).
+
+    A binding file describes one framework's kernels at one release, and
+    those kernels exist on the platform that release dispatches on: vLLM's
+    and sglang's are CUDA. The file says so once and the scope reaches
+    every entry here, including the entries that state no `when:` at all —
+    which is the whole point. Left to each entry, the statement is one each
+    author has to remember: 46 of vLLM's 76 entries and 26 of sglang's 72
+    named no device, so a sheet row with a non-CUDA `device` matched
+    `flash_attention` and the Triton recurrences and was priced as if it
+    ran them. That error does not crash and does not come out empty — it
+    comes out optimistic, which is CLAUDE.md §1.5's shape exactly. With the
+    scope here a card of another platform matches NO entry of this file and
+    is priced on the naive graph, and a framework that does run on it says
+    so by bringing its own binding.
+
+    The scope is carried as the platforms the file was NOT audited on
+    (`DispatchCondition.refused_devices`), so it refuses a card that SAYS
+    it is one of them and leaves the undescribed GPU where it was: a build
+    with no card still fuses what asks nothing of a card, which is what the
+    cardless views read. The two are different facts, and the sheet's
+    device column distinguishes them.
+
+    An entry may still narrow WITHIN the file's platforms (a kernel vLLM
+    runs only on CUDA out of a wider audit); naming a platform the file was
+    not audited on is a load error, because nobody read that source.
+    """
+    refused = tuple(sorted(gpu_specs.sheet_devices() - set(devices)))
+
+    def rewrite(node: Any) -> Any:
+        if isinstance(node, DispatchCondition):
+            stray = sorted(set(node.device) - set(devices))
+            if stray:
+                raise ValueError(
+                    f"framework_bindings/{fname}: a `when.device` names "
+                    f"{stray}, which the file's `devices:` "
+                    f"{list(devices)} does not cover. An entry narrows "
+                    f"within the platforms the binding was audited on; a "
+                    f"platform outside them has no audited source behind "
+                    f"it.")
+            return replace(node, refused_devices=refused)
+        if _holds_whens(node) and not node.whens:
+            # An entry that states no `when:` carries the scope as its one
+            # condition: it asks nothing else, and the platform is the one
+            # thing the file does say about it.
+            return replace(
+                node, whens=(DispatchCondition(refused_devices=refused),))
+        return node
+    return _rewritten(value, rewrite)
 
 
 def _architecture_served_as(raw: Any, fname: str) -> Mapping[str, str]:
@@ -1805,6 +1923,35 @@ def _architecture_served_as(raw: Any, fname: str) -> Mapping[str, str]:
             f"{cycles} both ways; a declared class names the serving class "
             f"directly, and a serving class is not itself resolved")
     return MappingProxyType(dict(raw))
+
+
+def _devices(raw: Any, fname: str) -> Tuple[str, ...]:
+    """Parse `devices:` — the platforms this binding's audited release
+    dispatches on (`FrameworkBinding.devices`).
+
+    Each names a `gpu_specs.csv` `device` the sheet has a card of
+    (`gpu_specs.sheet_devices`), so a typo is a load error rather than a
+    file whose every entry quietly matches nothing. A platform with no card
+    yet: add the sheet row with the card's facts first — a binding is
+    audited against the hardware it is served on."""
+    known = gpu_specs.sheet_devices()
+    if (not isinstance(raw, list) or not raw
+            or not all(isinstance(d, str) and d for d in raw)):
+        raise ValueError(
+            f"framework_bindings/{fname}: `devices` is a non-empty list of "
+            f"the platforms (`gpu_specs.csv` `device`) the release in "
+            f"`audited_at` dispatches these kernels on, e.g. `[cuda]`. It is "
+            f"declared, not defaulted: it scopes every `when:` in the file, "
+            f"and a file without it would price a card of another platform "
+            f"as if it ran CUDA kernels. Known: {sorted(known)}")
+    devices = tuple(dict.fromkeys(d.strip().lower() for d in raw))
+    unknown = sorted(set(devices) - known)
+    if unknown:
+        raise ValueError(
+            f"framework_bindings/{fname}: `devices` names {unknown}, which "
+            f"no gpu_specs.csv row states a `device` of (known: "
+            f"{sorted(known)}). Add the card's sheet row first.")
+    return devices
 
 
 def _audited_at(raw: Any, fname: str) -> AuditedAt:
@@ -2052,6 +2199,7 @@ def _load_framework_bindings_dir(
                 f"{framework!r} is `{framework}.yaml` — one binding per "
                 f"framework.")
         audited_at = _audited_at(data.get("audited_at"), fname)
+        devices = _devices(data.get("devices"), fname)
         if "kv_block_size" not in data:
             raise ValueError(
                 f"framework_bindings/{fname}: no `kv_block_size`. It is the "
@@ -2144,9 +2292,13 @@ def _load_framework_bindings_dir(
             precision_launches=precision_launches,
             edge_dtypes=edge_dtypes,
             kernel_dispatches=kernel_dispatches,
+            devices=devices,
         )
         # The one place a condition's architecture lists are read through
-        # the framework's own resolution (`_resolved_architectures`).
+        # the framework's own resolution (`_resolved_architectures`), and
+        # the one place the file's platforms reach its conditions
+        # (`_on_audited_devices`).
+        binding = _on_audited_devices(binding, devices, fname)
         out[framework] = (_resolved_architectures(binding, served_as)
                           if served_as else binding)
     return out
