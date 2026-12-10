@@ -1705,3 +1705,21 @@ symbols:
       same launch (`SituAndMul(beta, linear_beta)`). Optional in vLLM: unset
       forwards the up branch.
     config: activation_situ_linear_beta
+  log_scale_alpha:
+    kind: constant
+    group: function_constants
+    meaning: >-
+      How steeply the position-dependent log scale grows: an attention input is
+      multiplied by `1 + alpha·log(max((position + 1) / log_scale_floor, 1))`
+      (`position_log_scale`; Inkling-2's L2 clip). At alpha 0 the scale is the
+      identity — a different function, not a cheaper one.
+    config: log_scaling_alpha
+  log_scale_floor:
+    kind: constant
+    group: function_constants
+    meaning: >-
+      The position that same log scale starts at: at or below it the
+      logarithm's argument clamps to 1 and the scale is the identity. Read in
+      tokens, but no extent — nothing splits it, and every token's factor
+      depends on that token's own position alone.
+    config: log_scaling_n_floor

@@ -627,9 +627,12 @@ _act_op("situ",      11, "y = situ_beta·tanh(x/situ_beta)·sigmoid(x)", "Kimi-K
 # inside the same elementwise pass.
 #
 # Not composed out of a source buffer and a `mul`: the forward builds the
-# factor from `position_ids` inside the expression, so the two-node form
-# would invent one full-size activation write and read that no kernel does —
-# the argument `position_table_add` makes for the additive case.
+# factor from `position_ids` inside the expression, and no framework starts a
+# second launch for one scalar per token. That is a LAUNCH-count argument,
+# not a byte one — the factor is `[B, s_ctx]`, a 1/(n_heads·dim) slice of
+# what it multiplies, so materialising it would not invent a full-size
+# activation the way materialising `position_table_add`'s expanded
+# `[B, s_ctx, dim]` table would.
 #
 # Couples along nothing. Every element's factor depends on that element's own
 # token position and on no other element, so a cut on any axis — requests,
@@ -644,11 +647,20 @@ register_op(OpSpec("position_log_scale",
     shape_in=("B", "n_heads", "s_ctx", "dim"),
     shape_out=("B", "n_heads", "s_ctx", "dim"),
     shape_kind="preserve",
-    formula="y[b,h,s,d] = x[b,h,s,d] · (1 + alpha·log(max((position[s] + 1) / floor, 1)))",
+    formula="y[b,h,s,d] = x[b,h,s,d] · (1 + log_scale_alpha·log(max("
+            "(position[s] + 1) / log_scale_floor, 1)))",
     description="Multiply a per-head tensor by one position-dependent log "
                 "scale per token, built from the token's absolute position "
                 "inside the same elementwise pass. Shape-preserving; "
                 "separable along every axis.",
+    # The two numbers that decide WHICH function this is, so a consumer that
+    # has to compute it (a measured kernel and its oracle) gets the same one
+    # (`OpSpec.consts`). The op's own names; the call site binds its config's
+    # fields to them, as Inkling-2's `log_scaling_alpha` /
+    # `log_scaling_n_floor`. A frame that binds neither leaves them absent,
+    # which is what the cost already says: an elementwise scale costs the
+    # same at every value of its constants.
+    consts=("log_scale_alpha", "log_scale_floor"),
     required_dims=("n_heads", "dim"),
 ))
 
