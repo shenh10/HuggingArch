@@ -84,26 +84,8 @@ jobs:
       # `test.yml`): a gate that measured only `backend/` left
       # `kernel_bench/`, `tools/` and `scripts/` unchecked.
       - run: uv run ruff check .
-      # What a release must do on its own: the web app builds, the shared
-      # `web/src` modules still behave as their contract tests say, the
-      # service layer stays out of the core, the app answers its root,
-      # health and cache headers, and the estimate, model-list and agent
-      # endpoints answer. A few minutes; the full suite is the tests run
-      # above.
-      #
-      # The unit-test line is here and not only in `test.yml` because this
-      # list is the release's own gate: `test_web_unit_tests.py` fails rather
-      # than skips when the Node toolchain is missing under `CI`, so a
-      # release cannot go out with the shared modules unchecked.
-      - run: |
-          uv run pytest \
-            tests/frontend/test_web_build.py \
-            tests/frontend/test_web_unit_tests.py \
-            tests/meta/test_service_layout.py \
-            tests/backend/api/test_react_root.py \
-            tests/backend/api/test_health_drain.py \
-            tests/backend/api/test_cache_headers.py \
-            tests/backend/api/test_inference_api.py \
-            tests/backend/api/test_supported_models_api.py \
-            tests/backend/api/test_agent_backends.py \
-            -n auto --dist loadfile --timeout=600 -q --tb=short
+      # What a release must do on its own — a few minutes; the full suite is
+      # the tests run waited for above. This is a different question from the
+      # push gate's, so it is a different set, named `release` in
+      # `scripts/ci_gates.sh` alongside it rather than written out here.
+      - run: scripts/ci_gates.sh release

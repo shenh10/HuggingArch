@@ -15,7 +15,7 @@
 ## Checklist
 
 - [ ] New model spec: validator output below (`valid: true`); CI runs the spec gate
-- [ ] Code change: `uv run pytest tests/` passes
+- [ ] Code change: `scripts/ci_gates.sh full` passes — the set the CI gate runs
 - [ ] `uv run ruff check .` is clean (code changes)
 - [ ] No new import of `backend/service/` from core (boundary test still passes)
 - [ ] Auth/admin changes add a **new** numbered migration (no edits to existing ones)

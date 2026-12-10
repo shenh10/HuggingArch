@@ -137,24 +137,18 @@ jobs:
         if: steps.kind.outputs.stored_spec_check == 'yes'
         run: PYTHONPATH=. uv run python tools/check_stored_specs.py --local-only
 
-      # pyproject's addopts deselects `regression` (every-model checks and
-      # the minutes-long files); those run in the manual `regression`
-      # workflow. -n auto spreads the rest over the runner's cores a file
-      # at a time (--dist loadfile), so a module-scoped fixture is built on
-      # one worker rather than on each; --timeout fails a stuck test by name
-      # instead of letting the job's own timeout kill everything silently,
-      # and --durations names what to make faster next.
+      # This gate's set is `scripts/ci_gates.sh full` — which tests, which
+      # exclusions, which marker. It is defined there and not here so that a
+      # person can run this gate on a merge result without retyping it; the
+      # script says why, and `tests/meta/test_ci_gates.py` keeps the command
+      # from coming back inline.
       - name: Run pytest
         if: steps.kind.outputs.spec_only != 'true'
-        run: |
-          uv run pytest tests/ \
-            --ignore=tests/backend/hf/test_hf_models.py \
-            --ignore=tests/backend/spec_worker/test_spec_worker.py \
-            -n auto --dist loadfile --timeout=600 --durations=30 -q --tb=short
+        run: scripts/ci_gates.sh full
 
       # Bonus: surface the boundary regression test as its own step so
       # a "service layer leaked into core" failure is obvious in the
       # GitHub PR check list.
       - name: Boundary check (core / service isolation)
         if: steps.kind.outputs.spec_only != 'true'
-        run: uv run pytest tests/meta/test_service_layout.py -q
+        run: scripts/ci_gates.sh boundary

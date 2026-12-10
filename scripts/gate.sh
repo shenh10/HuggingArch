@@ -4,6 +4,9 @@
 # Covers the two things a naming or IR change can break: the checkpoint names
 # every weight resolves to, and the layers that read them. The full suite is
 # ~32 minutes and is a pre-push check, not an inner loop.
+#
+# Despite the name this is not one of the gates: the sets CI gates on are in
+# `scripts/ci_gates.sh` (`ci_gates.sh full` is the one a push must pass).
 set -uo pipefail
 cd "$(dirname "$0")/.."
 PY=.venv/bin/python

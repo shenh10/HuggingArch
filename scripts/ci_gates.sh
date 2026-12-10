@@ -1,0 +1,153 @@
+#!/usr/bin/env bash
+# Which tests each gate runs. One definition; the workflows and a person
+# before pushing both call it.
+#
+# Why this file exists. "The set the gate runs" used to be stated only inside
+# the workflow that ran it: `.github/workflows/test.yml` for the push / PR
+# gate, `regression.yml` for its other half, `deploy.yml` for the release's
+# own subset, `pins.yml` for the pinned measurements. A person who wanted to
+# run the gate before pushing had to read a workflow and retype the command,
+# so the question "did the gate pass on the merge result?" had no answer
+# anyone could produce. On 2026-12-10, 26 commits each reviewed twice and
+# each run with `-m regression` went to main together; nothing had run the
+# push gate's own set on the merge result, three reds nobody had seen landed,
+# and the release gate stopped the deploy. The two roots-and-exclusions
+# spellings (test.yml and regression.yml) were also already a pair that
+# nothing compared: a third network-hitting test file had to be remembered
+# in both.
+#
+# Usage:
+#   scripts/ci_gates.sh <gate> [extra pytest args…]
+#   scripts/ci_gates.sh list                # the gate names
+#   GATE_JOBS=8 scripts/ci_gates.sh full    # fewer workers than the default
+#
+# Each gate answers a different question. They are named here once each, not
+# merged: a release asks something the push gate does not.
+#
+#   full        Is this commit green? The push / PR gate — the authority for
+#               "the tests pass". Everything except what `regression` marks
+#               (pyproject's addopts deselects that mark).
+#   regression  Do the every-model and minutes-long checks pass? `full`'s
+#               other half over the same roots. Run by hand before a release
+#               or after an engine change (regression.yml, manual trigger).
+#   release     Can this build serve on its own, in a few minutes? The
+#               release gate's own subset, run after `full` has already
+#               passed on the commit, so the 90-minute suite is not run
+#               twice (deploy.yml).
+#   pins        Do the measurements written down in the repository still
+#               match what the code produces? Nightly (pins.yml). The
+#               targets are derived from the pin registry, which already
+#               declares who compares each pinned file.
+#   boundary    Same question as one file inside `full`, asked again as its
+#               own step so "the service layer leaked into core" is legible
+#               in the PR check list (test.yml).
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+# Workers are a property of the machine, not of the gate: `-n` changes how
+# fast the same tests run, never which ones. Under CI the machine is the
+# runner and `auto` is right. Locally `auto` counts the host's visible CPUs,
+# which on a cgroup-limited box overshoots badly (112 visible, 12 allowed),
+# so a local run budgets from the quota instead. Lower it with GATE_JOBS when
+# something else is using the box.
+default_jobs() {
+  if [ -n "${CI:-}" ] || [ ! -r /sys/fs/cgroup/cpu.max ]; then
+    echo auto
+    return
+  fi
+  local quota period
+  read -r quota period < /sys/fs/cgroup/cpu.max
+  if [ "$quota" = max ]; then
+    echo auto
+  else
+    echo $(( quota / period ))
+  fi
+}
+JOBS="${GATE_JOBS:-$(default_jobs)}"
+
+# The suite, minus the two files that reach outside the repository:
+# tests/backend/hf/test_hf_models.py hits huggingface.co, and
+# tests/backend/spec_worker/test_spec_worker.py drives a live coding-agent
+# CLI. `full` and `regression` are the two halves of one partition over
+# these roots, so the roots and the exclusions are written here once.
+SUITE=(
+  tests/
+  --ignore=tests/backend/hf/test_hf_models.py
+  --ignore=tests/backend/spec_worker/test_spec_worker.py
+)
+
+# `--dist loadfile` hands out a file at a time, so a module-scoped fixture is
+# built on one worker rather than on each. `--timeout` fails a stuck test by
+# name instead of letting the job timeout kill everything silently, and
+# `--durations` names what to make faster next.
+run() {
+  exec uv run pytest "$@" ${EXTRA[@]+"${EXTRA[@]}"}
+}
+
+gate_full() {
+  run "${SUITE[@]}" \
+    -n "$JOBS" --dist loadfile --timeout=600 --durations=30 -q --tb=short
+}
+
+gate_regression() {
+  run "${SUITE[@]}" -m regression \
+    -n "$JOBS" --dist loadfile --timeout=900 --durations=30 -q --tb=short
+}
+
+# What a release must do on its own: the web app builds, the shared web/src
+# modules still behave as their contract tests say, the service layer stays
+# out of the core, and the app answers its root, health, cache-header,
+# estimate, model-list and agent endpoints. test_web_unit_tests.py is in this
+# list and not only in `full` because it fails rather than skips when the
+# Node toolchain is missing under CI, so a release cannot go out with the
+# shared modules unchecked.
+gate_release() {
+  run \
+    tests/frontend/test_web_build.py \
+    tests/frontend/test_web_unit_tests.py \
+    tests/meta/test_service_layout.py \
+    tests/backend/api/test_react_root.py \
+    tests/backend/api/test_health_drain.py \
+    tests/backend/api/test_cache_headers.py \
+    tests/backend/api/test_inference_api.py \
+    tests/backend/api/test_supported_models_api.py \
+    tests/backend/api/test_agent_backends.py \
+    -n "$JOBS" --dist loadfile --timeout=600 -q --tb=short
+}
+
+# `-m ""` is required: the default addopts is `-m 'not regression'`, and the
+# pinned goldens are exactly what that deselects. An empty lane would be a
+# green run that compared nothing, which is the failure this lane exists to
+# prevent, so it is an error.
+gate_pins() {
+  local lane=()
+  mapfile -t lane < <(uv run python -m tools.corpus_pins.lane)
+  if [ "${#lane[@]}" -eq 0 ]; then
+    echo "the pin registry named no targets; nothing would be compared" >&2
+    exit 1
+  fi
+  echo "comparing ${#lane[@]} pinned targets:"
+  printf '  %s\n' "${lane[@]}"
+  run "${lane[@]}" -m "" -q
+}
+
+gate_boundary() {
+  run tests/meta/test_service_layout.py -q
+}
+
+names() { compgen -A function gate_ | sed 's/^gate_//'; }
+
+gate="${1:-}"
+shift || true
+EXTRA=("$@")
+
+if [ "$gate" = list ]; then
+  names
+  exit 0
+fi
+if ! declare -F "gate_$gate" > /dev/null; then
+  echo "usage: scripts/ci_gates.sh <gate> [extra pytest args…]" >&2
+  echo "gates: $(names | tr '\n' ' ')" >&2
+  exit 2
+fi
+"gate_$gate"

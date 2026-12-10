@@ -51,16 +51,12 @@ jobs:
       - name: Sync
         run: uv sync --frozen
 
-      - name: Which pinned facts are compared
-        id: lane
-        run: |
-          uv run python -m tools.corpus_pins.lane | tee /tmp/lane.txt
-          echo "count=$(wc -l < /tmp/lane.txt)" >> "$GITHUB_OUTPUT"
-
-      # `-m ""` is required: the default `addopts` is `-m 'not regression'`,
-      # which would deselect most of what this lane exists to run.
+      # This lane's set is `scripts/ci_gates.sh pins`: it asks the registry
+      # for the targets, prints them, and runs them with the marker this
+      # lane needs. The question is this lane's own, so it is named there
+      # next to the other gates instead of being spelled out here.
       - name: Compare every pinned fact
-        run: uv run pytest $(cat /tmp/lane.txt | tr '\n' ' ') -m "" -q
+        run: scripts/ci_gates.sh pins
 
       - name: What a failure means
         if: failure()
@@ -68,4 +64,4 @@ jobs:
           echo "A pinned fact no longer matches what the code produces."
           echo "This is not a request to regenerate. Find the commit that"
           echo "predicts the size of what moved; if no commit does, that is"
-          echo "the finding. ${{ steps.lane.outputs.count }} targets ran."
+          echo "the finding. The step above lists the targets that ran."

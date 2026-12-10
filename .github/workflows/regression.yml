@@ -38,9 +38,8 @@ jobs:
       - name: Sync deps (locked, dev extras)
         run: uv sync --frozen
 
+      # This lane's set is `scripts/ci_gates.sh regression` — the other half
+      # of the push gate's partition, over the same roots and exclusions,
+      # which is why both are stated in that one file.
       - name: Run pytest (regression)
-        run: |
-          uv run pytest tests/ -m regression \
-            --ignore=tests/backend/hf/test_hf_models.py \
-            --ignore=tests/backend/spec_worker/test_spec_worker.py \
-            -n auto --dist loadfile --timeout=900 --durations=30 -q --tb=short
+        run: scripts/ci_gates.sh regression

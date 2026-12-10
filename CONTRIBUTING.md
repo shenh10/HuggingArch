@@ -35,8 +35,9 @@ npm ci --prefix web && npm run build --prefix web
 # Run the app (API + web UI) at http://localhost:8000
 uv run python -m backend.api --host 0.0.0.0 --port 8000
 
-# Code change: run the test suite before you open a PR
-uv run pytest tests/
+# Code change: run the set CI's gate runs, before you open a PR
+# (GATE_JOBS=8 to leave the machine some room; the default is its CPU budget)
+scripts/ci_gates.sh full
 ```
 
 A PR that only changes `backend/arch/models/`, `backend/arch/snapshots/`,
