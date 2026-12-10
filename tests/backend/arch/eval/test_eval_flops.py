@@ -387,3 +387,54 @@ class TestSeparableOpOnALowerRankTensor(unittest.TestCase):
         labels, _ = bind_labels(norm, [(32,)])
         self.assertEqual(labels, {})
 
+
+class TestAnAltFrameNeedsNoSecondFormula(unittest.TestCase):
+    """A rank-4 caller of a rank-3 normalizer costs its own elements.
+
+    `alt_shape_in` is a declaration for the SIGNATURE — which axis the layout
+    law normalizes at that rank (`axis_use.coupled_axes`) — and the cost path
+    never reads it (`OpRef.shape_in_template` is `shape_in`). So the rank-3
+    formula aligned to the trailing axes with the uncovered leading axis
+    folded in as batch (`bind_labels` -> `_times_batch`) IS the rank-4 count,
+    and adding `n_heads` to the lambda would double-count it. Pinned because
+    reading the declaration instead of measuring it says the opposite.
+    """
+
+    def _cost(self, name, shape):
+        from backend.arch.eval.flops import flops_from_shape
+        from backend.arch.eval.op_ref import OpRef
+        spec = OP_REGISTRY[name]
+        return int(flops_from_shape(
+            OpRef(name, spec, False, None),
+            {"B": 4, "s_ctx": 7, "in": 2, "n_heads": 5},
+            [shape], spec.flops_fn))
+
+    def test_normalize_sum_one_counts_the_heads_it_arrives_with(self):
+        self.assertEqual(self._cost("normalize_sum_one", (4, 7, 2)),
+                         2 * 4 * 7 * 2)
+        self.assertEqual(self._cost("normalize_sum_one", (4, 5, 7, 2)),
+                         2 * 4 * 5 * 7 * 2)
+
+    def test_scale_const_does_the_same(self):
+        self.assertEqual(self._cost("scale_const", (4, 5, 7, 2)),
+                         4 * 5 * 7 * 2)
+
+
+class TestEveryOpFormulaNamesRegisteredSlots(unittest.TestCase):
+    """The op-registry table the spec-writing agent reads has a formula for
+    every op that has one.
+
+    `_derive_display` evaluates each lambda on `_CANONICAL_DIMS`, the registry
+    of op SLOT names. A name missing from it used to return "" — so an op
+    shipped with no formula at all, and five had (`attn_res_combine`,
+    `combine`, `conv2d`, and the two added for Inkling-2 / Hy4). It raises
+    now; this asks the whole registry at once, which is the reading the table
+    itself gets.
+    """
+
+    def test_no_registered_op_has_an_empty_derived_formula(self):
+        for name, spec in sorted(OP_REGISTRY.items()):
+            if spec.flops_fn is not None:
+                self.assertTrue(spec.flops_expr, f"{name}: flops")
+            if spec.params_fn is not None:
+                self.assertTrue(spec.params_expr, f"{name}: params")

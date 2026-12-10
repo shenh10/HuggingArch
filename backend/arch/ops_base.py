@@ -458,7 +458,12 @@ _CANONICAL_DIMS: Dict[str, Any] = {
         # Phase binding sets all three; pure-prefill keeps s_query=s_kv=s_ctx.
         # `s_pairs` is the live (query, key) pairs of the matrix a node
         # scores, which the QKᵀ / AV / softmax counts are written in.
+        # `s_attend` is the keys ONE query attends — the key axis of a
+        # windowed score matrix, `Min(s_kv, s_window)` — `Sar` the history
+        # length a `read: all` stream hands a layer, and `M` the routed rows
+        # a step hands an expert bank.
         "B", "s_ctx", "s_query", "s_kv", "s_past", "n_verify", "s_pairs",
+        "s_attend", "Sar", "M",
         # Linear in/out
         "in", "out",
         # Standard model dims (size + flag)
@@ -473,15 +478,18 @@ _CANONICAL_DIMS: Dict[str, Any] = {
         "k",
         # Quant / fused-weight flags
         "Fb", "Qb", "Ob", "n_router_bias_params",
-        # MoE / routing
+        # MoE / routing. `n_expert_copies` is the leading expert AXIS of a
+        # routed bank's weights and of the buffer `permute` writes.
         "n_experts", "n_shared_experts", "d_ffn_expert", "d_ffn_shared", "n_expert_groups", "n_groups_active",
+        "n_expert_copies",
         # MLA / DSA
         "d_kv_lora", "d_q_lora", "d_qk_rope", "d_v_head", "n_indexer_heads", "d_indexer_head", "n_topk_keys",
         # SSM / linear-attn
         "n_lin_k_heads", "d_lin_k_head", "n_lin_v_heads", "d_lin_v_head", "s_conv_kernel",
         # conv1d's kernel-width SLOT (the model symbol a call site binds to it
-        # is `s_conv_kernel`; this is the op's own name for the axis).
-        "kernel_size",
+        # is `s_conv_kernel`; this is the op's own name for the axis), and
+        # the stride a strided conv advances by.
+        "kernel_size", "stride",
         # Mamba-2 selective SSM (Nemotron-H, Zamba2, …)
         "n_ssm_heads", "d_ssm_head", "d_ssm_state", "n_ssm_groups", "s_ssm_conv_kernel",
         # Conv1d / vision
@@ -491,6 +499,11 @@ _CANONICAL_DIMS: Dict[str, Any] = {
         # Hyper-Connections (V4-Pro): n_hidden_copies is the parallel-copy
         # count (hc_mult); d_hc_mix = (2+n_hidden_copies)·n_hidden_copies.
         "n_hidden_copies", "d_hc_mix",
+        # Speculative-draft row counts: the rows a draft step's index builder
+        # reads from the target step's snapshot, and the rows it emits —
+        # one per draft query. Both are the op's own slot names; the call
+        # site binds the model's symbols to them.
+        "target_rows", "draft_rows",
         # Misc
         "rope_inv_freq_len", "flash_kv_shards", "n_zero_experts",
     )
@@ -572,15 +585,33 @@ def _format_display(expr: Any) -> str:
 def _derive_display(fn: Callable) -> str:
     """Call `fn(_CANONICAL_DIMS)` and pretty-print the resulting Expr.
 
-    Returns "" when the lambda needs dims absent from the canonical set
-    or raises on symbolic input — caller is expected to provide a manual
-    override string in that case. Used only by `OpSpec.flops_expr` /
-    `params_expr` for the op-registry table; the analyzer / tooltip path
-    renders each node's symbolic formula layer instead.
+    Returns "" when the lambda cannot be evaluated on Symbols at all — it
+    branches on a value, or calls something a Symbol does not answer — and
+    the caller is expected to provide a manual override string.
+
+    A dim the lambda names but `_CANONICAL_DIMS` does not RAISES, because
+    that is a different fault with a different repair: this dict is where an
+    op slot name is registered, so an unregistered one means the slot was
+    never declared, and swallowing it published an op with no formula at all
+    in the table the spec-writing agent reads (`relative_distance_bias` and
+    `reuse_target_topk_indices` both shipped empty that way, and three older
+    ops — `attn_res_combine`, `combine`, `conv2d` — had been empty since
+    they were added). Custom ops are unaffected: their expressions come from
+    `eval_dim_expr`, which makes a free Symbol for any name.
+
+    Used only by `OpSpec.flops_expr` / `params_expr` for the op-registry
+    table; the analyzer / tooltip path renders each node's symbolic formula
+    layer instead.
     """
     try:
         expr = fn(_CANONICAL_DIMS)
-    except (KeyError, TypeError, AttributeError):
+    except KeyError as exc:
+        raise KeyError(
+            f"an op formula reads the dim {exc.args[0]!r}, which is not a "
+            "registered op slot name; declare it in "
+            "`ops_base._CANONICAL_DIMS` beside the slot it belongs with"
+        ) from exc
+    except (TypeError, AttributeError):
         return ""
     return _format_display(expr)
 
