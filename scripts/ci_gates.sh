@@ -21,26 +21,9 @@
 #   scripts/ci_gates.sh list                # the gate names
 #   GATE_JOBS=8 scripts/ci_gates.sh full    # fewer workers than the default
 #
-# Each gate answers a different question. They are named here once each, not
-# merged: a release asks something the push gate does not.
-#
-#   full        Is this commit green? The push / PR gate — the authority for
-#               "the tests pass". Everything except what `regression` marks
-#               (pyproject's addopts deselects that mark).
-#   regression  Do the every-model and minutes-long checks pass? `full`'s
-#               other half over the same roots. Run by hand before a release
-#               or after an engine change (regression.yml, manual trigger).
-#   release     Can this build serve on its own, in a few minutes? The
-#               release gate's own subset, run after `full` has already
-#               passed on the commit, so the 90-minute suite is not run
-#               twice (deploy.yml).
-#   pins        Do the measurements written down in the repository still
-#               match what the code produces? Nightly (pins.yml). The
-#               targets are derived from the pin registry, which already
-#               declares who compares each pinned file.
-#   boundary    Same question as one file inside `full`, asked again as its
-#               own step so "the service layer leaked into core" is legible
-#               in the PR check list (test.yml).
+# Each gate answers a different question, and says which one above its own
+# `gate_*` function below. They are named once each, not merged: a release
+# asks something the push gate does not.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -108,16 +91,28 @@ run() {
   exec uv run --no-sync pytest "$@" ${EXTRA[@]+"${EXTRA[@]}"}
 }
 
+# Is this commit green? The push / PR gate — the authority for "the tests
+# pass". Everything except what `regression` marks (pyproject's addopts
+# deselects that mark).
 gate_full() {
   run "${SUITE[@]}" \
     -n "$JOBS" --dist loadfile --timeout=600 --durations=30 -q --tb=short
 }
 
+# Do the every-model and minutes-long checks pass? `full`'s other half over
+# the same roots. Run by hand before a release or after an engine change
+# (regression.yml, manual trigger).
 gate_regression() {
   run "${SUITE[@]}" -m regression \
     -n "$JOBS" --dist loadfile --timeout=900 --durations=30 -q --tb=short
 }
 
+# Can this build serve on its own, in a few minutes? Run after `full` has
+# already passed on the commit, so the 90-minute suite is not run twice, and
+# in the deploy job's own freshly installed environment. It is also the only
+# gate a deploy has when the emergency path (`skip_tests` /
+# `[emergency-deploy]` in deploy.yml) skips waiting for `full`.
+#
 # What a release must do on its own: the web app builds, the shared web/src
 # modules still behave as their contract tests say, the service layer stays
 # out of the core, and the app answers its root, health, cache-header,
@@ -139,6 +134,10 @@ gate_release() {
     -n "$JOBS" --dist loadfile --timeout=600 -q --tb=short
 }
 
+# Do the measurements written down in the repository still match what the code
+# produces? Nightly (pins.yml). The targets are derived from the pin registry,
+# which already declares who compares each pinned file.
+#
 # `-m ""` is required: the default addopts is `-m 'not regression'`, and the
 # pinned goldens are exactly what that deselects. An empty lane would be a
 # green run that compared nothing, which is the failure this lane exists to
@@ -160,8 +159,28 @@ gate_pins() {
   run "${lane[@]}" -m "" -q
 }
 
+# Same question as one file inside `full`, asked again as its own step so
+# "the service layer leaked into core" is legible in the PR check list
+# (test.yml).
 gate_boundary() {
   run tests/meta/test_service_layout.py -q
+}
+
+# Do the checkpoint names and the storage surface still match the two pinned
+# surfaces? The gate on a dependency bump: update-transformers.yml commits
+# straight to main, so a transformers release that moves what the analyzer
+# says is on disk must not auto-ship. `scripts/gate.sh` asks the same thing
+# in the inner loop.
+#
+# This is the owner test of pins P9 / P10, not a dump-and-diff: the pin
+# measures the rows, `scripts/dump_tensor_names.py` and
+# `dump_storage_surface.py` print those same rows to regenerate the files,
+# and this file compares them. A second comparison written in shell (two
+# dumps piped into `diff`) is what both the workflow and gate.sh used to
+# spell out — the same question answered twice, with nothing comparing the
+# two spellings. `-m ""` because walking every snapshot is `regression`.
+gate_golden() {
+  run tests/backend/arch/test_gate_surfaces_golden.py -m "" -n "$JOBS" -q --tb=short
 }
 
 names() { compgen -A function gate_ | sed 's/^gate_//'; }

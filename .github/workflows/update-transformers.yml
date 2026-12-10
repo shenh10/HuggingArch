@@ -98,17 +98,15 @@ jobs:
           print(f"pyproject floor → transformers>={new}")
           EOF
 
-      # Same golden gate as scripts/gate.sh: a bump that changes what the
-      # analyzer says is on disk must NOT auto-ship. When this fails the bump
-      # may still be legitimate — a human re-baselines the goldens locally
-      # (scripts/gate.sh) and lands the bump by hand.
+      # A bump that changes what the analyzer says is on disk must NOT
+      # auto-ship. This gate's set is `scripts/ci_gates.sh golden` — the same
+      # set scripts/gate.sh asks for in the inner loop, stated there once
+      # instead of being spelled out in both places. When it fails the bump
+      # may still be legitimate: a human re-baselines the two surfaces
+      # locally and lands the bump by hand.
       - name: Golden gate — checkpoint names + storage surface
         if: steps.lock.outputs.changed == 'true'
-        run: |
-          uv run python scripts/dump_tensor_names.py > /tmp/gate_names.txt
-          diff -u tests/golden/tensor_names.txt /tmp/gate_names.txt
-          uv run python scripts/dump_storage_surface.py > /tmp/gate_storage.txt
-          diff -u tests/golden/storage_surface.txt /tmp/gate_storage.txt
+        run: scripts/ci_gates.sh golden
 
       - name: Commit to main
         if: steps.lock.outputs.changed == 'true'

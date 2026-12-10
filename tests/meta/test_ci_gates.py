@@ -9,6 +9,13 @@ about to push?" had no answer anyone could produce; on 2026-12-10 a batch of
 26 reviewed commits landed with three reds nobody had run, and the release
 gate stopped the deploy. A workflow that spells the command out again puts
 the fact back in the place only CI can read.
+
+The test below asks it of the thing itself rather than of the word `pytest`:
+a set is a list of paths under `tests/`, so a workflow step that names one
+is stating a set. That sees the gates that do not run pytest — the golden
+surface diff in `update-transformers.yml` named `tests/golden/*.txt` and no
+command of its own — and it sees `py.test`, `uv run py""test` and a wrapper
+script invoked with the paths, all of which the word `pytest` missed.
 """
 from __future__ import annotations
 
@@ -19,7 +26,8 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
-WORKFLOWS = sorted((ROOT / ".github" / "workflows").glob("*.yml"))
+WORKFLOWS = sorted(p for p in (ROOT / ".github" / "workflows").iterdir()
+                   if p.suffix in (".yml", ".yaml"))
 ENTRY = ROOT / "scripts" / "ci_gates.sh"
 
 
@@ -36,16 +44,17 @@ def _shell_steps() -> list[tuple[str, str]]:
     return steps
 
 
-def test_no_workflow_spells_out_a_pytest_run() -> None:
+def test_no_workflow_step_names_what_to_run() -> None:
+    """A step naming a path under `tests/` is stating a set of its own."""
     assert WORKFLOWS, "no workflows found"
-    offenders = [
-        name
+    offenders = sorted({
+        f"{name}: {match.group(0)}"
         for name, body in _shell_steps()
-        if re.search(r"\bpytest\b", "\n".join(
+        for match in re.finditer(r"(?<![\w./-])tests/[\w./*-]*", "\n".join(
             line.split("#", 1)[0] for line in body.splitlines()))
-    ]
+    })
     assert offenders == [], (
-        f"{offenders} invoke pytest directly. A gate's set belongs in "
+        f"{offenders} name what to run. A gate's set belongs in "
         "scripts/ci_gates.sh, where a person can run the same set the gate "
         "runs; add a gate there and call it by name."
     )

@@ -53,6 +53,12 @@ def test_every_snapshot_has_a_block(golden: str) -> None:
     orphans = sorted(set(blocks) - set(STEMS))
     assert not missing and not orphans, (
         f"{golden}: snapshots with no rows {missing}; rows with no snapshot {orphans}")
+    # Block order is part of the file's stated form (the pin's `merge` writes
+    # them in snapshot file-name order), and it is what the dump-and-diff
+    # spelling used to compare that the per-block checks above do not.
+    order = list(blocks)
+    assert order == sorted(order, key=lambda stem: f"{stem}.json"), (
+        f"{golden}: blocks are not in snapshot file-name order")
 
 
 @pytest.mark.parametrize("stem", STEMS)
