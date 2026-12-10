@@ -1991,6 +1991,12 @@ register_op(OpSpec("normalize_sum_one",
     flops_fn=lambda d: 2 * d["B"] * d["s_ctx"] * d["in"],
     params_fn=_zero,
     shape_in=("B", "s_ctx", "in"),
+    # The per-head frame: a per-head reciprocal built by normalizing a
+    # 2-vector arrives as `[B, n_heads, s_ctx, in]`. Declared because the
+    # layout law locates the normalized axis in the signature that describes
+    # the node, and a node no signature describes is refused rather than
+    # assumed to normalize its last axis.
+    alt_shape_in=(("B", "n_heads", "s_ctx", "in"),),
     shape_out=("B", "s_ctx", "in"),
     shape_kind="preserve",
     formula="y = x / (Σᵢ xᵢ + ε)",
