@@ -29,7 +29,7 @@ import ast
 import importlib.util
 from pathlib import Path
 
-from backend.arch.ops_base import LAYOUT_FAMILIES
+from backend.arch.ops_base import LAYOUT_FAMILIES, RECURRENT_FAMILY
 from backend.arch.promote_op_proposal import read_artifacts, spliced_files
 
 
@@ -111,9 +111,16 @@ def _layout_family_problems(kwargs: dict) -> list[str]:
             "(carries_recurrent_state=True and axis_use tagging every axis "
             "it streams its state along recurrent); an op of neither kind "
             "is expressed with registered ops"]
-    if family == "recurrent" and "axis_use" not in kwargs:
-        return ["a recurrent-family OpSpec declares axis_use for every "
-                "couples_on axis"]
+    if family == RECURRENT_FAMILY and "axis_use" not in kwargs:
+        # A PRE-SCREEN on the AST, before anything is constructed: what the
+        # declaration must say is `OpSpec`'s to judge
+        # (`ops_base.recurrent_declaration_gap` states it, and the
+        # registration below raises it in full). Paraphrasing the rule here
+        # is what makes the paraphrase drift, so this says only that the
+        # field is missing and points at the authority for the rest.
+        return ["a recurrent-family OpSpec declares `axis_use`; "
+                "`ops_base.recurrent_declaration_gap` states what that "
+                "declaration owes, and the registration raises it"]
     return []
 
 

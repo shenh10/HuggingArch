@@ -35,6 +35,7 @@ from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map)
 from backend.arch.op_names import op_keyed
+from backend.arch.ops_base import AXIS_USE_RECURRENT
 from backend.arch.schema.custom_ops import AXIS_USE_CATEGORIES
 from backend.arch.shape_node import ShapeProbe
 
@@ -44,7 +45,10 @@ SEPARABLE = "separable"
 CONTRACT = "contract"
 NORMALIZE = "normalize"
 WINDOW = "window"
-RECURRENT = "recurrent"
+#: One word, declared with the vocabulary (`ops_base`), because the layout
+#: FAMILY of a recurrence is spelled the same and the two are different
+#: vocabularies.
+RECURRENT = AXIS_USE_RECURRENT
 ROUTE = "route"
 CATEGORIES = (SEPARABLE, CONTRACT, NORMALIZE, WINDOW, RECURRENT, ROUTE)
 assert CATEGORIES == AXIS_USE_CATEGORIES, "one vocabulary, declared in schema"
@@ -93,6 +97,14 @@ class AxisUse:
             raise ValueError("window requires its reach as param — conv "
                              "kernel, sliding window, pool ratio and RoPE "
                              "pairing are different windows")
+        if self.category == RECURRENT and self.param:
+            # The other half of the same policy this method states for
+            # contract / normalize / window, and the same sentence
+            # `ops_base.AxisUseDecl` gives an author: a recurrent tag's
+            # content is the tag, so a param here would be read by nobody.
+            raise ValueError("recurrent takes no param: the axes the state "
+                             "runs along are the tagged ones, and no law "
+                             "reads a per-axis state name (use `note`)")
 
 
 def _c(param, note=""):
@@ -276,10 +288,19 @@ AXIS_USE = {
     "rope_2d": {"dim": _w("pairing dim/2")},
     "xdrope": {"dim": _w("pairing dim/2")},
     # ---- recurrent family ---------------------------------------------------
-    "mamba2_scan": {"s_ctx": AxisUse(RECURRENT, "d_ssm_state"),
-                    "d_ssm_state": AxisUse(RECURRENT, "state")},
-    "gated_delta_rule": {"s_ctx": AxisUse(RECURRENT, "d_lin_k_head"),
-                         "d_lin_k_head": AxisUse(RECURRENT, "state")},
+    # A recurrent tag takes no `param`: the axes the state runs along are the
+    # tagged ones, which is the whole of what a law reads off it.
+    "mamba2_scan": {"s_ctx": AxisUse(RECURRENT,
+                                     note="the scan absorbs every earlier "
+                                          "token into the state"),
+                    "d_ssm_state": AxisUse(RECURRENT,
+                                           note="the state's own width")},
+    "gated_delta_rule": {"s_ctx": AxisUse(RECURRENT,
+                                          note="the delta rule absorbs every "
+                                               "earlier token"),
+                         "d_lin_k_head": AxisUse(RECURRENT,
+                                                 note="the key width folds "
+                                                      "into the state")},
     # ---- route family -------------------------------------------------------
     "permute": {"B": _R, "s_ctx": _R},
     "combine": {"n_expert_copies": _R, "M": _R},
@@ -305,9 +326,9 @@ def _position_violations(name: str, spec: Any,
     1:1, or — where it copies every axis — the axes at which its operands'
     templates name different labels."""
     out = []
-    templates = (tuple(spec.shape_in)
-                 if spec.shape_in and isinstance(spec.shape_in[0], tuple)
-                 else ())
+    # More than one operand is what makes the templates evidence about
+    # coupling (one operand's labels are the DimMap's own input half).
+    templates = (spec.operand_shapes if len(spec.operand_shapes) > 1 else ())
     for rank in range(max(len(positions), 2), 6):
         sources = dim_map(spec, ShapeProbe.probe(),
                           in_ranks=(rank,) * max(1, len(templates)))

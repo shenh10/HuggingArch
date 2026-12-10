@@ -70,8 +70,8 @@ custom_ops:
     # parallelism cuts here.
     couples_on: [s_ctx, d_head]
     axis_use:
-      s_ctx:  { category: recurrent, param: d_head }   # the state absorbs every earlier token
-      d_head: { category: recurrent, param: state }    # folds into the state matrix, contracted on readout
+      s_ctx:  { category: recurrent, note: "the state absorbs every earlier token" }
+      d_head: { category: recurrent, note: "folds into the state matrix, contracted on readout" }
     carries_recurrent_state: true
     formula: "S_t = g_t · S_{t-1} + kᵀv;   o_t = q · S_t"
     description: "Gated linear-attention recurrence (FLA simple_gla / Lightning-2). Recurrent over s_ctx, no quadratic term."

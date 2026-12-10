@@ -1826,11 +1826,14 @@ class _ReadTrace:
 
 
 def _input_templates(declaration: Any) -> Tuple[Tuple[Any, ...], ...]:
-    """The op's declared input templates, one per input."""
-    shape_in = tuple(declaration.shape_in or ())
-    if shape_in and isinstance(shape_in[0], (tuple, list)):
-        return tuple(tuple(t or ()) for t in shape_in)
-    return (shape_in,)
+    """The op's declared input templates, one per input.
+
+    `operand_shapes` whichever declaration kind this is: decoding
+    `shape_in` here saw ONE operand for a YAML op that declares several
+    (`CustomOpSpec.shape_in` is its first operand), so `_paired_operands`
+    could not find the pair it looks for in a multi-operand custom op.
+    """
+    return declaration.operand_shapes or ((),)
 
 
 def _paired_operands(reader: Any, index: int) -> Tuple[int, ...]:

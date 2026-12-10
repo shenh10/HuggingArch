@@ -10,6 +10,7 @@ from backend.arch.eval.dim import require_equal, value_of
 
 from .axis_use import AXIS_USE, RECURRENT, custom_axis_use
 from .edge import EdgeState
+from .geometry import geometry_from_dim_map
 from .layout import aligned, axis_fully_replicated, paired_heads
 
 
@@ -24,34 +25,61 @@ def recurrence(
     operand that carries it. How many operands there are, what rank each
     has and where those axes sit is the declaration's to say — its operand
     shapes name each axis, `axis_use` tags them, and the two are checked
-    against each other at load — not this law's to assume. The law that
-    assumed three rank-4 operands with the state axis last placed GLA's
-    q/k/v recurrence and refused, mid-walk, every declaration shaped
+    against each other at load, on both declaration kinds
+    (`ops_base.unnamed_label_gap`) — not this law's to assume. The law
+    that assumed three rank-4 operands with the state axis last placed
+    GLA's q/k/v recurrence and refused, mid-walk, every declaration shaped
     otherwise.
 
-    Operands naming the same axis must already agree on it, in layout and
-    in extent (whatever brought them together, the walk priced). The
-    product follows the first operand that arrived: the family's shape
-    kinds keep its axes where they are, and extents are the DimMap's.
+    Every operand the declaration names must arrive, with its shape: this
+    law's answer is "each tagged axis whole on every operand carrying it",
+    and an operand that is not there is one it can neither hold nor price a
+    gather on — not a cheaper answer, no answer. Operands naming the same
+    axis are required to agree on it: on a tagged axis each is gathered
+    first and the walk prices each gather, so what they agree on is the
+    gathered form; on any other axis they must arrive agreeing
+    (`rule.align` refuses otherwise). Extents must agree as declared.
+
+    The PRODUCT is not this law's to assume either. Where each output axis
+    comes from is the op's DimMap — the same correspondence the walk used
+    for its extents — so the product is that map applied to the placements
+    (`geometry.geometry_from_dim_map`): an axis the output keeps follows
+    the operand it comes from, and an axis the op MAKES (`axis_replace`'s
+    `out_key`) is whole, because nothing cut an axis that did not exist
+    upstream. Copying operand 0's layout instead was right only for
+    `preserve` declarations and silently placed every other kind — a
+    replaced axis inheriting the cut of the axis it replaced, a contracted
+    last axis claiming the operand's own width instead of the one the
+    contraction leaves. What the law does own about the product is the FORM
+    of an axis it required several operands to agree on: agreement admits
+    any uncut form, so an uncut product axis is stated uncut rather than in
+    whichever operand's form the map happened to name.
     """
     spec = rule.declaration(node)
     uses = custom_axis_use(spec)
     operands = spec.operand_shapes
-    arriving = [index for index, state in enumerate(states)
-                if state is not None]
-    if not arriving:
-        raise ValueError(
-            f"{node.display_path}: {node.op!r} is a recurrence over its "
-            f"operands and none of its {len(states)} inputs resolved")
-    if any(index >= len(operands) for index in arriving):
+    if len(states) != len(operands):
         raise ValueError(
             f"{node.display_path}: {node.op!r} receives {len(states)} "
             f"inputs and declares {len(operands)} operand(s)")
+    missing = [index for index, state in enumerate(states) if state is None]
+    if missing:
+        raise ValueError(
+            f"{node.display_path}: {node.op!r} is a recurrence over all "
+            f"{len(operands)} of its operands and operand(s) {missing} "
+            "arrived with no layout; this law holds every tagged axis whole "
+            "on every operand carrying it, and an operand that is not here "
+            "is one it can neither hold nor price a gather on")
+    if len(in_shapes) != len(operands) \
+            or any(shape is None for shape in in_shapes):
+        raise ValueError(
+            f"{node.display_path}: {node.op!r} declares {len(operands)} "
+            f"operand(s) and got {len(in_shapes)} input shape(s); operands "
+            "naming one axis must agree on its extent, which is a question "
+            "about shapes that arrived")
 
-    required = list(states)
-    for index in arriving:
-        need = states[index]
-        labels = operands[index]
+    required = []
+    for index, (need, labels) in enumerate(zip(states, operands, strict=True)):
         if len(need.layout) != len(labels):
             raise ValueError(
                 f"{node.display_path}: operand {index} of {node.op!r} "
@@ -62,21 +90,18 @@ def recurrence(
             if use is not None and use.category == RECURRENT:
                 need = rule.whole_axis(
                     node, need, axis, use, f"{label} (recurrent)")
-        required[index] = need
+        required.append(need)
 
     anchor: Dict[str, Tuple[int, int]] = {}
-    for index in arriving:
-        for axis, label in enumerate(operands[index]):
+    for index, labels in enumerate(operands):
+        for axis, label in enumerate(labels):
             key = str(label)
             first = anchor.setdefault(key, (index, axis))
             if first == (index, axis):
                 continue
             rule.align(node, required[first[0]].layout[first[1]],
                        required[index].layout[axis], key)
-            left = in_shapes[first[0]] if first[0] < len(in_shapes) else None
-            right = in_shapes[index] if index < len(in_shapes) else None
-            if left is None or right is None:
-                continue
+            left, right = in_shapes[first[0]], in_shapes[index]
             require_equal(
                 right[axis], left[first[1]],
                 lambda at, key=key, left=left, right=right, axis=axis,
@@ -85,13 +110,25 @@ def recurrence(
                     f"{at(value_of(left[first[1]]))} and "
                     f"{at(value_of(right[axis]))}"))
 
-    product = required[arriving[0]]
-    if any(required[index].workload != product.workload
-           for index in arriving[1:]):
+    if any(need.workload != required[0].workload for need in required[1:]):
         raise ValueError(
             f"{node.display_path}: {node.op!r} mixed routed and "
             "token-domain workload evidence")
-    return required, EdgeState(product.layout, None, product.workload)
+    required, product = geometry_from_dim_map(rule, node, required, in_shapes)
+    # An axis several operands carry is one this law required them to AGREE
+    # on, and agreement here is blind to the form (`layout.aligned` passes
+    # structural equality OR both sides uncut), so the product must be
+    # stated in the one form that means uncut — otherwise which operand the
+    # DimMap happened to name leaks into the answer. GLA's q carries its
+    # `d_head` as the `Segmented` sum its rope/nope concat left, its v as a
+    # plain `Replicated`: both uncut, and the product's channel axis is the
+    # v width, so recording q's segments on it would be provenance no
+    # operand gave it (and `Replicated -> Segmented` is no lowering, so the
+    # direction is not free). A segment injection is the OPERAND's fact;
+    # `required` keeps it untouched.
+    layout = tuple(rule.replicated() if axis_fully_replicated(axis) else axis
+                   for axis in product.layout)
+    return required, EdgeState(layout, None, required[0].workload)
 
 
 def gated_delta_rule(

@@ -1160,6 +1160,9 @@ custom_ops:
     params: "0"
     signature: { x: [B, s_ctx, d_vis_model] }        # operand name -> its shape
     couples_on: [s_ctx, d_vis_model]           # shape labels this op joins/reduces across
+    axis_use:                                  # ...and HOW each of them couples
+      s_ctx:        { category: window, param: "2x2 patch fold" }
+      d_vis_model:  { category: window, param: "2x2 patch fold" }
     shape_kind: axis_replace
     out_key: Out
     axis_locked: -1
@@ -1174,9 +1177,30 @@ custom_ops:
       q: [B, n_heads, s_query, d_head]
       kt: [B, n_heads, d_head, s_kv]
     couples_on: [d_head]
+    axis_use: { d_head: { category: contract, param: sum } }
     shape_kind: contract                       # (...,s_query,d_head) x (...,d_head,s_kv)
     input_roles: [q, k]                        # what each operand IS to the op, in signature order
     formula: "scores = contract(q, kt) with a top-k mask"
+    description: "Sparse score over the selected keys only; no primitive contracts against a gathered key set."
+
+  # A RECURRENCE: a kernel that streams a state across decode steps. Both
+  # halves are required — the state, and the axes it runs along.
+  gated_state_update:
+    flops: "2 * B * s_ctx * d_head * d_head * H"
+    params: "0"
+    signature:
+      q: [B, H, s_ctx, d_head]
+      k: [B, H, s_ctx, d_head]
+      v: [B, H, s_ctx, d_head]
+    shape_kind: preserve
+    input_roles: [q, k, v]
+    carries_recurrent_state: true              # half one: there IS a state
+    couples_on: [s_ctx, d_head]                # half two: the axes it runs along
+    axis_use:
+      s_ctx:  { category: recurrent, note: "the state absorbs every earlier token" }
+      d_head: { category: recurrent, note: "folds into the state matrix" }
+    formula: "S_t = g_t · S_(t-1) + kᵀv;  o_t = q · S_t"
+    description: "Gated linear-attention recurrence; no primitive expresses the state carried across the sequence."
 
 # Any node that uses the custom op by name:
 merge: { op: qwen35_spatial_merge, in: x, dims: { d_vis_model: d_vis_model, n_spatial_merge: n_spatial_merge, Out: "n_spatial_merge * n_spatial_merge * d_vis_model" } }
@@ -1192,6 +1216,48 @@ Rules for custom_ops:
   is checked against it. `couples_on` is required: list the signature SHAPE
   labels the op joins/reduces/repartitions across, or write `[]` to assert the
   op is fully separable.
+- `axis_use` says HOW each of those axes couples, and must name exactly the
+  `couples_on` labels — every coupled axis says how it couples, and no
+  untagged axis couples (the loader rejects any other pairing; `couples_on:
+  []` goes with no `axis_use` at all). One entry per label,
+  `{ category: ..., param: ... }`, category one of {axis_use_categories}:
+  `contract` (reduces the axis — `param` names the statistic: `sum`, `max`,
+  `softmax`), `normalize` (a statistic over the whole axis — `param` names
+  it), `window` (reads a neighbourhood — `param` names the reach),
+  `recurrent` (streams a state along the axis — no `param`; put why in
+  `note`), `route` (a dispatch seam), `separable` (a reviewed "this is not a
+  dataflow dependence"). Multi-GPU analysis places the op by these tags: a
+  sharded `contract` axis becomes a partial sum, while a `normalize` /
+  `window` / `recurrent` axis is held whole on every rank and the gather
+  that gets it there is priced. It can only do that for an op whose
+  declaration puts it in a layout family — a `[out, in]` weight (linear) or
+  a recurrent state (recurrence). An op that is neither has no generic
+  layout law, and a model using it is refused by multi-GPU analysis
+  (single-GPU estimates are unaffected): express that step with registered
+  ops, or register the kernel in `ops.py`, where it can carry its own law.
+- A RECURRENCE declares both halves of one fact or the spec is REJECTED at
+  load: `carries_recurrent_state: true` (there is a state, and every node
+  running the op must be a `cache.entries` `state:`'s `carrier:` — see the
+  recurrent-state rule below) AND an `axis_use` tag of `category: recurrent`
+  on every axis that state runs along, with `couples_on` naming the same
+  axes. The layout law holds exactly the tagged axes whole, at the positions
+  this op's own `signature:` puts them — so a tagged label no operand shape
+  names tags nothing and is rejected too, and a state with no tagged axis
+  would be laid out as if the sequence it streams along could be cut. Those
+  tags are the only ones that law reads, so a recurrence may not ALSO tag an
+  axis `contract` / `normalize` / `window` / `route`: write the reduction as
+  the op it is (a registered reduce / norm / `topk` feeding the recurrence),
+  or the kernel goes in `ops.py` where one law can read both. Its output
+  axes come from the same declaration: `preserve`, `axis_replace`,
+  `contract` and `permute` are placed, while `axis_concat` / `axis_select` /
+  `broadcast` say how WIDE an output axis is and not where it lives, so a
+  recurrence declaring one of those is refused with the same two ways out.
+- A custom op applying a `[out, in]` weight (`weight_shape` with
+  `shape_kind: axis_replace` and `out_key`) is a LINEAR MAP: its `axis_use`
+  is derived (the in axis contracts by sum) and must NOT be declared, and it
+  cannot also declare `carries_recurrent_state` — no law places both. Write
+  the projection and the recurrence as the two ops they are: a `linear`
+  feeding a weightless recurrence.
 - `shape_kind` is how the output shape derives, one of {yaml_shape_kinds}.
   `preserve` keeps the first input's shape; `axis_replace` and `axis_select`
   also take `out_key`, the dim whose value becomes (or bounds) the new axis.

@@ -213,7 +213,7 @@ def _dispatch_gaps(analysis: Any, phase: str) -> List[Refusal]:
             kind=SPEC_KIND, node=node.display_path,
             site="layout dispatch", function="layout_handler",
             exception="SpecRefusal",
-            message=f"op {node.op!r} has no layout transition rule",
+            message=f"op {node.op!r} has no layout the walk can place",
             deployment="every multi-GPU deployment", stage=phase,
             declaration="op", fix=gap,
         ))

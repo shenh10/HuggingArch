@@ -6,7 +6,8 @@ from typing import (Any, Dict, List, Optional, Tuple)
 from pydantic import (BaseModel, Field, model_validator)
 
 from backend.arch.ops_base import (INPUT_ROLE_VOCABULARY,
-                                   recurrent_declaration_gap)
+                                   recurrent_declaration_gap,
+                                   unnamed_label_gap)
 # Declared with the op registry, which registered ops share with custom ops.
 from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
 from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
@@ -250,17 +251,10 @@ class CustomOpSpec(BaseModel):
         if len(self.couples_on) != len(set(self.couples_on)):
             raise ValueError(
                 "CustomOpSpec.couples_on must not contain duplicate labels")
-        shape_labels = {
-            str(label)
-            for shape in self.signature.values()
-            for label in shape
-            if isinstance(label, str)
-        }
-        unknown = sorted(set(self.couples_on) - shape_labels)
-        if unknown:
-            raise ValueError(
-                f"CustomOpSpec.couples_on references shape label(s) {unknown} "
-                f"not present in signature shapes {sorted(shape_labels)}")
+        gap = unnamed_label_gap(self.operand_shapes, self.couples_on,
+                                "CustomOpSpec.couples_on references")
+        if gap is not None:
+            raise ValueError(gap)
         if not self.description.strip():
             raise ValueError(
                 "CustomOpSpec.description must explain why the op cannot be "
@@ -317,6 +311,10 @@ class CustomOpSpec(BaseModel):
         `carries_recurrent_state`, so until now a YAML recurrence could
         enter the family having said nothing about which axes it streams a
         state along, and meet the law 400 lines into a walk instead.
+
+        It is one rule per family, and this side has three families, so the
+        answer depends on `layout_family`: that is why the gap is asked for
+        the family rather than for the flag.
         """
         gap = recurrent_declaration_gap(
             self.layout_family, self.carries_recurrent_state, self.axis_use)

@@ -20,10 +20,11 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from pydantic import ValidationError
 
 from backend.arch.layout import linear as _linear, recurrent as _recurrent
+from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.layout import propagation
 from backend.arch.layout.foldlaw import HOMOMORPHISM_REGISTRY
-from backend.arch.layout.layout import (Replicated, axis_fully_replicated,
-                                        sharded)
+from backend.arch.layout.layout import (Replicated, Segmented,
+                                        axis_fully_replicated, sharded)
 from backend.arch.layout.propagation import custom_handler, layout_gap, layout_handler
 from backend.arch.layout.axis_use import registry_violations
 from backend.arch.ops_base import AxisUseDecl, OpSpec
@@ -41,8 +42,8 @@ RECURRENT = dict(flops="0", params="0",
                  shape_kind="preserve", couples_on=["s_ctx", "d_head"],
                  carries_recurrent_state=True,
                  description="a gated recurrence no primitive expresses",
-                 axis_use={"s_ctx": {"category": "recurrent", "param": "d_head"},
-                           "d_head": {"category": "recurrent", "param": "state"}})
+                 axis_use={"s_ctx": {"category": "recurrent"},
+                           "d_head": {"category": "recurrent"}})
 GEOMETRY = dict(flops="0", params="0", signature={"x": ["B", "s_ctx", "d"]},
                 shape_kind="axis_replace", out_key="Out", axis_locked=-1,
                 couples_on=["s_ctx"], description="a patch fold no primitive expresses",
@@ -78,13 +79,15 @@ class TestFamilyComesFromTheDeclaration(unittest.TestCase):
 
 #: Hy4's draft-index builder: one operand, and the recurrence runs along the
 #: only axis it tags. The family's law used to be a three-rank-4-operand one,
-#: so this declaration reached it and raised mid-walk.
+#: so this declaration reached it and raised mid-walk. Its output axis is one
+#: the op MAKES (`axis_replace` to `n_out`), which is why operand 0's layout
+#: is not the product.
 ONE_OPERAND = dict(flops="B * s_ctx", params="0",
                    signature={"target_topk": ["B", "s_ctx", "n_in"]},
                    shape_kind="axis_replace", out_key="n_out", axis_locked=-1,
                    couples_on=["s_ctx"], carries_recurrent_state=True,
                    description="a draft-index recurrence no primitive expresses",
-                   axis_use={"s_ctx": {"category": "recurrent", "param": "state"}})
+                   axis_use={"s_ctx": {"category": "recurrent"}})
 #: GLA's q/k/v recurrence, the shape the old law assumed.
 THREE_OPERANDS = dict(flops="B * s_ctx", params="0",
                       signature={"q": ["B", "H", "s_ctx", "d_head"],
@@ -94,8 +97,8 @@ THREE_OPERANDS = dict(flops="B * s_ctx", params="0",
                       couples_on=["s_ctx", "d_head"],
                       carries_recurrent_state=True,
                       description="a gated q/k/v recurrence no primitive expresses",
-                      axis_use={"s_ctx": {"category": "recurrent", "param": "d_head"},
-                                "d_head": {"category": "recurrent", "param": "state"}})
+                      axis_use={"s_ctx": {"category": "recurrent"},
+                                "d_head": {"category": "recurrent"}})
 
 
 class TestTheRecurrentLawReadsTheDeclaration(unittest.TestCase):
@@ -106,25 +109,53 @@ class TestTheRecurrentLawReadsTheDeclaration(unittest.TestCase):
         rule = propagation.LayoutPropagation.of(ParallelConfig(**mesh), "prefill")
         node = SpecIRNode(name="probe.recurrence", op="a_recurrence",
                           is_component=False, uid=-4101)
-        states = [propagation.EdgeState(tuple(axis(rule) for axis in layout))
+        states = [None if layout is None
+                  else propagation.EdgeState(tuple(axis(rule) for axis in layout))
                   for layout in layouts]
         required, produced = rule.transition(
             node, states, False, shapes, op_spec=CustomOpSpec(**declared))
         prices = tuple(rule.lower_diff(arrived, need, node=node, input_index=index)
                        for index, (arrived, need) in enumerate(
-                           zip(states, required, strict=True)))
+                           zip(states, required, strict=True))
+                       if arrived is not None)
         return required, produced, prices
 
     def test_a_one_operand_recurrence_gathers_the_axis_it_tags(self):
+        """And the axis the op MAKES is not the axis it replaced.
+
+        `n_in` is this op's input width and `n_out` its output width; the
+        law that copied operand 0's layout handed `n_out` whatever placement
+        `n_in` arrived with — here a tp cut of an axis that does not exist
+        downstream. Nothing crashes, the rank matches, and every per-rank
+        extent below it is a fraction of the truth.
+        """
         whole = lambda rule: Replicated(scope=rule.universe)
         required, produced, prices = self._placed(
             ONE_OPERAND,
-            [(whole, lambda rule: sharded(rule.families["cp"]), whole)],
-            [[1, 128, 32]], {"cp": 2})
-        self.assertTrue(all(axis_fully_replicated(axis)
-                            for axis in required[0].layout))
+            [(whole, lambda rule: sharded(rule.families["cp"]),
+              lambda rule: sharded(rule.families["tp_attention"]))],
+            [[1, 128, 32]], {"cp": 2, "tp_attention": 2})
+        # The tagged axis is held whole and the gather is priced; the
+        # untagged one is the declaration's to call separable.
+        self.assertEqual([axis_fully_replicated(axis)
+                          for axis in required[0].layout],
+                         [True, True, False])
         self.assertEqual(prices, ((("cp", "all_gather"),),))
-        self.assertEqual(produced.layout, required[0].layout)
+        self.assertEqual(len(produced.layout), 3)
+        self.assertTrue(axis_fully_replicated(produced.layout[2]))
+        self.assertNotEqual(produced.layout, required[0].layout)
+
+    def test_an_operand_the_declaration_names_must_arrive(self):
+        """Pricing only what arrived is an optimistic number here: the law's
+        answer is every tagged axis whole on every operand carrying it."""
+        whole = lambda rule: Replicated(scope=rule.universe)
+        with self.assertRaisesRegex(ValueError, "neither hold nor price"):
+            self._placed(THREE_OPERANDS, [(whole,) * 4, None, (whole,) * 4],
+                         [[1, 8, 128, 64]] * 3, {"cp": 2})
+        with self.assertRaisesRegex(ValueError, "shapes that arrived"):
+            self._placed(THREE_OPERANDS, [(whole,) * 4] * 3,
+                         [[1, 8, 128, 64], None, [1, 8, 128, 64]],
+                         {"cp": 2})
 
     def test_a_q_k_v_recurrence_gathers_both_and_keeps_the_rest(self):
         """What the law that assumed this shape did, it still does: every
@@ -143,7 +174,49 @@ class TestTheRecurrentLawReadsTheDeclaration(unittest.TestCase):
             self.assertEqual(
                 set(prices[0]), {("cp", "all_gather"),
                                  ("tp_attention", "all_gather")})
+        # `preserve`: every output axis comes from an operand that names it.
         self.assertEqual(produced.layout, required[0].layout)
+
+    def test_the_product_does_not_name_which_operand_it_came_from(self):
+        """Operands agreeing on an axis may arrive in different FORMS.
+
+        `rule.align` passes structural equality OR both sides uncut, so
+        GLA's q — whose `d_head` is the `Segmented` sum its rope/nope
+        concat left — agrees with v's plain `Replicated` on that axis. The
+        product is the DimMap applied, and the DimMap names one operand per
+        output axis, so the form of an axis every operand carries would
+        otherwise be whichever operand the map happened to name: q's
+        segments recorded on an output axis whose width is v's, with
+        `Replicated -> Segmented` no lowering downstream.
+        """
+        whole = lambda rule: Replicated(scope=rule.universe)
+        concatenated = lambda rule: Segmented(
+            segments=((0, 32, Replicated(scope=rule.universe)),
+                      (32, 32, Replicated(scope=rule.universe))))
+        cut = lambda rule: sharded(rule.families["tp_attention"])
+        mesh = {"cp": 2, "tp_attention": 2}
+        shapes = [[1, 8, 128, 64]] * 3
+
+        def product_when(forms):
+            _required, produced, _prices = self._placed(
+                THREE_OPERANDS,
+                [(whole, cut, lambda rule: sharded(rule.families["cp"]), form)
+                 for form in forms], shapes, mesh)
+            return produced.layout
+
+        required, produced, _prices = self._placed(
+            THREE_OPERANDS,
+            [(whole, cut, lambda rule: sharded(rule.families["cp"]), form)
+             for form in (concatenated, concatenated, whole)], shapes, mesh)
+        # The segment injection is the OPERAND's fact and stays on it.
+        self.assertIsInstance(required[0].layout[3], Segmented)
+        self.assertIsInstance(required[2].layout[3], Replicated)
+        # The product states an uncut axis in the one form that means uncut.
+        self.assertIsInstance(produced.layout[3], Replicated)
+        # And so it does not matter which operand carries which form.
+        self.assertEqual(
+            product_when((concatenated, concatenated, whole)),
+            product_when((whole, whole, concatenated)))
 
     def test_operands_naming_one_axis_must_agree_on_its_extent(self):
         whole = lambda rule: Replicated(scope=rule.universe)
@@ -162,13 +235,135 @@ class TestAHalfDeclaredRecurrenceIsRefusedAtLoad(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "both halves"):
             CustomOpSpec(**{**ONE_OPERAND, "axis_use": {}, "couples_on": []})
         with self.assertRaisesRegex(ValueError, "both halves"):
-            _proposed(name="proposed_scan", layout_family="recurrent",
-                      weight_shape=(), out_key=None, shape_kind="preserve",
-                      couples_on=(), carries_recurrent_state=True)
+            _recurrent_proposal(couples_on=(), axis_use={})
 
     def test_a_recurrent_axis_names_the_state_it_streams(self):
         with self.assertRaisesRegex(ValidationError, "both halves"):
             CustomOpSpec(**{**ONE_OPERAND, "carries_recurrent_state": False})
+
+    def test_a_tagged_axis_names_an_axis_the_operands_declare(self):
+        with self.assertRaisesRegex(ValidationError, "not present in signature"):
+            CustomOpSpec(**{**ONE_OPERAND, "couples_on": ["s_ctxx"],
+                            "axis_use": {"s_ctxx": {"category": "recurrent"}}})
+
+    def test_a_recurrent_tag_names_no_parameter(self):
+        """It named "the state axis" for a law that selected one tagged axis
+        by it; the law holds every tagged axis, so nothing reads it."""
+        with self.assertRaisesRegex(ValidationError, "takes no `param`"):
+            CustomOpSpec(**{**ONE_OPERAND,
+                            "axis_use": {"s_ctx": {"category": "recurrent",
+                                                   "param": "state"}}})
+
+    def test_a_tag_this_law_does_not_read_is_refused_not_ignored(self):
+        """A reduced axis in a recurrence is the same omission as a weight
+        that carries a state, from the other side: this law reads
+        `recurrent` tags and no others, so a cut contract axis would leave
+        no Partial and no all-reduce — the output claiming Block, the
+        number optimistic, nothing refused.
+        """
+        for category, param in (("contract", "sum"), ("normalize", "rms"),
+                                ("window", "4"), ("route", "")):
+            tag = {"category": category}
+            if param:
+                tag["param"] = param
+            with self.assertRaisesRegex(ValidationError, "no others"):
+                CustomOpSpec(**{**THREE_OPERANDS,
+                                "axis_use": {"s_ctx": {"category": "recurrent"},
+                                             "d_head": tag}})
+        with self.assertRaisesRegex(ValueError, "no others"):
+            _recurrent_proposal(
+                axis_use={"s_ctx": AxisUseDecl(category="recurrent"),
+                          "d_head": AxisUseDecl(category="contract",
+                                                param="sum")})
+        # And a declaration whose every tag it does read still loads.
+        self.assertEqual(CustomOpSpec(**THREE_OPERANDS).layout_family,
+                         "recurrent")
+
+    def test_a_weight_that_carries_a_state_names_the_two_laws(self):
+        """Layer 1 refuses what no law places — and says which laws, and
+        what to write instead. Holding a linear map to the recurrent rule
+        asked it for the one field the linear family forbids, which left
+        this declaration unwritable in any form."""
+        with self.assertRaisesRegex(ValidationError, "two laws at once"):
+            CustomOpSpec(**{**LINEAR, "carries_recurrent_state": True})
+        self.assertEqual(
+            CustomOpSpec(**{**LINEAR,
+                            "carries_recurrent_state": False}).layout_family,
+            "linear")
+
+
+#: A recurrence whose output axis is the two operands' axis joined. The
+#: DimMap says `concat`, and no layout transfer says where a concatenated
+#: axis lives, so the law can place every input of this and then have no
+#: answer for its product.
+CONCAT_PRODUCT = dict(flops="B * s_ctx", params="0",
+                      signature={"a": ["B", "s_ctx", "d_head"],
+                                 "b": ["B", "s_ctx", "d_head"]},
+                      shape_kind="axis_concat", couples_on=["s_ctx"],
+                      carries_recurrent_state=True,
+                      description="a recurrence over two joined streams",
+                      axis_use={"s_ctx": {"category": "recurrent"}})
+SELECT_PRODUCT = dict(CONCAT_PRODUCT, shape_kind="axis_select",
+                      out_key="n_sel", axis_locked=-1,
+                      signature={"a": ["B", "s_ctx", "d_head"]},
+                      description="a recurrence over a selected axis")
+BROADCAST_PRODUCT = dict(CONCAT_PRODUCT, shape_kind="broadcast",
+                         description="a recurrence over broadcast operands")
+
+
+class TestADeclarationNoTransferPlacesIsRefusedBeforeTheWalk(unittest.TestCase):
+    """The law produces its output axes through the generic transfer, and
+    that transfer has a rule for some DimMap source kinds and not others.
+    A declaration compiling to one it has no rule for used to load, be
+    placed as far as its inputs, and die inside the law on a sentence that
+    named neither the family nor anything to write instead.
+    """
+
+    def _walk(self, declared, operands):
+        rule = propagation.LayoutPropagation.of(ParallelConfig(cp=2), "prefill")
+        node = SpecIRNode(name="probe.recurrence", op="a_recurrence",
+                          is_component=False, uid=-4102)
+        whole = propagation.EdgeState(
+            tuple(Replicated(scope=rule.universe) for _ in range(3)))
+        return rule.transition(node, [whole] * operands, False,
+                               [[1, 128, 64]] * operands,
+                               op_spec=CustomOpSpec(**declared))
+
+    def test_the_gap_names_the_kind_and_what_to_write(self):
+        for declared, kind, operands in ((CONCAT_PRODUCT, "concat", 2),
+                                         (SELECT_PRODUCT, "select", 1),
+                                         (BROADCAST_PRODUCT, "broadcast", 2)):
+            spec = CustomOpSpec(**declared)
+            gap = layout_gap("a_recurrence", spec)
+            self.assertIn(kind, gap)
+            self.assertIn("ops.py", gap)
+            # Refused at the dispatch, with the node and that sentence —
+            # not mid-law as "kind 'select' is not a layout transfer".
+            with self.assertRaises(SpecRefusal) as caught:
+                self._walk(declared, operands)
+            self.assertIn(kind, caught.exception.fix)
+
+    def test_a_declaration_the_transfer_places_is_not_refused(self):
+        for declared in (ONE_OPERAND, THREE_OPERANDS):
+            spec = CustomOpSpec(**declared)
+            self.assertIsNone(layout_gap("a_recurrence", spec))
+        # Both declaration kinds are probed, so both must pass the ones it
+        # places: a proposal's `preserve` DimMap is all `from`.
+        self.assertIsNone(layout_gap("proposed_scan", _recurrent_proposal()))
+
+
+def _recurrent_proposal(**over):
+    """A recurrence an op proposal registers, declaring its own family."""
+    base = dict(
+        name="proposed_scan", shape_in=("B", "H", "s_ctx", "d_head"),
+        shape_out=("B", "H", "s_ctx", "d_head"), weight_shape=(),
+        out_key=None, shape_kind="preserve",
+        couples_on=("s_ctx", "d_head"), carries_recurrent_state=True,
+        layout_family="recurrent",
+        axis_use={"s_ctx": AxisUseDecl(category="recurrent"),
+                  "d_head": AxisUseDecl(category="recurrent")})
+    base.update(over)
+    return _proposed(**base)
 
 
 def _proposed(**over):
@@ -188,12 +383,7 @@ class TestAProposedOpDeclaresItsFamily(unittest.TestCase):
 
     def test_the_declared_family_dispatches(self):
         self.assertIs(layout_handler("proposed_proj", _proposed()), _linear.custom_linear)
-        recurrent = _proposed(
-            name="proposed_scan", weight_shape=(), out_key=None,
-            shape_kind="preserve", couples_on=("s_ctx", "d_head"),
-            carries_recurrent_state=True, layout_family="recurrent",
-            axis_use={"s_ctx": AxisUseDecl(category="recurrent", param="d_head"),
-                      "d_head": AxisUseDecl(category="recurrent", param="state")})
+        recurrent = _recurrent_proposal()
         self.assertIs(layout_handler("proposed_scan", recurrent),
                       _recurrent.recurrence)
         self.assertFalse([v for v in registry_violations({"proposed_scan": recurrent})
@@ -211,6 +401,14 @@ class TestAProposedOpDeclaresItsFamily(unittest.TestCase):
             _proposed(weight_shape=("In", "Out"))
         with self.assertRaisesRegex(ValueError, "both halves"):
             _proposed(layout_family="recurrent", weight_shape=(), out_key=None)
+        # The tags are matched to operand axes BY NAME, so a name no
+        # operand carries tags nothing: the law would hold no axis whole
+        # and price no gather through a recurrence.
+        with self.assertRaisesRegex(ValueError, "not present in signature"):
+            _recurrent_proposal(
+                couples_on=("s_ctx", "d_haed"),
+                axis_use={"s_ctx": AxisUseDecl(category="recurrent"),
+                          "d_haed": AxisUseDecl(category="recurrent")})
         with self.assertRaisesRegex(ValueError, "declare `layout_family`"):
             _proposed(layout_family=None, axis_use={
                 "In": AxisUseDecl(category="contract", param="sum")})

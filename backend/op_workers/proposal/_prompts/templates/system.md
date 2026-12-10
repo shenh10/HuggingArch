@@ -133,8 +133,11 @@ op out by.
   `carries_recurrent_state=True` and tag EVERY axis it streams its state
   along — the law holds exactly those whole, wherever `shape_in` puts them —
   e.g.
-  `axis_use={{"<seq axis>": AxisUseDecl(category="recurrent", param="<state axis>"), "<state axis>": AxisUseDecl(category="recurrent", param="state")}}`,
-  with `couples_on` naming exactly the tagged axes.
+  `axis_use={{"<seq axis>": AxisUseDecl(category="recurrent"), "<state axis>": AxisUseDecl(category="recurrent")}}`,
+  with `couples_on` naming exactly the tagged axes, and every tagged label
+  naming an axis of `shape_in` (the law matches a tag to an operand axis by
+  name). A `recurrent` tag takes no `param` — the tag is the whole of what
+  the law reads; `note=` is where a surprising one explains itself.
 
 ### 3. `dims.yaml`
 Registry entries for symbols your proposal introduces — a YAML mapping

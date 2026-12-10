@@ -12,12 +12,15 @@ from __future__ import annotations
 
 import os
 import sys
+import textwrap
+
+import yaml
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.dirname(os.path.abspath(__file__))))))
 
 from backend.arch import cache_families, roles
-from backend.arch.ops_base import INPUT_ROLES
+from backend.arch.ops_base import AXIS_USE_CATEGORIES, INPUT_ROLES
 from backend.arch.quant_schemes import QUANT_SCHEMES, SCHEME_NONE
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.spec_worker._prompts import system as _sys
@@ -77,6 +80,45 @@ def test_custom_op_vocabularies_are_listed():
                  and "`q`" in ln)
     for role in INPUT_ROLES:
         assert f"`{role.key}`" in vocab, role.key
+
+
+def _custom_op_examples() -> dict:
+    """Every `custom_ops:` entry the rendered schema doc shows an author."""
+    doc = _doc()
+    out = {}
+    for block in doc.split("```")[1::2]:
+        body = block.split("\n", 1)[1] if "\n" in block else ""
+        if "custom_ops:" not in body:
+            continue
+        loaded = yaml.safe_load(textwrap.dedent(body)) or {}
+        out.update((loaded.get("custom_ops") or {}) if isinstance(loaded, dict)
+                   else {})
+    return out
+
+
+def test_the_custom_op_examples_load():
+    """The doc teaches a language the loader accepts.
+
+    A second route to the same question the gates answer: `CustomOpSpec`'s
+    validators are the law, and the one text a spec author reads is checked
+    against them rather than against a reviewer's memory. Written because
+    the two examples here declared `couples_on` with no `axis_use` — which
+    the loader has refused all along — so an author copying them wrote a
+    spec that could not load.
+    """
+    examples = _custom_op_examples()
+    assert examples, "the schema doc shows no custom_ops example"
+    for entry in examples.values():
+        CustomOpSpec(**entry)  # raises ValidationError if the doc is wrong
+    assert any(entry.get("carries_recurrent_state") for entry in examples.values()), \
+        "no example shows a recurrence, the declaration with two halves"
+
+
+def test_the_axis_use_vocabulary_is_listed():
+    doc = _doc()
+    line = next(ln for ln in doc.splitlines() if "category one of" in ln)
+    for category in AXIS_USE_CATEGORIES:
+        assert f"`{category}`" in line, category
 
 
 def test_a_lost_placeholder_is_an_error(monkeypatch):

@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 from backend.arch import dims
+from backend.arch.ops_base import LINEAR_FAMILY, RECURRENT_FAMILY
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.eval.analysis import TensorRow
 from backend.arch.eval.dim import (algebra, exact, is_, require_equal,
@@ -578,13 +579,17 @@ class LayoutPropagation(Rule):
         if op_spec is not None:
             self.declarations[node.uid] = op_spec
         handler = layout_handler(op_name, op_spec)
-        if handler is None:
+        # Asked at the door rather than left to the law: a declaration no
+        # law can place and one a law takes but cannot produce a product
+        # for are the same answer (`layout_gap`), and both belong before
+        # the law computes half of one.
+        gap = layout_gap(op_name, op_spec)
+        if handler is None or gap is not None:
             raise SpecRefusal(
                 f"op {op_name!r} at {node.display_path!r} "
-                "has no layout handler — the dispatch is closed; "
-                "extend it before running this corpus",
-                declaration="op", fix=layout_gap(op_name, op_spec),
-                node=node.display_path)
+                "is not one this walk can lay out; "
+                "extend the dispatch before running this corpus",
+                declaration="op", fix=gap, node=node.display_path)
         # A `weight_axes` declaration places a stored tensor; an op that
         # declares no `weight_shape` (primitive or custom — the walk hands
         # this rule the op's own declaration) has nothing to place, and
@@ -1425,9 +1430,9 @@ def family_handler(family: Optional[str]):
 
     Any other family — a custom op's `geometry` — has no generic law, and a
     node of it reaching the walk is a modeling gap."""
-    if family == "linear":
+    if family == LINEAR_FAMILY:
         return _linear.custom_linear
-    if family == "recurrent":
+    if family == RECURRENT_FAMILY:
         return _recurrent.recurrence
     return None
 
@@ -1454,9 +1459,46 @@ def layout_handler(op_name: str, op_spec: Any = None):
 
 def layout_gap(op_name: str, op_spec: Any = None) -> Optional[str]:
     """Why the walk cannot lay `op_name` out and what a spec writes
-    instead; None when `layout_handler` resolves it."""
+    instead; None when a law places it.
+
+    Two reasons, one owner. No law at all — no hand-written handler, no
+    declared family — is the sentences below. The other is a law that takes
+    the declaration but cannot place the product it compiles: the recurrent
+    family's law produces its output axes through the generic transfer
+    (`geometry.geometry_from_dim_map`), and `DIM_SOURCE_PLACEMENT` is which
+    DimMap source kinds that transfer has a rule for. Asked here because
+    this is what the dispatch scan asks before any walk
+    (`validate/_analysable._dispatch_gaps`, a publish gate) and what the
+    walk's own dispatch refuses on, so the answer arrives with the family
+    and a writable form instead of mid-law as "kind 'select' is not a
+    layout transfer". It is not a list of shape kinds: the declaration's
+    own DimMap is probed, so which kinds a `shape_kind` compiles to stays
+    the DimMap's fact.
+    """
     if layout_handler(op_name, op_spec) is not None:
-        return None
+        # Only this family's law places its product by that map; the linear
+        # law places its own (the made axis comes from the weight).
+        if op_spec is None or op_spec.layout_family != RECURRENT_FAMILY:
+            return None
+        kinds = _geometry.dim_sources_without_transfer(op_spec)
+        if not kinds:
+            return None
+        return (
+            f"the recurrent law places {op_name!r} by applying its own "
+            f"DimMap to the placements it required, and {list(kinds)} "
+            "name output axes no layout transfer has a rule for — a "
+            "`shape_kind` of `axis_concat` / `axis_select` / `broadcast` "
+            "says how wide an output axis is, not where it lives, so this "
+            "recurrence would be placed as far as its inputs and then have "
+            "no answer for its product. Write the step as the ops it is — a "
+            "weightless recurrence over operands a registered `concat` / "
+            "`slice` / `broadcast` has already shaped, which is how every "
+            "recurrence in the corpus is written — or register the kernel "
+            "in `ops.py`, where a hand-written law places the product "
+            "itself. The refusal goes away when the transfer table grows "
+            "those axes a rule (a concatenated axis is the CONCAT of the "
+            "axes joined, a selected one is whole), which serves every "
+            "geometry law and is its own change")
     if isinstance(op_spec, CustomOpSpec):
         return (
             f"custom op {op_name!r} is neither a linear map (one `[Out, In]` "

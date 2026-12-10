@@ -1,7 +1,7 @@
 """Transpose, view, concat, slice, and broadcast layout handlers."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from backend.arch.spec_tree.nodes import SpecIRNode
@@ -18,6 +18,7 @@ from backend.arch.eval.dim import (
     value_of,
 )
 from backend.arch.eval.refusal import LayoutRefusal
+from backend.arch.shape_node import ShapeProbe
 
 from .attention import AttentionForm
 from .edge import EdgeState
@@ -48,6 +49,59 @@ def _whole(extent: Any) -> Any:
     extent in the workload's symbols, the expression it is."""
     return floored(extent)
 
+
+#: Which DimMap source kinds a layout transfer exists for, and which rule
+#: each output axis of that kind follows. The one statement of it: the law
+#: below DISPATCHES on this mapping, so a kind absent from it is one no
+#: branch places, and `propagation.layout_gap` asks the same mapping of a
+#: declaration's own DimMap — so a declaration whose family law produces
+#: its product through this map is refused before the walk rather than
+#: meeting a `raise` inside it. `DimSource`'s own vocabulary
+#: (`axis_propagation`) is wider than this: `concat`, `broadcast`,
+#: `select`, `const` and `extend` describe an output axis's EXTENT, and no
+#: transfer yet says where such an axis lives.
+DIM_SOURCE_PLACEMENT: Mapping[str, str] = {
+    "from": "preserve",
+    "split": "split",
+    "merge": "merge",
+    "frames": "frames",
+    "new": "whole",
+    "grid": "whole",
+    "frame_grid": "whole",
+    "mul": "scaled",
+    "div": "scaled",
+    "ceil_div": "scaled",
+}
+
+
+def dim_sources_without_transfer(declared: Any) -> Tuple[str, ...]:
+    """The source kinds of this declaration's own DimMap that no layout
+    transfer places (`DIM_SOURCE_PLACEMENT`), probed at the ranks its
+    operands declare.
+
+    Asked of a DECLARATION rather than of a `shape_kind`: which kinds a
+    declaration compiles to is the DimMap's to say, and listing the shape
+    kinds a law can place would be a second statement of it that drifts
+    the first time a kind compiles differently.
+
+    A map the probe cannot derive (`permute`, whose axis order is the
+    node's, not the declaration's) is no evidence of a gap and reports
+    none: such a map reorders input axes, so every source in it is a
+    `from`.
+    """
+    operands = declared.operand_shapes
+    if not operands:
+        return ()
+    ranks = tuple(len(shape) for shape in operands)
+    # Extents the probe needs to tell a broadcast's operands apart; none of
+    # them 1, which would make an axis the broadcastable one by accident.
+    shapes = tuple(tuple(range(2, 2 + rank)) for rank in ranks)
+    sources = dim_map(declared, ShapeProbe.probe(),
+                      in_ranks=ranks, in_shapes=shapes)
+    return tuple(sorted({source.kind for source in sources or ()
+                         if source.kind not in DIM_SOURCE_PLACEMENT}))
+
+
 def geometry_from_dim_map(
         rule: LayoutPropagation, node: Any, states: List[Optional[EdgeState]],
         in_shapes: Sequence[Any],
@@ -56,6 +110,13 @@ def geometry_from_dim_map(
 
     ShapeKind compiled the correspondence; this is the same map the
     walk used for extents, now asked of AxisLayouts.
+
+    The map applied is the NODE'S OWN declaration's when the walk handed
+    one (`rule.declarations`, where `transition` puts it) — a spec-declared
+    op's `shape_kind` / `out_key` is not a registry entry's — and the op's
+    name otherwise; `dim_map` takes either. Any law whose output axes are
+    the DimMap's can ask this — the recurrent family's does — rather than
+    assuming which operand the product's axes came from.
     """
     in_ranks = tuple(
         len(st.layout) if st is not None else (len(s) if s else 0)
@@ -65,7 +126,9 @@ def geometry_from_dim_map(
             strict=False,
         )
     )
-    dm = dim_map(node.op, node, in_ranks=in_ranks, in_shapes=in_shapes)
+    declared = rule.declarations.get(node.uid)
+    dm = dim_map(declared if declared is not None else node.op, node,
+                 in_ranks=in_ranks, in_shapes=in_shapes)
     if not dm:
         raise ValueError(
             f"{node.display_path}: no DimMap for geometry op {node.op!r}")
@@ -79,7 +142,8 @@ def geometry_from_dim_map(
     i = 0
     while i < len(dm):
         src = dm[i]
-        if src.kind == "from":
+        placement = DIM_SOURCE_PLACEMENT.get(src.kind)
+        if placement == "preserve":
             inp, ax = src.refs[0]
             st = states[inp]
             if st is None:
@@ -91,7 +155,7 @@ def geometry_from_dim_map(
                 transfer(PRESERVE, (st.layout[ax],)))
             layouts.append(cell.out_axes[0])
             i += 1
-        elif src.kind == "split":
+        elif placement == "split":
             inp, ax = src.refs[0]
             parts = []
             while (i < len(dm) and dm[i].kind == "split"
@@ -123,7 +187,7 @@ def geometry_from_dim_map(
                 transfer(SPLIT, (st.layout[ax],), extent=split_extent,
                          output_extents=extents))
             layouts.extend(cell.out_axes)
-        elif src.kind == "merge":
+        elif placement == "merge":
             # The merged axis is row-major, so a cut on an inner factor
             # under a whole outer one would leave each rank strided
             # intervals, which no layout names. The inner factor is
@@ -147,11 +211,11 @@ def geometry_from_dim_map(
                 node, "merge", transfer(MERGE, tuple(axes_in)))
             layouts.extend(cell.out_axes)
             i += 1
-        elif src.kind in ("new", "grid", "frame_grid"):
+        elif placement == "whole":
             # A grid counts cells of input axes the handler required whole.
             layouts.append(rule.replicated())
             i += 1
-        elif src.kind == "frames":
+        elif placement == "frames":
             # An item axis times a video's temporal patches, which the
             # handler required whole: the item axis's layout, when whole.
             if not all(axis_fully_replicated(states[inp].layout[ax])
@@ -163,7 +227,7 @@ def geometry_from_dim_map(
                 for k, (inp, ax) in enumerate(src.refs[:2]))))
             layouts.extend(cell.out_axes)
             i += 1
-        elif src.kind in ("mul", "div", "ceil_div"):
+        elif placement == "scaled":
             # A scaled axis is a whole axis scaled: the handler required
             # its input whole (`group_items`' rows grow by the items laid
             # end to end).
@@ -175,6 +239,10 @@ def geometry_from_dim_map(
             layouts.append(rule.replicated())
             i += 1
         else:
+            # A declaration this map can reach is refused before the walk
+            # (`propagation.layout_gap` asks `DIM_SOURCE_PLACEMENT` of it),
+            # so this says a kind was added to a DimMap without a rule for
+            # where its axis lives.
             raise ValueError(
                 f"{node.display_path}: geometry DimMap kind "
                 f"{src.kind!r} is not a layout transfer")

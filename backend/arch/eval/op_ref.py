@@ -189,12 +189,10 @@ class OpRef:
         Empty for any other op, which reads its declared templates."""
         if self.join_axis is None:
             return ()
-        declared = tuple(self._spec.shape_in or ())
+        declared = tuple(tuple(str(x) for x in t)
+                         for t in self._spec.operand_shapes)
         if not declared:
             return ()
-        if not all(isinstance(t, (tuple, list)) for t in declared):
-            declared = (declared,)
-        declared = tuple(tuple(str(x) for x in t) for t in declared)
         base = declared[0]
         out: List[Tuple[str, ...]] = []
         for i, shape in enumerate(shapes):
@@ -590,6 +588,9 @@ class OpRef:
     @property
     def spec(self) -> Any:
         """The underlying declaration, for the derivations that read fields
-        both kinds share (`shape_in` as an einsum signature). Read-only by
-        convention; the four questions above stay the interface."""
+        both kinds share (`operand_shapes`, each operand's axis labels as an
+        einsum signature — `shape_in` is NOT one of them: a registered op
+        states every operand there and a YAML op's is its first operand
+        only). Read-only by convention; the four questions above stay the
+        interface."""
         return self._spec

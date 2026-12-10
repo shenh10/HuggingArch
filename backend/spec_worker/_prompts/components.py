@@ -23,7 +23,7 @@ from typing import Dict, List, Tuple
 
 from backend.arch.cache_families import all_families, slot_kinds
 from backend.arch.ops import OP_REGISTRY
-from backend.arch.ops_base import INPUT_ROLES
+from backend.arch.ops_base import AXIS_USE_CATEGORIES, INPUT_ROLES
 from backend.arch.ops_registry import stripped_op_names
 from backend.arch.quant_schemes import QUANT_SCHEMES, SCHEME_NONE
 from backend.arch.roles import all_roles
@@ -283,6 +283,12 @@ def build_yaml_shape_kinds_list() -> str:
         CustomOpSpec.__private_attributes__["_YAML_SHAPE_KINDS"].default)
 
 
+def build_axis_use_categories_list() -> str:
+    """The `axis_use` categories a coupled axis may declare — the same
+    closed vocabulary the loader checks (`ops_base.AXIS_USE_CATEGORIES`)."""
+    return _codes(AXIS_USE_CATEGORIES)
+
+
 def build_input_roles_list() -> str:
     """The operand roles a custom op's `input_roles` may name."""
     return _codes(r.key for r in INPUT_ROLES)
@@ -330,5 +336,6 @@ def schema_registry_tables() -> Dict[str, str]:
         "{cache_slot_kinds_table}": build_cache_slot_kinds_doc(),
         "{yaml_shape_kinds}": build_yaml_shape_kinds_list(),
         "{input_roles}": build_input_roles_list(),
+        "{axis_use_categories}": build_axis_use_categories_list(),
         "{quant_schemes_table}": build_quant_schemes_doc(),
     }

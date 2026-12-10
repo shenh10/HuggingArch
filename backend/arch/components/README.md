@@ -257,6 +257,18 @@ server boot with warnings.
 Anything an agent writes during spec-gen. There is no admission
 review at write time — that gate moves to the promotion step.
 
+## A component's own `custom_ops:` — the rules are schema.md's
+
+A component may declare a compute primitive of its own
+(`gla_qknorm_partial_rope_sigmoid_gated_attention.yaml` declares
+`gla_simple_recurrence`). The fields and the rules for them are stated once,
+in the spec-authoring schema —
+[`backend/spec_worker/_prompts/templates/schema.md`](../../spec_worker/_prompts/templates/schema.md),
+"Custom ops" — and are not repeated here, because a second copy of a loader
+rule is a copy that drifts. The two that bite hardest in a component are the
+`axis_use`/`couples_on` pairing and the two halves a recurrence declares;
+that text states them, and what it says is what the loader does.
+
 ## Cross-tier references
 
 `library/` and `adapters/` feed the same flat name namespace, so YAML

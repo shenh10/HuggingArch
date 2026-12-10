@@ -1222,11 +1222,9 @@ def edge_consistency_errors(op, in_shapes) -> List[str]:
     spec = _lookup(op)
     if spec is None or not spec.input_rank_is_exact:
         return []
-    tmpl = spec.shape_in
-    if not tmpl:
+    expected = [len(shape) for shape in spec.operand_shapes]
+    if not expected:
         return []
-    expected = ([len(t) for t in tmpl] if isinstance(tmpl[0], (tuple, list))
-                else [len(tmpl)])
     errs: List[str] = []
     for i, rank in enumerate(expected):
         if i < len(in_shapes) and len(in_shapes[i]) != rank:

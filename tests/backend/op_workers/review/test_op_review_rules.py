@@ -344,4 +344,8 @@ def test_a_recurrent_proposal_declares_its_axis_use(tmp_path):
     eligible, reasons = check_auto_merge_eligibility(op_dir)
 
     assert eligible is False
-    assert any("declares axis_use" in r for r in reasons), reasons
+    # The pre-screen says the field is missing and points at the authority;
+    # what the declaration owes is `recurrent_declaration_gap`'s sentence,
+    # not a paraphrase kept here.
+    assert any("declares `axis_use`" in r
+               and "recurrent_declaration_gap" in r for r in reasons), reasons

@@ -11,8 +11,8 @@ import re
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import (
-    Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence, Set, Tuple,
-    Union,
+    Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence,
+    Set, Tuple, Union,
 )
 
 import sympy as sp
@@ -118,12 +118,26 @@ INPUT_ROLE_VOCABULARY = frozenset(role.key for role in INPUT_ROLES)
 AXIS_USE_CATEGORIES = (
     "separable", "contract", "normalize", "window", "recurrent", "route")
 
+#: The category that tags an axis a recurrence streams its state along, named
+#: because `LAYOUT_FAMILIES` spells one of its families the same word: a
+#: reader comparing both — `recurrent_declaration_gap` does — would otherwise
+#: match one literal against two vocabularies. `layout/axis_use.py` binds its
+#: `RECURRENT` to this.
+AXIS_USE_RECURRENT = "recurrent"
+
 
 class AxisUseDecl(BaseModel):
     """How a custom op couples along one axis — the author's answer to the
     question `couples_on` only poses. `param` names the whole-axis
-    statistic (contract / normalize), the window reach (window) or the
-    state axis (recurrent)."""
+    statistic (contract / normalize) or the window reach (window).
+
+    A `recurrent` axis takes no `param`. It once named "the state axis",
+    read by a law that selected one tagged axis by it; the law now holds
+    whole every axis the declaration tags, so nothing reads it — and a
+    declared field with no reader is written wrongly without anything going
+    red (`param: state` on the wrong axis, or on two). What a tag needs
+    saying beyond its category goes in `note`.
+    """
     model_config = {"extra": "forbid"}
 
     category: str
@@ -141,6 +155,12 @@ class AxisUseDecl(BaseModel):
             raise ValueError(
                 f"axis_use category {self.category!r} names its statistic / "
                 "reach in `param`")
+        if self.category == AXIS_USE_RECURRENT and self.param:
+            raise ValueError(
+                f"axis_use category {AXIS_USE_RECURRENT!r} takes no `param` "
+                f"(got {self.param!r}): the state is `carries_recurrent_state` "
+                "and the axes it runs along are the tagged ones, which is all "
+                "the recurrent layout law reads. Put why in `note`")
         return self
 
 
@@ -611,7 +631,36 @@ COMBINE_OP = "combine"
 
 #: The layout families an op can declare instead of a hand-written handler,
 #: each the law `layout/propagation.py` `family_handler` dispatches to.
-LAYOUT_FAMILIES = ("linear", "recurrent")
+LINEAR_FAMILY = "linear"
+RECURRENT_FAMILY = "recurrent"
+LAYOUT_FAMILIES = (LINEAR_FAMILY, RECURRENT_FAMILY)
+
+
+def unnamed_label_gap(operand_shapes: Sequence[Sequence[Any]],
+                      labels: Iterable[str], what: str) -> Optional[str]:
+    """Labels that name no axis of any operand, as one sentence, or None.
+
+    A coupled axis is named, and the name is the join: `couples_on` and
+    `axis_use` name a label, the op's operand shapes put that label at a
+    position, and the layout law looks the tag up BY NAME at every position
+    its operands name (`layout/recurrent.py::recurrence`). So a label no
+    operand carries is not a stricter declaration — it is a tag the law
+    never matches, which holds nothing whole and prices no gather.
+
+    Both declaration kinds ask it of their own encoding of the same fact
+    (`operand_shapes`): a `CustomOpSpec`'s `signature:` and an `OpSpec`'s
+    `shape_in`. It was asked only of the YAML side, so a registered
+    proposal could tag `s_ctxx` and pass every gate.
+    """
+    present = sorted({str(label) for shape in operand_shapes
+                      for label in shape if isinstance(label, str)})
+    unknown = sorted({str(label) for label in labels} - set(present))
+    if not unknown:
+        return None
+    return (f"{what} names shape label(s) {unknown} not present in "
+            f"signature shapes {present} — the layout law matches a tag to "
+            "an operand axis by this name, so a name no operand carries "
+            "tags no axis at all")
 
 
 def recurrent_declaration_gap(family: Optional[str], carries_state: bool,
@@ -632,11 +681,69 @@ def recurrent_declaration_gap(family: Optional[str], carries_state: bool,
     `OpSpec` naming it outright (an op proposal) and a `CustomOpSpec`, whose
     `carries_recurrent_state` puts it there. Restating it on either side is
     how the YAML side came to check nothing at all.
+
+    Asked BY FAMILY, because this is the recurrent law's requirement and no
+    other law reads these tags. A `[Out, In]` weight is laid out by the
+    linear law, which derives its one tag and refuses a declared `axis_use`
+    (`CustomOpSpec._axis_use_matches_coupling`), so holding a linear map to
+    this rule asked for the one field another validator forbids and left
+    "a weight that carries a state" unwritable in any form. It is still
+    refused — no law places both halves — but by the sentence below, which
+    says which laws those are and what to write instead.
+
+    Both refusals this states have the same cause and the same expiry. The
+    recurrent law places a weight-bearing recurrence as far as holding the
+    tagged axes whole; what it cannot do is turn the weight's `in` axis
+    into a Partial, because that takes a `contract` tag and this law reads
+    only `recurrent` ones. A declaration that mixes the two is refused for
+    exactly that reason, and the day the law combines the tags of each axis
+    — a reduced axis's Partial alongside a streamed axis held whole — both
+    sentences come out.
     """
     tagged = sorted(axis for axis, use in axis_use.items()
-                    if use.category == "recurrent")
-    if family != "recurrent" and not carries_state and not tagged:
+                    if use.category == AXIS_USE_RECURRENT)
+    if family == LINEAR_FAMILY:
+        if not carries_state:
+            return None
+        return (
+            "this declaration asks for two laws at once: a `[Out, In]` "
+            "weight is laid out by the linear law (which contracts the "
+            "operand's last axis and derives its own axis use) and "
+            "`carries_recurrent_state` says a state streams across decode "
+            "steps along axes something must hold whole. No law does both, "
+            "and the linear one would place this op as separable along the "
+            "axis its state runs over. Declare the projection and the "
+            "recurrence as the two ops they are — a `linear` feeding a "
+            "weightless recurrence, which is how every recurrence in the "
+            "corpus is written — or register the kernel in `ops.py`, where "
+            "a hand-written law can do both")
+    if family != RECURRENT_FAMILY and not carries_state and not tagged:
         return None
+    others = sorted(axis for axis, use in axis_use.items()
+                    if use.category != AXIS_USE_RECURRENT)
+    if family == RECURRENT_FAMILY and others:
+        # The same judgement as the linear case above, applied to the other
+        # direction: the recurrent law reads `recurrent` tags and nothing
+        # else, so a reduced / normalized / windowed axis in this
+        # declaration is a tag no law reads. Being silent about it costs a
+        # number, not a crash: a cut contract axis would leave no Partial
+        # and no all-reduce, and the output would claim to be Block.
+        kinds = sorted({str(axis_use[axis].category) for axis in others})
+        return (
+            f"the recurrent layout law reads `{AXIS_USE_RECURRENT}` tags "
+            f"and no others, and this declaration tags {others} as "
+            f"{kinds}. It would be placed as if those axes were separable: "
+            "a cut contract axis leaves no Partial and no all-reduce, so "
+            "the number comes out optimistic with nothing refused. Declare "
+            "the reduction as the op it is — a registered reduce / norm / "
+            "`topk` feeding a weightless recurrence — or register the "
+            "kernel in `ops.py`, where a hand-written law can read both. "
+            "The refusal goes away once the law learns these categories: a "
+            "recurrence that tags an axis as reduced should emit that "
+            "statistic's Partial on it, as the linear law does for its "
+            "`in` axis, while still holding the tagged axes whole — the "
+            "rule combines the tags of each axis rather than reading one "
+            "category per family")
     if carries_state and tagged:
         return None
     owed = []
@@ -1499,6 +1606,13 @@ class OpSpec:
             raise ValueError(
                 f"{where}: couples_on {sorted(self.couples_on or ())} must "
                 f"name exactly the axes its axis use tags {sorted(tagged)}")
+        # The same question the YAML side asks of its `signature:`
+        # (`CustomOpSpec._validate_signature`), of this side's encoding of
+        # the same fact: a family's law finds a tagged axis by name among
+        # the labels the op's own operands declare.
+        gap = unnamed_label_gap(self.operand_shapes, tagged, f"{where}: axis_use")
+        if gap is not None:
+            raise ValueError(gap)
 
     def input_role(self, position: int) -> Optional[str]:
         """The part input `position` plays in this op, or None when the op
@@ -1624,10 +1738,16 @@ class OpSpec:
         asks this and never meets the encoding. Empty for an op that declares
         no template (a view, taking whatever arrives). `alt_shape_in` carries
         the further ranks the same op accepts; this is its primary form.
+
+        A nested template counts whether it was written as tuples or lists:
+        the discriminant used to be `tuple` alone here while every other
+        reader of this encoding took either, and a law that now finds a
+        tagged axis through this would have seen one operand where an op
+        declared several.
         """
         if not self.shape_in:
             return ()
-        if isinstance(self.shape_in[0], tuple):
+        if isinstance(self.shape_in[0], (tuple, list)):
             return tuple(tuple(shape) for shape in self.shape_in)
         return (tuple(self.shape_in),)
 

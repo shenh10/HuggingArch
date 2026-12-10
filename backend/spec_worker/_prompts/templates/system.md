@@ -681,12 +681,15 @@ Optional knobs in `custom_ops:`:
 | `secondary_outputs: {{ port: [shape] }}` | the kernel produces ≥2 distinct tensors that downstream nodes need separately (e.g. a sinkhorn-style split that produces `pre / post / comb`) |
 | `weight_tensor_suffix: ""` | the on-disk weight is stored as a naked `nn.Parameter` (no `.weight` suffix), not `nn.Linear`. Forward code looks like `self.W = nn.Parameter(...)` + `F.linear(x, self.W)` |
 | `weight_shape: [n_vocab, d_model]` | the op bears a weight whose geometry is not the default `(out, in)` linear — e.g. `[d_model]` for a norm scale, `[n_vocab, d_model]` for an embedding |
-| `carries_recurrent_state: true` | the kernel is a recurrence that owns state streamed across decode steps; every node running it must be named as the `carrier:` of a `cache.entries` state (see schema.md) |
+| `carries_recurrent_state: true` | the kernel is a recurrence that owns state streamed across decode steps. Two consequences, both enforced at load: every node running it must be named as the `carrier:` of a `cache.entries` state, AND the op must tag every axis that state runs along `axis_use: {{ <axis>: {{ category: recurrent }} }}` with `couples_on` naming the same axes — that tag is what stops multi-GPU analysis from cutting the sequence a state is streamed along (see schema.md). Not combinable with a `[out, in]` weight: no law places both |
 
 Unknown keys are rejected. What you may declare is exactly what builds an
 `OpSpec`: the signature, the shape kind, the cost expressions, the weight
 geometry. `couples_on` is required and names signature shape labels that the
 kernel joins/reduces/repartitions across; write `[]` for a fully separable op.
+`axis_use` says HOW each of them couples and must name exactly those labels
+(`contract` / `normalize` / `window` / `recurrent` / `route` / `separable`);
+schema.md has the full rule, including the two halves a recurrence owes.
 A kernel whose behavior needs anything else — sharding modes, KV
 positions per query, view/comm status, a dtype override, an output shape only
 Python can compute — is not authorable in a spec; it belongs in
