@@ -113,7 +113,8 @@ class TestSignatureLabelsAreTheAxes(unittest.TestCase):
         ins = nr.shape_in
         ins = [ins] if ins and not isinstance(ins[0], (list, tuple)) else ins
         node = _rank_node(len(nr.shape_out), None, None, [len(s) for s in ins])
-        return ax.signature_for(ax._lookup(nr.op), node, len(nr.shape_out))
+        return ax.signature_for(ax._lookup(nr.op), node, len(nr.shape_out),
+                                tuple(len(s) for s in ins))
 
     def test_the_v4_indexer_relu_reads_the_score_matrix(self):
         sig = self._signature("deepseek-ai/DeepSeek-V4-Pro", "score_relu")

@@ -287,7 +287,7 @@ def run_dim_map_consistency_check(resolved, block_results) -> list:
         issues.extend(Finding(
             kind="edge_rank_mismatch", template=parent, node=nr.name,
             op=nr.op, shapes=ins, detail=e,
-        ) for e in edge_consistency_errors(nr.op, ins))
+        ) for e in edge_consistency_errors(nr.op, node, ins, len(out)))
 
     for tmpl, _count, br in block_results:
         for nr in br.nodes:

@@ -52,7 +52,9 @@ class RefusalCounter:
             rank_out = ax._rank_out(node)
             if (spec is not None and rank_out is not None
                     and spec.name not in ax._EXPLICIT_DM
-                    and ax.signature_for(spec, node, rank_out) is None):
+                    # Checking mode: the caller handed no ranks, so neither
+                    # does the mirror of the call being counted.
+                    and ax.signature_for(spec, node, rank_out, None) is None):
                 self.families[family(spec.name, rank_out)] += 1
             return original(op, node, *args, **kwargs)
 

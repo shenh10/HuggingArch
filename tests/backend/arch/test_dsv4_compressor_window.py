@@ -331,7 +331,7 @@ def test_softmax_metadata_names_the_window_axis(prefill_ragged, decode):
     for frame in (prefill_ragged, decode):
         for nodes in frame.values():
             node = nodes["smax"][0]
-            sig = signature_for(spec, node, 4)
+            sig = signature_for(spec, node, 4, (len(nodes["smax"][1]),))
             assert sig is not None
             assert sig.ins[0].index("dim") == node.axis == 2
             assert len(nodes["smax"][1]) == 4

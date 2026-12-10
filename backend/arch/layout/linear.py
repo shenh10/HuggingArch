@@ -589,7 +589,8 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
             raise ValueError(
                 f"{node.display_path}: normalized axis {node.axis} outside "
                 f"rank {rank}")
-    coupled = _coupled_positions(node, rank)
+    coupled = _coupled_positions(
+        node, rank, tuple(len(shape) for shape in in_shapes))
     if coupled is None:
         raise ValueError(
             f"{node.display_path}: no signature of {node.op} describes this "
@@ -615,13 +616,17 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
     return required, state
 
 
-def _coupled_positions(node: Any, rank: int) -> Optional[Tuple[int, ...]]:
+def _coupled_positions(node: Any, rank: int, in_ranks: Tuple[int, ...]
+                       ) -> Optional[Tuple[int, ...]]:
     """Positions of the op's `couples_on` labels in the signature that
-    describes this node at `rank`; None when no signature does."""
+    describes this node at `rank`; None when no signature does. The rule
+    holds the arriving operands, so it hands them over: which form
+    describes a node is answered from them, not from the order the forms
+    happen to be declared in."""
     spec = OP_REGISTRY.get(node.op)
     if spec is None or not spec.couples_on:
         return None
-    sig = signature_for(spec, node, rank)
+    sig = signature_for(spec, node, rank, in_ranks)
     if sig is None or not sig.ins:
         return None
     labels = sig.ins[0]

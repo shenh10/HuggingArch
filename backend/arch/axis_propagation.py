@@ -538,7 +538,7 @@ class IndexSignature:
 
 
 def signature_for(spec, node, rank_out: Optional[int],
-                  in_ranks: Optional[Tuple[int, ...]] = None
+                  in_ranks: Optional[Tuple[int, ...]]
                   ) -> Optional[IndexSignature]:
     """Derive the signature from what the op already declares.
 
@@ -565,11 +565,20 @@ def signature_for(spec, node, rank_out: Optional[int],
     (`permute` wires two operands and declares one on purpose), the first
     fitting signature stands, as it always did.
 
-    `in_ranks` is for a caller that holds the arriving tensors and the node
-    does not — the layout walk, whose shapes live on the `Analysis` and not
-    on the IR node it is placing. Without them the ranks are unknown, the
-    rank half of the preference is vacuous, and an op with two forms of one
-    operand gets whichever is declared first.
+    `in_ranks` is the arriving operands, and it has NO DEFAULT: a caller
+    either holds them — the gates and the layout walk, whose shapes live on
+    the `Analysis` and not on the IR node they are reading — or writes
+    `None` to say it does not. There is no third state, where a caller holds
+    them and leaves them behind; that state is what `dim_map` was in, having
+    derived `in_ranks` from the shapes it was handed and then dropped them
+    here. `None` costs exactly this: among the forms of the right operand
+    count that fit the output rank, the one declared first is answered. The
+    output rank already separates most alternatives — a PRESERVE form at
+    another rank has another output rank — so the only forms it leaves a
+    choice between are the score ops' selection, which comes at two ranks
+    under one output rank, and a caller that cannot hold ranks (the
+    attention plan, which runs before the walk) reads the query and the key
+    axes, which both of those forms spell identically.
     """
     if rank_out is None:
         return None
@@ -978,7 +987,7 @@ def dim_map(op, node, *,
     # and gives cross-input identity for free, which the dispatch cannot. Falls
     # through when the templates do not fit, because a signature that does not
     # fit is not evidence.
-    sig = signature_for(spec, node, rout)
+    sig = signature_for(spec, node, rout, in_ranks)
     if sig is not None:
         return dim_map_from_signature(sig)
 
@@ -1248,21 +1257,33 @@ def _scaled_extent(src: DimSource, in_shapes, dims) -> Any:
 # Q/K/V) and matmul. Everything else is rank-polymorphic or irregular.
 
 
-def edge_consistency_errors(op, in_shapes) -> List[str]:
+def edge_consistency_errors(op, node, in_shapes,
+                            rank_out: Optional[int]) -> List[str]:
     """Connectivity check: for a RANK-SENSITIVE op (one whose logic reads
     specific axis positions — the EXPLICIT attention / CONTRACT families), each
-    wired input must have the rank the op's declared `shape_in` template
-    expects. A wrong rank means a producer of the wrong shape is wired, or a
+    wired input must arrive at the rank the op declares FOR THAT OPERAND. A
+    wrong rank means a producer of the wrong shape is wired, or a
     reshape is missing upstream — the mis-wired-edge bug that the size checks
     miss (they only inspect whatever IS wired) and that arity validation (load
     time) doesn't see (the count can be right while a rank is wrong).
 
-    Enforced only where the op says its `shape_in` rank is a CONTRACT rather
+    Enforced only where the op says its template's rank is a CONTRACT rather
     than an illustration, via `OpSpec.input_rank_is_exact`. That distinction
     is real and measurable: eight ops in the corpus receive a rank their own
     `shape_in` does not show — `rmsnorm` declares three and is applied to
     rank-3 and rank-4 tensors alike, `mul` to rank 1, 3 and 4, `sum_reduce`
     to rank 4. Checking those would be nothing but false positives.
+
+    WHICH declaration an operand is checked against is `signature_for`'s
+    answer, not a reading of `shape_in` taken here. An op declares its
+    operands across `shape_in` AND `alt_shape_in` — the score ops' optional
+    selection lives in the latter, at the two ranks it comes at — and this
+    loop walked `shape_in` alone, so the selection's rank was checked
+    nowhere: a selection at a rank no form declares reached the layout law
+    four hundred lines into the walk and came out as a ValueError there,
+    which is the shape of bug this gate exists to name. When no declared
+    form describes a node wired like this one, that IS the finding; the
+    declarations are the only statement of what may arrive.
 
     It used to be a name list kept here, which meant the two readings of
     `shape_in` were distinguished nowhere the op could see, and an attention
@@ -1271,16 +1292,22 @@ def edge_consistency_errors(op, in_shapes) -> List[str]:
     spec = _lookup(op)
     if spec is None or not spec.input_rank_is_exact:
         return []
-    expected = [len(shape) for shape in spec.operand_shapes]
-    if not expected:
+    if not spec.shape_in and not spec.alt_shape_in:
+        # An op with no input template declares no rank to check against.
         return []
-    errs: List[str] = []
-    for i, rank in enumerate(expected):
-        if i < len(in_shapes) and len(in_shapes[i]) != rank:
-            errs.append(
-                f"{spec.name} input {i} has rank {len(in_shapes[i])}, op expects "
-                f"{rank} (mis-wired edge / missing reshape)")
-    return errs
+    in_ranks = tuple(len(shape) for shape in in_shapes)
+    sig = signature_for(spec, node, rank_out, in_ranks)
+    if sig is None:
+        return [f"{spec.name} is wired with {len(in_ranks)} inputs at ranks "
+                f"{list(in_ranks)} under an output of rank {rank_out}, which "
+                f"no form the op declares describes (mis-wired edge / missing "
+                f"reshape)"]
+    return [
+        f"{spec.name} input {index} has rank {len(in_shapes[index])}, op "
+        f"expects {len(template)} (mis-wired edge / missing reshape)"
+        for index, template in enumerate(sig.ins)
+        if index < len(in_shapes) and len(in_shapes[index]) != len(template)
+    ]
 
 
 def axis_transfer(op, node, in_axis: int, input_index: int = 0) -> Optional[int]:

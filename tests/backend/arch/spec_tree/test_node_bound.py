@@ -34,7 +34,7 @@ def _head_labels(node):
     spec = node.declaration
     if not isinstance(spec, OpSpec) or spec.attention_kernel is None:
         return ()
-    signature = signature_for(spec, node, len(spec.shape_out or ()))
+    signature = signature_for(spec, node, len(spec.shape_out or ()), None)
     if signature is None:
         return ()
     labels = set()

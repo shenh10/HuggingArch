@@ -237,7 +237,12 @@ def _sequence_axis(spec: Any, node: Any,
     is which. A K or V operand has exactly one axis the dim registry classes
     as a sequence; batch, head-count, and feature axes are the other kinds.
     """
-    signature = signature_for(spec, node, len(spec.shape_out or ()))
+    # No ranks: the plan runs before the walk, so the arriving operands do
+    # not exist yet. `signature_for`'s docstring says what that costs — the
+    # first declared form among those of this operand count — and the axes
+    # read here (a key's or a value's sequence axis) are spelled the same by
+    # every form that could be meant.
+    signature = signature_for(spec, node, len(spec.shape_out or ()), None)
     if signature is None or input_index >= len(signature.ins):
         return None
     found = [
@@ -251,7 +256,7 @@ def _head_axis(spec: Any, node: Any,
                input_index: int) -> Optional[Tuple[int, int, str]]:
     """The operand's head axis and the extent the node's frame binds it to
     (`SpecIRNode.bound`): this runs before the walk."""
-    signature = signature_for(spec, node, len(spec.shape_out or ()))
+    signature = signature_for(spec, node, len(spec.shape_out or ()), None)
     if signature is None or input_index >= len(signature.ins):
         return None
     found = [
@@ -300,7 +305,7 @@ def _backward_sequence_sources(
     keeps each row local. A coupled sequence axis (softmax, recurrence,
     selection, contraction) has no backward row correspondence and stops.
     """
-    signature = signature_for(spec, node, output_rank)
+    signature = signature_for(spec, node, output_rank, None)
     if signature is not None:
         label = signature.out[output_axis]
         if not label or label in signature.concat or label in signature.selects:

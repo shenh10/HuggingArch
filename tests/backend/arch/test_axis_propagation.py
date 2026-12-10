@@ -267,25 +267,52 @@ class TestShapeConsistency(unittest.TestCase):
 
 
 class TestEdgeConsistency(unittest.TestCase):
-    """Rank-sensitive ops flag a wrong-rank input (mis-wired edge / missing
-    reshape); rank-polymorphic ops don't."""
+    """Rank-sensitive ops flag an input arriving at a rank no declared form
+    of the op gives that operand (mis-wired edge / missing reshape);
+    rank-polymorphic ops don't."""
+
+    @staticmethod
+    def _errors(op, in_shapes, rank_out):
+        node = _Node(rank_out, in_ranks=tuple(len(s) for s in in_shapes))
+        return edge_consistency_errors(op, node, in_shapes, rank_out)
 
     def test_attention_score_wrong_rank_flagged(self):
         # expects rank-4 Q/K; a rank-3 input → mis-wired / missing head reshape.
-        errs = edge_consistency_errors(
-            "attention_score", [(1, 64, 128), (1, 8, 64, 128)])
+        errs = self._errors(
+            "attention_score", [(1, 64, 128), (1, 8, 64, 128)], 4)
         self.assertTrue(errs)
         self.assertIn("input 0", errs[0])
 
     def test_attention_score_right_rank_clean(self):
-        self.assertEqual(
-            edge_consistency_errors(
-                "attention_score", [(1, 8, 64, 128), (1, 8, 64, 128)]), [])
+        self.assertEqual(self._errors(
+            "attention_score", [(1, 8, 64, 128), (1, 8, 64, 128)], 4), [])
+
+    def test_a_selection_at_a_rank_no_form_declares_is_flagged(self):
+        """The score's third operand is declared too — in `alt_shape_in`, at
+        the two ranks a selection comes at. Checked against `shape_in` alone
+        the operand was not checked at all: a rank-2 index buffer passed this
+        gate and failed inside the layout law instead."""
+        errs = self._errors(
+            "dsa_attention_score",
+            [(1, 64, 7, 576), (1, 1, 2048, 576), (1, 2048)], 4)
+        self.assertTrue(errs)
+        self.assertIn("input 2", errs[0])
+        self.assertIn("expects 3", errs[0])
+
+    def test_a_selection_at_either_declared_rank_is_clean(self):
+        """One index row per query, and one per KV head: both are declared,
+        so neither is a mis-wired edge."""
+        self.assertEqual(self._errors(
+            "dsa_attention_score",
+            [(1, 64, 7, 576), (1, 1, 2048, 576), (1, 7, 2048)], 4), [])
+        self.assertEqual(self._errors(
+            "dsa_attention_score",
+            [(1, 64, 1, 192), (1, 4, 1, 192), (1, 4, 1, 16)], 4), [])
 
     def test_pointwise_rank_polymorphic_skipped(self):
         # rmsnorm (PRESERVE) runs on any rank — never flag.
-        self.assertEqual(edge_consistency_errors("rmsnorm", [(1, 64)]), [])
-        self.assertEqual(edge_consistency_errors("linear", [(1, 64, 8, 128)]), [])
+        self.assertEqual(self._errors("rmsnorm", [(1, 64)], 2), [])
+        self.assertEqual(self._errors("linear", [(1, 64, 8, 128)], 4), [])
 
 
 class TestDimMapPropagator(unittest.TestCase):
@@ -589,6 +616,23 @@ class TestRankOut(unittest.TestCase):
                                 f"({none} None)")
 
 
+class TestArrivingRanksAreNotOptional(unittest.TestCase):
+    """Which declared form describes a node is answered from the operands
+    that arrive at it. A caller holding them and not handing them over gets
+    the form declared first instead, which is a guess — so the parameter has
+    no default and every caller states whether it holds them. `dim_map` had
+    derived them from the shapes it was given and dropped them at the call.
+    """
+
+    def test_the_arriving_ranks_have_no_default(self):
+        import inspect
+
+        from backend.arch.axis_propagation import signature_for
+        self.assertIs(
+            inspect.signature(signature_for).parameters["in_ranks"].default,
+            inspect.Parameter.empty)
+
+
 class TestRewrittenAxisBounds(unittest.TestCase):
     """An axis-rewriting kind's axis is resolved once, bounds included.
 
@@ -604,7 +648,9 @@ class TestRewrittenAxisBounds(unittest.TestCase):
     def _signature(op, node, rank_out_):
         from backend.arch.axis_propagation import signature_for
         from backend.arch.ops import OP_REGISTRY
-        return signature_for(OP_REGISTRY[op], node, rank_out_)
+        # The stand-in node carries its operands as rank-only sources, so
+        # `None` here still reads the ranks off the node.
+        return signature_for(OP_REGISTRY[op], node, rank_out_, None)
 
     def test_an_axis_past_the_template_does_not_fit(self):
         """`concat` on axis 3 of rank-3 operands: Inkling's draft wrote it
