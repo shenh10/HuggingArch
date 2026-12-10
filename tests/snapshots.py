@@ -11,20 +11,22 @@ is None: skipTest(...)` skipped both). This module keeps them apart, and
 from __future__ import annotations
 
 import json
+import functools
 import unittest
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Tuple
 
 # The snapshot directory, the process-wide loader and the shared resolution /
 # program / walk are the corpus's (`tools/corpus_pins/corpus.py`), so a test
 # and the admitter read the corpus the same way.
 from tools.corpus_pins.corpus import (
-    CorpusModel, SNAPSHOT_DIR, shared_loader, shared_walk)
+    MODELS_DIR, CorpusModel, Corpus, SNAPSHOT_DIR, shared_loader, shared_walk)
 
 __all__ = ["SNAPSHOT_DIR", "STRUCTURAL_SNAPSHOT_IDS", "any_snapshot",
-           "backbone_call", "bench_call", "own_walk", "resolve_snapshot",
-           "shared_loader", "shared_program", "shared_walk", "snapshot_config",
-           "snapshot_header", "snapshot_path", "snapshot_present"]
+           "backbone_call", "bench_call", "own_walk", "pinned_spec_configs",
+           "resolve_snapshot", "shared_loader", "shared_program",
+           "shared_walk", "snapshot_config", "snapshot_header",
+           "snapshot_path", "snapshot_present", "spec_walks_at"]
 
 
 # One model per structural family, not a census.  A regression that walks all
@@ -41,6 +43,47 @@ STRUCTURAL_SNAPSHOT_IDS = (
     "stepfun-ai/Step-3.7-Flash",        # ViT encoder + GQA/SWA towers
     "openai/gpt-oss-20b",               # small GQA/SWA attention-sink model
 )
+
+
+@functools.cache
+def pinned_spec_configs() -> Tuple[Tuple[str, Optional[str]], ...]:
+    """Every model spec on disk, with a snapshot that pins a config for it.
+
+    `(spec yaml stem, snapshot stem or None)` over `backend/arch/models/*.yaml`
+    in name order — the cohort a sweep over the corpus's SPECS takes, rather
+    than one over the snapshots, so a spec reached only as a `base:` family
+    is in it too.
+
+    The pairing is the corpus's own: a snapshot's resolution names every spec
+    file it reads, its own yaml and the `base:` chain under it
+    (`CorpusModel.spec_files`), so a family spec is paired with the
+    checkpoints that descend from it. `None` where no snapshot reaches the
+    spec at all; a walk of it needs a config, because every `dims:` entry of
+    a spec names a `config.` field, and the corpus pins none.
+    """
+    reaching: dict = {}
+    for model in Corpus.models():
+        for path in model.spec_files():
+            path = Path(path).resolve()
+            if path.parent == MODELS_DIR.resolve():
+                reaching.setdefault(path.stem, []).append(model.stem)
+    return tuple(
+        (path.stem, min(reaching[path.stem]) if path.stem in reaching else None)
+        for path in sorted(MODELS_DIR.glob("*.yaml")))
+
+
+def spec_walks_at(spec: str, snapshot: Optional[str]) -> str:
+    """The model id a spec walks at, as `pinned_spec_configs` paired it.
+
+    Skips the calling test where the corpus pins no config for `spec` — the
+    same split `snapshot_config` makes for a model id, one level up: a spec
+    nothing pins has nothing to walk, and saying so is this module's, not
+    each caller's."""
+    if snapshot is None:
+        raise unittest.SkipTest(
+            f"{spec}.yaml: no snapshot in the corpus resolves to this spec, "
+            "so nothing pins a config to walk it at")
+    return snapshot.replace("__", "/", 1)
 
 
 def snapshot_path(name: str) -> Path:

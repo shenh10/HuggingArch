@@ -284,18 +284,6 @@
   },
   {
     "identifiers": [
-      "deepseek-ai/DeepSeek-V3",
-      "deepseek-ai/DeepSeek-V4-Flash",
-      "meta-llama/Llama-3.2-1B",
-      "nvidia/NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
-      "openai/gpt-oss-20b"
-    ],
-    "kind": "curated",
-    "module": "tests/backend/arch/eval/test_walk_decides_nothing.py",
-    "name": "MODELS"
-  },
-  {
-    "identifiers": [
       "Qwen/Qwen3-Coder-Next",
       "XiaomiMiMo/MiMo-V2.5",
       "deepseek-ai/DeepSeek-V3",

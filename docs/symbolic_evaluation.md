@@ -59,6 +59,56 @@ points:
 *Example (gpt-oss-20b sliding layer).* The keys a query attends are
 `Min(s_kv, 128)`. That is one law, not a branch the walk takes.
 
+### What holds the rule, and what it does not reach yet
+
+`tests/backend/arch/eval/test_walk_decides_nothing.py` is the gate. Its cohort
+is derived: every spec under `backend/arch/models/`, each paired with a
+snapshot the corpus pins a config for — a walk needs one, since every `dims:`
+entry names a `config.` field — on each mesh and both phases, read through
+every layer a consumer takes numbers from. A spec no snapshot reaches skips
+with that reason rather than being left out. Besides a clean walk the gate
+accepts one outcome: a refusal that names its owner, which is what
+`backend/arch/eval/refusal.py`'s kinds are for. A refusal raised as the bare
+base names none — that file's own words — so the gate reddens on it; one
+stands today, the windowed KV the walk refuses to place under prefill CP,
+registered as [known limitations §1.4](known_limitations.md). Two gaps are
+open, and both are the same missing fact: who owns the contract once an
+extent stops being a `Dim`.
+
+- **A Python `if` on a law, at a site no corpus graph reaches.** The layout
+  algebra strips an extent to a bare expression (`geometry._whole`, which is
+  `dim.floored`), and a bare expression no longer carries `Dim`'s `Undecided`,
+  so an `if` on it decides what the walk may not. The replayable count of them
+  is `tools.scoreboard.undecided_decision_sites()`: of the 100 sites it reports
+  in `backend/arch/layout/` and `backend/arch/eval/`, **52 are comparisons** —
+  its order and equality sites, 27 in `layout/` and 25 in `eval/`, the rest
+  being zero tests and bare divisions. Read 52 as a floor, not a census: that
+  scan cannot see past `_whole`, and annotating `_whole` as returning a `Dim`
+  takes `geometry.py` alone from 1 site to 11. Two comparisons that stand
+  today: `layout._check_index`'s `extent <= 0`, which the scan does not see,
+  and `physical_cache._project_state`'s `value_of(global_) <= 0`, which it does
+  and which — unlike the `local_value` test two lines above it — has no
+  `varies` guard in front of it. The gate reddens one only when some graph
+  reaches it, which for most of them no spec in the corpus does. What would
+  catch them all is the type, not a scan: an extent that keeps its contract
+  past `floored` refuses the comparison where it is written. The syntax route
+  cannot:
+  `tests/meta/test_symbolic_decisions.py` already runs it, says in its own
+  docstring that the question is not decidable by reading syntax because there
+  are no types here, and pins its sites by name — and it did not see
+  `slice_axis` at all, because its taint begins on `eval/dim.py`'s public
+  surface and does not cross a private `_whole(extent: Any) -> Any`.
+- **A mesh that cuts nothing never calls a layout handler.** The same graph
+  that reddens under `cp8` passes under `tp1`, because a rule that places
+  nothing does not ask the geometry handlers anything. What passes is the mesh
+  that cuts nothing, and only that — not tensor parallelism: measured on the
+  gate's fixture, `cp2`, `cp4`, `cp8`, `tp_attention = 8`, a full `tp8`, `ep8`,
+  `dp8ep8` and `dcp2` all redden, each cutting some axis of that graph. So a
+  defect in a handler is seen under any mesh that cuts an axis of the graph and
+  under none that cuts none, which makes the mesh a case dimension of the gate
+  rather than a choice — and is why `cp8` is the first mesh the default run
+  takes.
+
 ## 4. Reading a point
 
 `Analysis.at(Point(...))` (`backend/arch/eval/analysis.py:481`; `Point` at

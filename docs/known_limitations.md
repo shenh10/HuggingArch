@@ -88,6 +88,37 @@ wherever a framework's placement depends on its version or the GPU generation.
 **Fix.** Let the framework binding choose among placements that the spec
 declares. No such mechanism exists yet, and it must not be added per model.
 
+### 1.4 Windowed KV under prefill context parallelism is refused, not priced
+
+**Today.** `geometry.sequence_window`
+(`backend/arch/layout/geometry.py`) places the eviction window a cached
+tensor is read through, and it requires the arriving sequence axis to be
+whole: "a cached tensor leaves its producer whole, so eviction is local". Its
+own docstring states why that should hold under context parallelism —
+"Prefill CP gathers a cached tensor at its producer, so the window sees whole
+positions" — but for DeepSeek-V4.1-Flash's DSpark KV the axis arrives cut,
+and the walk refuses. Measured: `legal_parallel_degrees` on that model
+accepts **no** `cp_ep` degree (2, 4 and 8 all refused with that message),
+where `dp_ep` and `tp_ep` accept 2, 4 and 8.
+
+**Deviation.** The CP column disappears from the Scaling panel for that
+model, so a deployment serving stacks do run is not priced at all rather
+than priced wrong. The error is in coverage, not in a number, and the
+direction is not optimistic. The refusal is also stated in the wrong
+vocabulary: it is raised as a bare `LayoutRefusal`, which
+`backend/arch/eval/refusal.py` says "states no owner, and is not claimed for
+any side", so it reads as "this layout does not deploy" when what it means
+is that the engine cannot yet evaluate this one.
+
+**Fix.** Two halves, in this order. Name it: raise it as an
+`EngineGap(capability="windowed KV under CP in prefill")` at the site, so
+every reader — the sweep, a blocked record, the gate named below — sees an
+engine gap and not a verdict about the deployment. Then close it: decide where the
+cached producer is gathered under prefill CP, and let the window read whole
+positions as its docstring already claims, rather than meeting a cut axis.
+Pinned meanwhile by `tests/backend/arch/eval/test_walk_decides_nothing.py`,
+which reddens on an ownerless refusal and therefore on this one.
+
 ---
 
 ## 2. Mixture of experts
