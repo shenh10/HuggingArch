@@ -159,14 +159,11 @@ gate_regression() {
 # What a release must do on its own: the web app builds, the shared web/src
 # modules still behave as their contract tests say, the service layer stays
 # out of the core, and the app answers its root, health, cache-header,
-# estimate and agent endpoints.
-#
-# Not the model-list endpoint, though `tests/backend/api/test_supported_models_api.py`
-# is in the list below. That file holds one test, it walks every supported
-# model through `/analyze`, and it is `regression`-marked, so this gate
-# collects nothing from it — the entry is a name in a list with no question
-# behind it. deploy.yml's comment claimed the endpoint was covered; it was
-# not. test_web_unit_tests.py is in this
+# estimate, model-list and agent endpoints. The model-list entry
+# (`test_supported_models_api.py`) used to collect nothing here — its one
+# test walked every model through `/analyze` and was `regression`-marked — so
+# this sentence named an endpoint the gate never asked about; the file now
+# also holds the one request that asks it. test_web_unit_tests.py is in this
 # list and not only in `full` because it fails rather than skips when the
 # Node toolchain is missing under CI, so a release cannot go out with the
 # shared modules unchecked.

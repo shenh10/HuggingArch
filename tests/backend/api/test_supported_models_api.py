@@ -1,9 +1,14 @@
-"""End-to-end /analyze sanity test for every model in supported_models.txt.
+"""What the curated list answers: the model-list endpoint, and /analyze.
 
-Catches errors that only surface at the API-response-builder boundary
-(diagrams, block_graph, dtype attaching, etc.) — analyzer-level smoke
-tests don't exercise those code paths. Uses FastAPI's TestClient so no
-external HTTP server is needed.
+`GET /supported-models` is what the model-id input on every page reads, and
+the curated file is its `built-in` half; that is one request and it belongs
+in the release gate, which is why it is the test with no marker here. The
+/analyze walk below it is the per-model check — it catches errors that only
+surface at the API-response-builder boundary (diagrams, block_graph, dtype
+attaching, etc.), which analyzer-level smoke tests don't exercise, and it
+costs one analysis per supported model, so it is `regression`.
+
+Both use FastAPI's TestClient, so no external HTTP server is needed.
 """
 import sys
 import unittest
@@ -31,6 +36,21 @@ def _load_supported_ids() -> list:
                 continue
             ids.append(line)
     return ids
+
+
+def test_the_endpoint_offers_every_curated_id_as_built_in() -> None:
+    """The curated file is the `built-in` half of what /supported-models
+    offers. The rest of the payload is wider on purpose — repo snapshots and
+    a local model_info cache come back as `cached`, locally registered models
+    as `custom` — so the list is compared against its own source, not
+    against the whole response."""
+    response = TestClient(app).get("/supported-models")
+    assert response.status_code == 200, response.text
+    payload = response.json()
+    built_in = [item["model_id"] for item in payload["items"]
+                if item["source"] == "built-in"]
+    assert built_in == sorted(set(_load_supported_ids()))
+    assert payload["model_ids"] == [item["model_id"] for item in payload["items"]]
 
 
 @pytest.mark.regression  # every supported model
