@@ -3029,6 +3029,14 @@ register_op(OpSpec("relative_distance_bias",
                 "one bias per attended key, at the query-key distance, and "
                 "zero where that distance falls outside the profile. The "
                 "distance axis is gathered over and does not survive.",
+    # `s_attend` is a key the CALL SITE binds, so it belongs here. Two of
+    # this op's own readers want it — `out_key`, the axis it BUILDS, and its
+    # `cost_pairs` law — and the engine binds that name nowhere near here:
+    # it binds it (`evaluator`, from `positions.read`) on the node whose op
+    # publishes a KV-positions law, a windowed score, in that node's frame,
+    # and this op publishes none. This operand is not a KV stream at all
+    # (it is a per-distance profile), so no arriving law narrows anything
+    # here either.
     required_dims=("n_heads", "s_attend"),
 ))
 
@@ -3063,6 +3071,19 @@ register_op(OpSpec("token_sink_softmax",
     description="Row-wise softmax with one per-token, per-head sink logit "
                 "joining the denominator and then discarded. The per-head "
                 "constant form is `softmax_with_sink`.",
+    # `s_attend` is the call site's to bind, and nothing else can bind it
+    # here. The law that reads it is this op's OWN `cost_pairs`
+    # (`_attended_pairs`, the live pairs its matrix costs), and `cost_pairs`
+    # is evaluated on this node's dims (`evaluator`). This op publishes no KV
+    # law at all — no `kv_positions_per_query`, no
+    # `kv_storage_positions_per_query` — so the engine's own binding of
+    # `s_attend`, which happens on the node whose op DOES publish one (the
+    # windowed score that narrowed the keys) and lands in that node's frame,
+    # never reaches this one.
+    # Measured on Inkling-2-Small, whose score IS a narrowing
+    # `swa_attention_score`: dropping the binding from this call site refuses
+    # the model at projection with `token_sink_softmax: its cost_pairs law
+    # failed to evaluate: KeyError: 's_attend'`.
     required_dims=("n_heads", "s_attend"),
 ))
 

@@ -1032,10 +1032,17 @@ class OpSpec:
     # a friendly "node X using op Y is missing dim Z" error
     # instead of a runtime `KeyError: 'Z'` deep in shape inference.
     #
-    # Universal axes that the engine binds globally — `B`, `s_ctx`,
-    # `s_query`, `s_kv`, `M`, `s_pairs` — are NOT listed here
-    # (they're always available in `dims`); only op-local keys
-    # the call site must bind.
+    # What to leave out is decided by WHO BINDS the axis, not by a list of
+    # names to remember. The phase binds `B`, `s_ctx`, `s_query`, `s_kv` and
+    # the laws it derives from them (`binding.STEP_LAWS`: `s_past`,
+    # `s_pairs`), so those are in every node's dims and are NOT listed here.
+    # An axis a particular NODE's law produces is not: the engine binds
+    # `s_attend` in the frame of the node whose op publishes a KV-positions
+    # law (a windowed or sparse score, from `positions.read`) and in no
+    # other, and a routed zone binds `M` where the dispatch writes it. So an
+    # op whose own law reads such a name lists it and its call site binds it,
+    # even when an upstream node binds the same name — a reader does not
+    # inherit the producer's frame.
     required_dims: Tuple[str, ...] = ()
     # Model-scope dims the op reads off its scope's binding rather than off
     # its node's `dims:` — a dispatch's routing counts. Declared so a static
