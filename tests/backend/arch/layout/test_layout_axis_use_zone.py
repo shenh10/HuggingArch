@@ -139,6 +139,8 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
  'relative_distance_bias': {'in': ('route', '', ''),
                             's_attend': ('separable', '', 'attention_kernel'),
                             's_query': ('separable', '', 'attention_kernel')},
+ 'reuse_target_topk_indices': {'in': ('route', '', ''),
+                               'target_rows': ('recurrent', 'state', '')},
  'topk': {'in': ('normalize', 'topk', '')}}
 
 #: Same pin for the spec-scoped custom ops.
@@ -307,6 +309,14 @@ class TestHoldCoupledWhole(unittest.TestCase):
         # labels ('B', 'n_heads', 's_query', 'in'): `s_query` is the score
         # matrix's pairing axis and plan-owned, `in` is the gathered profile.
         self.assertEqual(rule.held, [3])
+
+    def test_index_builder_holds_both_of_its_coupled_axes(self):
+        rule = _RecordingRule()
+        node = self._node("reuse_target_topk_indices", 3)
+        au.hold_coupled_whole(rule, node, _State(3), "indexed over")
+        # labels ('B', 'target_rows', 'in'): neither is a plan's, so both the
+        # streamed state axis and the arithmetic index axis arrive whole.
+        self.assertEqual(rule.held, [1, 2])
 
     def test_a_rank_no_signature_describes_is_refused(self):
         rule = _RecordingRule()

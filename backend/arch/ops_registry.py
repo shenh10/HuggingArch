@@ -2528,6 +2528,64 @@ register_op(OpSpec("dsa_topk_mask",
     output_dtype="I32",
 ))
 
+# A speculative drafter's index builder: it reads the TARGET step's selection
+# and emits one selection row per DRAFT query. Tencent Hy4's DFly layers are
+# the case — each draft layer reuses the target's top-k snapshot, keeps the
+# listed positions that precede the anchor, appends the always-attended local
+# history, and then appends that draft query's own causal block, which is
+# where the rows stop agreeing: vLLM launches on `(req, query_offset, layer)`
+# and writes row `req * QUERY_WIDTH + query_offset`, with `is_causal` a
+# function of `query_offset`. So the number of rows is the draft block's, not
+# the target step's, and the width is the built list's, not the snapshot's.
+#
+# TWO axes change at once, which is why the kind is `explicit`: every
+# axis-rewriting kind (`axis_replace` / `axis_select` / `axis_concat`)
+# rewrites exactly one axis, and `broadcast` inserts an axis rather than
+# re-sizing one. `explicit` means the output half is declared instead of
+# derived, and `shape_out` is that declaration — the labels absent from the
+# operand are new indices whose extents the call site binds. No hand-written
+# DimMap: `signature_for` reads the labels off these two templates.
+#
+# It couples along both of its operand's own axes and along neither of the
+# ones it builds. `target_rows` carries the state it streams across decode
+# steps (`carries_recurrent_state`; a `state:` cache entry names the node as
+# its carrier), and every draft row is built from the anchor position that
+# axis ends at, so no cut of it leaves a rank able to build a row. `in` is
+# the snapshot's width, which the builder FILTERS by position and compacts:
+# any output slot may come from any input slot, the same gather coupling
+# `gather` declares on its own `in`. The rows and the width it writes are new
+# indices no cut of the operand reaches.
+register_op(OpSpec("reuse_target_topk_indices",
+    couples_on=("target_rows", "in"),
+    carries_recurrent_state=True,
+    # Both edges carry a SELECTION of cache positions, not an activation: the
+    # operand is the target layer's `dsa_topk_mask` output and the product is
+    # wired to a sparse attention's selection port. int32 on both sides, as
+    # `dsa_topk_mask` already declares for the list it emits.
+    input_kinds=("mask",),
+    input_dtype="I32",
+    output_kind="mask",
+    output_dtype="I32",
+    # One compare-and-write per index the step emits. The filter's read of the
+    # target row is traffic, not arithmetic.
+    flops_fn=lambda d: d["B"] * d["draft_rows"] * d["out"],
+    params_fn=_zero,
+    # Rank is a contract: a rank-2 operand is a selection whose batch axis is
+    # missing, and rows are what this op is about.
+    input_rank_is_exact=True,
+    shape_in=("B", "target_rows", "in"),
+    shape_out=("B", "draft_rows", "out"),
+    shape_kind="explicit",
+    formula="idx[b,q] = [ target[b, anchor] kept below the local window ] ++ "
+            "[ local history ] ++ [ anchor … anchor + q ]   (padded to `out` with −1)",
+    description="Build one draft query's physical KV index list from the "
+                "target step's top-k snapshot, the always-attended local "
+                "history and that query's own causal block. One row per "
+                "draft query; the width is the built list's, not the "
+                "snapshot's.",
+    required_dims=("draft_rows", "out"),
+))
+
 # --- DSA (DeepSeek Sparse Attention) variants ---
 #
 # Key difference vs dense attention: the query whose causal context is `c`

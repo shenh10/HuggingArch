@@ -193,6 +193,22 @@ class TestDimMapStructure(unittest.TestCase):
         self.assertEqual(dm_ap[3].refs, ((1, 3),))
         self.assertEqual(axis_transfer("dsa_attention_apply", n_ap, 1), 1)
 
+    def test_reuse_target_topk_resizes_both_rows_and_width(self):
+        """A draft step's index builder re-sizes TWO axes of one operand.
+
+        One row per draft query, not per target token, and a width the built
+        list's rather than the snapshot's. Every axis-rewriting kind rewrites
+        exactly one axis, so either axis coming back `from` means the rule
+        collapsed to one of them and the draft rows would be read as the
+        target's.
+        """
+        n = _Node(3, in_ranks=(3,))
+        dm = dim_map("reuse_target_topk_indices", n)
+        self.assertEqual([s.kind for s in dm], ["from", "new", "new"])
+        self.assertEqual((dm[1].dim_key, dm[2].dim_key), ("draft_rows", "out"))
+        self.assertEqual(dm[0].refs, ((0, 0),))
+        self.assertEqual(rank_out("reuse_target_topk_indices", n, (3,)), 3)
+
     def test_relative_distance_bias_consumes_the_distance_axis(self):
         """The profile is gathered over at the query-key distance, so the
         distance axis does not survive: the output's last axis is the attended

@@ -1410,6 +1410,9 @@ _HANDLERS = {
     "slice": _geometry.slice_axis,
     "one_hot": _geometry.one_hot,
     "shift": _geometry.shift_axis,
+    # A gather whose index is arithmetic: the axes it reads along arrive
+    # whole, the axes it builds are new indices.
+    "reuse_target_topk_indices": _geometry.index_gather,
     "sample": _linear.unary,  # layout pass-through; extent change is the DimMap
     # A factor built from the token's own position, broadcast over heads and
     # features: pointwise, so the arriving layout passes through.

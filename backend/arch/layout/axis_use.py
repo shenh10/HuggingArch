@@ -329,6 +329,14 @@ AXIS_USE = {
     # through would hand the `add` two layouts that do not tile.
     "relative_distance_bias": {"in": _R, "s_query": _PAIR,
                                "s_attend": _PAIR},
+    "reuse_target_topk_indices": {
+        "target_rows": AxisUse(RECURRENT, "state",
+                               note="the index buffer the builder streams "
+                                    "across decode steps runs along the "
+                                    "target's rows, and every draft row is "
+                                    "built from the anchor they end at"),
+        "in": _R,
+    },
 }
 
 def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]

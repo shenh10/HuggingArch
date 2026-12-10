@@ -873,6 +873,11 @@ _EXPLICIT_RANK = op_keyed({
     # A history axis appears before the feature axis, or grows.
     "stack_init": lambda ir, node: ir[0] + 1 if ir else None,
     "stack_append": lambda ir, node: ir[0] if ir else None,
+    # A draft step's index builder re-sizes the rows and the width of the
+    # selection it reads and adds no axis: `[B, target_rows, in]` →
+    # `[B, draft_rows, out]`. The labels are `shape_out`'s; only the rank
+    # relation belongs here.
+    "reuse_target_topk_indices": lambda ir, node: ir[0] if ir else None,
 })
 
 

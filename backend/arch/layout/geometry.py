@@ -21,6 +21,7 @@ from backend.arch.eval.refusal import LayoutRefusal
 from backend.arch.shape_node import ShapeProbe
 
 from .attention import AttentionForm
+from .axis_use import hold_coupled_whole
 from .edge import EdgeState
 from .layout import (
     Block,
@@ -328,6 +329,36 @@ def shift_axis(rule: LayoutPropagation, node: Any,
     required[index] = need
     return required, EdgeState(need.layout, need.value, need.workload,
                                need.provenance)
+
+
+def index_gather(rule: LayoutPropagation, node: Any,
+                 states: List[Optional[EdgeState]], in_shapes: Sequence[Any]
+                 ) -> Tuple[List[EdgeState], EdgeState]:
+    """An op that BUILDS its output axes by indexing its operand: the axes it
+    indexes along arrive whole, and the axes it builds are new indices.
+
+    Which axes it indexes along is the op's own `couples_on`, located in the
+    signature that describes this node (`axis_use.hold_coupled_whole`) — the
+    same reading `linear.normalize_axis` takes for the axis a normalization
+    needs whole. Nothing here names an op or an axis position: a second op of
+    this law adds a `couples_on` and a tag, not a branch.
+
+    The index is arithmetic the op does for itself (a position filtered
+    against an anchor), so no shard of the indexed axis leaves a rank holding
+    the element its own output asks for; the axis is required whole and the
+    walk prices the gather. Every output axis then comes from the DimMap: an
+    axis copied from the operand keeps its layout, an axis the op builds is a
+    new index and arrives replicated.
+    """
+    index, state = rule.sole(node, states)
+    if state.workload is not None:
+        raise ValueError(
+            f"{node.display_path}: a routed tensor cannot be re-indexed "
+            "inside the dispatch/combine zone")
+    state = hold_coupled_whole(rule, node, state, "indexed over")
+    states = list(states)
+    states[index] = state
+    return geometry_from_dim_map(rule, node, states, in_shapes)
 
 
 def view_merge(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeState]],
