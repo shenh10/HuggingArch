@@ -39,6 +39,18 @@ from backend.arch.ops import (OP_REGISTRY, collective_schedule,
 COMM_OPS = frozenset(
     name for name, spec in OP_REGISTRY.items() if spec.is_comm_op)
 
+#: The collectives the three in-domain all-reduce algorithms below run: the
+#: ones that REDUCE what their members hold and leave the result on every
+#: one of them (`ops.reduces_to_every_rank`). That is the property each of
+#: those schedules is built around — a one-shot sums the copies it received,
+#: a two-shot reduces a slice then writes the sum back to everyone, NVLS
+#: reduces in the switch and multicasts the sum — so it is the property the
+#: membership is asked from, not a name. Spelled `all_reduce` three times
+#: here before, which is the same rule written four times and no way to tell
+#: that a second such collective had been registered and missed.
+REDUCES_TO_EVERY_RANK = frozenset(
+    name for name in OP_REGISTRY if reduces_to_every_rank(name))
+
 
 @dataclass(frozen=True)
 class RouteFanout:
@@ -363,7 +375,7 @@ ALGORITHMS: Dict[str, CollectiveAlgorithm] = {
             "one_shot", frozenset({"nvlink"}),
             lambda op, n: 1 if n > 1 else 0,
             lambda op, n: float(n - 1) if n > 1 else 0.0,
-            frozenset({"all_reduce"}),
+            REDUCES_TO_EVERY_RANK,
             "each rank writes its whole payload to every peer, then sums the "
             "copies it received itself",
             (("all_to_all", "every rank writes its payload to every peer and "
@@ -372,7 +384,7 @@ ALGORITHMS: Dict[str, CollectiveAlgorithm] = {
             "two_shot", frozenset({"nvlink"}),
             lambda op, n: 2 if n > 1 else 0,
             lambda op, n: 2.0 * (n - 1) / n if n > 1 else 0.0,
-            frozenset({"all_reduce"}),
+            REDUCES_TO_EVERY_RANK,
             "each rank sums one 1/N slice gathered straight from every peer, "
             "then writes its summed slice back to every peer",
             (("reduce_scatter", "each rank reduces its 1/N slice from every "
@@ -383,7 +395,7 @@ ALGORITHMS: Dict[str, CollectiveAlgorithm] = {
             "nvls", frozenset({"nvlink", "nvls"}),
             lambda op, n: 2 if n > 1 else 0,
             lambda op, n: (n - 1) / n if n > 1 else 0.0,
-            frozenset({"all_reduce"}),
+            REDUCES_TO_EVERY_RANK,
             "each rank sends its slice into the NVSwitch, which reduces it "
             "and multicasts the sum back to every rank",
             (("switch_reduce", "the switch reduces each 1/N slice across the "
