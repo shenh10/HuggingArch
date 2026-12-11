@@ -17,7 +17,7 @@ from backend.arch.eval.dim import names_of, require_equal, value_of
 from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.eval.transition import InputRequirements, KernelGeometry
 
-from .axis_use import AXIS_USE
+from .axis_use import AXIS_USE, hold_coupled_whole
 from .edge import EdgeState
 from .groups import same
 from .layout import (
@@ -186,6 +186,109 @@ def softmax_with_sink(rule: LayoutPropagation, node: Any, states: List[Optional[
         )
     return required, EdgeState(
         need.layout, need.value, need.workload, need.provenance)
+
+def relative_distance_bias(rule: LayoutPropagation, node: Any,
+        states: List[Optional[EdgeState]],
+        in_shapes: Sequence[Any],
+        ) -> Tuple[List[EdgeState], EdgeState]:
+    """A SECOND producer of the score matrix, from a per-query profile.
+
+    It gathers along the distance axis — any output element may read any
+    distance, so that axis arrives whole (`hold_coupled_whole`, which skips
+    the axes a plan owns) — and then its product is a `[B, H, s_query,
+    s_attend]` matrix that an `add` folds onto the score. Which means its
+    pairing axes are the ATTENTION KERNEL PLAN's, exactly as the score's own
+    are, and the op declares them so.
+
+    It cannot be read off this node's operand alone: under a head
+    repartition (Ulysses) the plan moves the score matrix's cut off the query
+    rows and onto the heads at the kernel's entry, and a bias that passed its
+    query cut through would be added to a matrix cut on a different axis —
+    which is not a wrong number, it is two layouts that do not tile, and it
+    is why this law asks the plan instead of passing through. Measured on
+    Inkling-2-Small's windowed layer under cp=2 (`ulysses`, prefill): the
+    score arrived cut on heads, the bias on queries.
+
+    What it owes on that seam is what the OTHER non-Q/K operand of the same
+    kernel owes — the top-k index list, which `_under_selection` gathers on
+    its query rows (`gather_resident_axis`): a rank serving its head subset
+    needs every query's bias, exactly as it needs every query's indices.
+    Every other form keeps the operand's own batch, head and query
+    placement. Either way the key axis it builds is a new index.
+    """
+    index, state = rule.sole(node, states)
+    if state.workload is not None:
+        raise ValueError(
+            f"{node.display_path}: a routed tensor cannot be a score "
+            "matrix")
+    state = hold_coupled_whole(rule, node, state, "indexed over",
+                               tuple(len(shape) for shape in in_shapes))
+    if rule.attention.form == AttentionForm.HEAD_REPARTITION:
+        state = rule.attention.gather_resident_axis(
+            node, state, 2, "the relative-distance bias's query rows")
+    required = list(states)
+    required[index] = state
+    return required, EdgeState(
+        (*state.layout[:3], rule.replicated()),
+        state.value, state.workload, state.provenance)
+
+
+def token_sink_softmax(rule: LayoutPropagation, node: Any,
+        states: List[Optional[EdgeState]],
+        in_shapes: Sequence[Any],
+        ) -> Tuple[List[EdgeState], EdgeState]:
+    """Softmax over the score matrix with one sink logit per (request, query,
+    head) in the denominator.
+
+    The normalized axis is the same axis under the same plan as every other
+    attention softmax, so the score side is `normalized_attention_scores`.
+    What differs is the sink: an ACTIVATION a projection computes per token,
+    not the `[n_heads]` parameter `softmax_with_sink` takes. Its three axes
+    are the score matrix's own request, query and head axes, and the op says
+    so in its operand templates — so the requirement is read off those
+    labels rather than written as positions here, which is what keeps a
+    head-sharded sink co-placed with the heads it biases.
+    """
+    if len(states) != 2 or any(state is None for state in states):
+        raise ValueError(
+            f"{node.display_path}: {node.op} expects resolved score and "
+            "sink inputs")
+    scores, sink = states
+    sig = signature_for(OP_REGISTRY[node.op], node, len(scores.layout),
+                        tuple(len(shape) for shape in in_shapes))
+    if sig is None or len(sig.ins) != 2:
+        raise ValueError(
+            f"{node.display_path}: no signature of {node.op} describes a "
+            f"rank-{len(scores.layout)} score matrix with a rank-"
+            f"{len(sink.layout)} sink")
+    if sink.value is not None or sink.workload is not None:
+        raise ValueError(
+            f"{node.display_path}: the sink logit must be a complete "
+            "activation")
+    need = normalized_attention_scores(rule, node, scores)
+    if rule.attention.form == AttentionForm.CACHE_SHARD:
+        raise NotImplementedError(
+            f"{node.display_path}: DCP gathered-head softmax has a "
+            "per-token sink but no physical sink replication or side-flow "
+            "contract")
+    if rule.attention.form == AttentionForm.HEAD_REPARTITION:
+        # The plan has moved the matrix's cut off the query rows and onto the
+        # heads, so a rank needs every query's sink for the heads it serves —
+        # and the interior head cut is the kernel's, not this operand's. It
+        # takes the whole per-token sink and slices its own heads out of it:
+        # one gather of the row cut it arrived with, the same row gather the
+        # kernel's index list owes on this seam (`_under_selection`).
+        sink_need = EdgeState(
+            tuple(rule.replicated() for _ in sig.ins[1]), None)
+    else:
+        # Each sink axis is the score axis carrying the same label.
+        score_axis = {label: axis for axis, label in enumerate(sig.ins[0])}
+        sink_need = EdgeState(
+            tuple(need.layout[score_axis[label]] for label in sig.ins[1]),
+            None)
+    return [need, sink_need], EdgeState(
+        need.layout, need.value, need.workload, need.provenance)
+
 
 def head_shared_operand(rule: LayoutPropagation, node: SpecIRNode,
                         input_index: int, in_shapes: Sequence[Any]) -> bool:

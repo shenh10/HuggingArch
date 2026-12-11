@@ -29,12 +29,14 @@ only a plan declaring an online form turns a normalize into a Partial.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
-                                          VIEW_MERGE_AXES, dim_map)
+                                          VIEW_MERGE_AXES, dim_map,
+                                          signature_for)
 from backend.arch.op_names import op_keyed
+from backend.arch.ops import OP_REGISTRY
 from backend.arch.ops_base import AXIS_USE_RECURRENT
 from backend.arch.schema.custom_ops import AXIS_USE_CATEGORIES
 from backend.arch.shape_node import ShapeProbe
@@ -276,6 +278,14 @@ AXIS_USE = {
                                               plan="attention_kernel",
                                               note="window-bounded + "
                                                    "per-head key-0 bias")},
+    # One sink logit per (request, query, head) joins the same denominator,
+    # so the normalized axis is the same axis under the same plan. Declared
+    # on `s_attend` — the keys one query attends — because the op serves a
+    # dense layer and a windowed one, and that is the label both bind.
+    "token_sink_softmax": {"s_attend": AxisUse(NORMALIZE, "softmax",
+                                              plan="attention_kernel",
+                                              note="per-token, per-head "
+                                                   "sink in the denominator")},
     # The window as a property of the TENSOR, not of whoever scores it:
     # same reach as `swa_attention_score.s_kv`, carried on the stream.
     "sliding_window_kv": {"s_in": _w("s_window")},
@@ -307,7 +317,87 @@ AXIS_USE = {
     "hash_route": {"n_vocab": _R},
     "gather": {"in": _R},
     "group_mask_apply": {"in": _R, "n_groups_active": _R},
+    # Two gathers whose index is arithmetic rather than an operand, so the
+    # axis they read along has to be local: which element an output reads is
+    # a query-key distance, or a position filtered against an anchor, and
+    # neither is a bound this layer can shard on. Same repair as `gather`'s
+    # own `in` — re-partition the operand, nothing to reduce.
+    #
+    # The bias's other two axes are the score matrix's own pairing axes, and
+    # it is a producer of that matrix: a head repartition moves the cut off
+    # the query rows at the kernel's entry, so passing the operand's cut
+    # through would hand the `add` two layouts that do not tile.
+    "relative_distance_bias": {"in": _R, "s_query": _PAIR,
+                               "s_attend": _PAIR},
 }
+
+def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
+                 ) -> Optional[Tuple[Tuple[int, str], ...]]:
+    """`(position, label)` for each of the op's `couples_on` labels, located
+    in the signature that describes this `rank`-axis node; None when no
+    signature does.
+
+    Where a coupled axis SITS is the op's own statement — its operand
+    template names the axis and `couples_on` names the label — and a handler
+    that needs it reads it here instead of hard-coding a position. Both
+    readers ask the same question: a normalization needs the axis it
+    normalizes whole (`linear.normalize_axis`), a gather needs the axis it
+    indexes along whole (`geometry.index_gather`), and neither should learn
+    the position from anywhere but the declaration. A node no signature
+    describes gets None: which axis the op couples along is then nobody's
+    statement, and a handler refuses rather than guessing the last one.
+
+    `in_ranks` is the arriving operands, and it carries `signature_for`'s
+    contract unchanged, no default included: WHICH declared form describes
+    this node is answered from the operands that arrived at it, so a reader
+    holding them hands them over and a reader without them writes `None` and
+    takes the first form of the right operand count. Both of today's readers
+    are layout laws, which receive the arriving shapes.
+    """
+    spec = OP_REGISTRY.get(node.op)
+    if spec is None or not spec.couples_on:
+        return None
+    sig = signature_for(spec, node, rank, in_ranks)
+    if sig is None or not sig.ins:
+        return None
+    labels = sig.ins[0]
+    if len(labels) != rank:
+        return None
+    return tuple((i, lbl) for i, lbl in enumerate(labels)
+                 if lbl in spec.couples_on)
+
+
+def hold_coupled_whole(rule: Any, node: Any, state: Any, what: str,
+                       in_ranks: Optional[Tuple[int, ...]]) -> Any:
+    """Hold whole every axis the op couples along, except those a PLAN owns.
+
+    The axes come from `coupled_axes` — the op's own `couples_on`, located in
+    the signature that describes this node, which is why the arriving
+    operands travel with the question — and whether an axis is the handler's
+    to hold is the tag's `plan` field, which exists to say exactly that: a
+    plan-owned axis is placed by that plan (an attention kernel's pairing
+    axes are its entry and exit exchanges, not a local gather), and holding
+    it whole here would both duplicate the plan and refuse the deployments it
+    exists to serve.
+    """
+    located = coupled_axes(node, len(state.layout), in_ranks)
+    if located is None:
+        raise ValueError(
+            f"{node.display_path}: no signature of {node.op} describes this "
+            f"rank-{len(state.layout)} node, so nothing states which axes "
+            f"it {what}")
+    if not located:
+        raise ValueError(
+            f"{node.display_path}: {node.op} declares no coupled axis; an op "
+            "that couples along nothing passes its layout through instead")
+    uses = AXIS_USE[node.op]
+    for axis, label in located:
+        use = uses[label]
+        if use.plan:
+            continue
+        state = rule.whole_axis(node, state, axis, use, f"{label} ({what})")
+    return state
+
 
 def custom_axis_use(spec: Any) -> Dict[str, AxisUse]:
     """The tags of an op the walk lays out by its declared family, read off

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
@@ -17,6 +18,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.layout import axis_use as au
+from backend.arch.shape_node import ShapeProbe, _Ref as _ShapeRef
 from backend.arch.layout.zone import (
     graph_boundary, iter_component_graphs, validate_dispatch_region)
 from tools.corpus_pins.checks.route_zone import graph_violations
@@ -131,6 +133,12 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
  'swa_softmax_with_sink': {'s_attend': ('normalize',
                                     'softmax',
                                     'attention_kernel')},
+ 'token_sink_softmax': {'s_attend': ('normalize',
+                                     'softmax',
+                                     'attention_kernel')},
+ 'relative_distance_bias': {'in': ('route', '', ''),
+                            's_attend': ('separable', '', 'attention_kernel'),
+                            's_query': ('separable', '', 'attention_kernel')},
  'topk': {'in': ('normalize', 'topk', '')}}
 
 #: Same pin for the spec-scoped custom ops.
@@ -236,6 +244,77 @@ class TestAxisUseGate(unittest.TestCase):
                            for ax, u in axes.items()}
                       for op, axes in table.items()}
             self.assertEqual(actual, snap)
+
+
+class _RecordingRule:
+    """Records which axes a handler asked to hold whole.
+
+    `LayoutPropagation.whole_axis` raises `NotImplementedError` for a
+    plan-owned axis that is actually sharded, so a handler that asks for one
+    is loud rather than wrong. What is NOT loud is the opposite mistake —
+    passing a non-plan coupled axis straight through — which is why the
+    selection itself is what these pin.
+    """
+
+    def __init__(self):
+        self.held = []
+
+    def whole_axis(self, node, state, index, use=None, what=""):
+        self.held.append(index)
+        return state
+
+    def replicated(self):
+        raise AssertionError("not needed by hold_coupled_whole")
+
+
+class _State:
+    def __init__(self, rank):
+        self.layout = tuple(range(rank))
+
+
+@dataclass(frozen=True)
+class _OpNode(ShapeProbe):
+    """A `ShapeProbe` that also carries its op — `ShapeProbe` deliberately
+    does not, since resolving a name belongs to the side that has the op, but
+    `coupled_axes` is given the node and reads both."""
+
+    op: str = ""
+    display_path: str = ""
+
+
+class TestHoldCoupledWhole(unittest.TestCase):
+    """Which coupled axes a gather holds whole, and which belong to a plan.
+
+    Measured case (Inkling-2-Small's windowed layer at cp=2 under `ulysses`):
+    a head repartition moves the score matrix's cut off the query rows at the
+    kernel's entry, so a bias that held — or passed through — its own query
+    cut would hand the `add` two layouts that do not tile. The pairing axes
+    are the attention plan's to place; only the gathered distance axis is the
+    handler's.
+    """
+
+    def _node(self, op, rank):
+        return _OpNode(
+            op=op, display_path=f"<test>.{op}",
+            out_shape=tuple(range(rank)),
+            inputs_obj=(_ShapeRef(src=ShapeProbe(
+                out_shape=tuple(range(rank)))),))
+
+    def test_bias_holds_only_the_gathered_axis(self):
+        rule = _RecordingRule()
+        node = self._node("relative_distance_bias", 4)
+        au.hold_coupled_whole(rule, node, _State(4), "indexed over", (4,))
+        # labels ('B', 'n_heads', 's_query', 'in'): `s_query` is the score
+        # matrix's pairing axis and plan-owned, `in` is the gathered profile.
+        self.assertEqual(rule.held, [3])
+
+    def test_a_rank_no_signature_describes_is_refused(self):
+        rule = _RecordingRule()
+        node = self._node("relative_distance_bias", 3)
+        with self.assertRaisesRegex(ValueError, "no signature of"):
+            au.hold_coupled_whole(rule, node, _State(3), "indexed over",
+                                  (3,))
+        self.assertEqual(rule.held, [])
 
 
 class TestRoutedZoneCorpus(unittest.TestCase):

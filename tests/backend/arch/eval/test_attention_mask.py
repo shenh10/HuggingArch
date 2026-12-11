@@ -190,6 +190,30 @@ def test_the_bidirectional_band_and_the_chunks_count_every_live_pair():
             assert _law(s, s, g, 0, 1) == _brute_pairs(s, s, g, 0, 1)
 
 
+def test_attended_pairs_follows_the_key_count_the_node_states():
+    """A score matrix whose per-query key count the CALL SITE states.
+
+    `relative_distance_bias` and `token_sink_softmax` serve a dense layer and
+    a windowed one from one declaration, so their pair count comes from the
+    `s_attend` the node binds — `s_kv` on the dense layer,
+    `Min(s_kv, s_window)` on the windowed one — rather than from a second
+    per-layer op. Causal is the declaration's default (`mask_flags`): pricing
+    every query at the full width is the over-count, and pricing a
+    bidirectional matrix causally is the under-count.
+    """
+    from backend.arch.ops_registry import _attended_pairs
+    for past, queries, attend in ((0, 128, 128), (0, 128, 32),
+                                  (1000, 4, 64), (4096, 1, 4096), (3, 9, 5)):
+        bidirectional = {"s_past": past, "s_query": queries,
+                         "s_attend": attend, "is_causal": 0}
+        assert int(_attended_pairs(bidirectional)) == queries * attend, (
+            past, queries, attend)
+        causal = {"s_past": past, "s_query": queries, "s_attend": attend}
+        want = sum(min(context, attend)
+                   for context in range(past + 1, past + queries + 1))
+        assert int(_attended_pairs(causal)) == want, (past, queries, attend)
+
+
 def test_the_key0_bias_lands_where_key_0_is_in_the_window():
     """vLLM triton_prefill_attention: `qk + sink` only where the mask holds
     and `pos_k == 0`."""

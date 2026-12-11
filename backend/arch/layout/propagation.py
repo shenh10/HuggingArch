@@ -1341,6 +1341,8 @@ _HANDLERS = {
     "swa_softmax": _attention.softmax,
     "swa_softmax_with_sink": _attention.softmax_with_sink,
     "swa_softmax_key0_bias": _attention.softmax_with_sink,
+    "token_sink_softmax": _attention.token_sink_softmax,
+    "relative_distance_bias": _attention.relative_distance_bias,
     "dsa_softmax": _attention.softmax,
     "softmax_act": _linear.normalize_axis,
     "normalize_sum_one": _linear.normalize_axis,
@@ -1409,6 +1411,9 @@ _HANDLERS = {
     "one_hot": _geometry.one_hot,
     "shift": _geometry.shift_axis,
     "sample": _linear.unary,  # layout pass-through; extent change is the DimMap
+    # A factor built from the token's own position, broadcast over heads and
+    # features: pointwise, so the arriving layout passes through.
+    "position_log_scale": _linear.unary,
     "identity": _linear.unary,
     "rotary_inv_freq_buffer": _linear.buffer,
     "parameter_vector": _linear.buffer,

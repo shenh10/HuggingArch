@@ -619,6 +619,39 @@ _act_op("situ",      11, "y = situ_beta·tanh(x/situ_beta)·sigmoid(x)", "Kimi-K
         # and 25.0).
         consts=("situ_beta", "situ_linear_beta"))
 
+# A pointwise scale whose factor is a function of the token's own POSITION,
+# not of the element it multiplies: Inkling-2 multiplies each query (and each
+# relative state) by `1 + alpha·log(max((position + 1) / floor, 1))` after
+# the L2 clip (modeling_inkling2.py:173-178). The factor is one number per
+# (request, token); the kernel broadcasts it over heads and the feature axis
+# inside the same elementwise pass.
+#
+# Not composed out of a source buffer and a `mul`: the forward builds the
+# factor from `position_ids` inside the expression, so the two-node form
+# would invent one full-size activation write and read that no kernel does —
+# the argument `position_table_add` makes for the additive case.
+#
+# Couples along nothing. Every element's factor depends on that element's own
+# token position and on no other element, so a cut on any axis — requests,
+# heads, tokens, features — leaves "split then scale" equal to "scale then
+# split". It rotates nothing, so it declares no `rotary_position_axes`: the
+# rope config check is about which position STREAMS a rotation reads, and a
+# scalar scale reads one position per token in every configuration.
+register_op(OpSpec("position_log_scale",
+    couples_on=(),
+    flops_fn=lambda d: 4 * d["B"] * d["s_ctx"] * d["n_heads"] * d["dim"],
+    params_fn=_zero,
+    shape_in=("B", "n_heads", "s_ctx", "dim"),
+    shape_out=("B", "n_heads", "s_ctx", "dim"),
+    shape_kind="preserve",
+    formula="y[b,h,s,d] = x[b,h,s,d] · (1 + alpha·log(max((position[s] + 1) / floor, 1)))",
+    description="Multiply a per-head tensor by one position-dependent log "
+                "scale per token, built from the token's absolute position "
+                "inside the same elementwise pass. Shape-preserving; "
+                "separable along every axis.",
+    required_dims=("n_heads", "dim"),
+))
+
 # Elementwise softmax for routing / selection paths (router scores,
 # gate_softmax). Distinct from the attention-side `softmax` op above
 # which assumes 4-D `(B, n_heads, s_ctx, s_ctx)` shape — this one is shape-preserving
@@ -1994,8 +2027,8 @@ register_op(OpSpec("normalize_sum_one",
     # The per-head frame: a per-head reciprocal built by normalizing a
     # 2-vector arrives as `[B, n_heads, s_ctx, in]`. Declared because the
     # layout law locates the normalized axis in the signature that describes
-    # the node, and a node no signature describes is refused rather than
-    # assumed to normalize its last axis.
+    # the node (`axis_use.coupled_axes`), and a node no signature describes
+    # is refused rather than assumed to normalize its last axis.
     alt_shape_in=(("B", "n_heads", "s_ctx", "in"),),
     shape_out=("B", "s_ctx", "in"),
     shape_kind="preserve",
@@ -2853,6 +2886,110 @@ register_op(OpSpec("swa_attention_apply",
     # differing from the dense op's only by `s_window`.
 
     required_dims=("d_head", "n_heads", "s_window"),
+))
+
+# --- Learned relative-distance score bias, and a per-token sink softmax ---
+#
+# Both are Inkling-2's (modeling_inkling2.py:225-228 and :582-589) and both
+# sit on the score matrix, between `*_attention_score` and
+# `*_attention_apply`. Each is registered once and used by BOTH the full and
+# the sliding-window layer: what differs between those two is how many keys
+# one query attends, and that count is already a number the call site states
+# (`s_attend`), so one declaration reads it rather than two ops restating it.
+
+
+def _attended_pairs(d: Dict[str, Any]) -> Any:
+    """Live (query, key) pairs of a score matrix whose per-query key count
+    the node states as `s_attend`.
+
+    `s_attend` is the keys ONE query attends — the score matrix's key axis —
+    which is `s_kv` on a dense layer and `Min(s_kv, s_window)` on a windowed
+    one. Summing it over the step's queries at each query's own causal
+    context is `_selected_pairs` with that count as the cap, so the dense
+    form comes out as the phase's own triangle (the walk then keeps the
+    frame's `s_pairs` identity) and the windowed form as the band. A
+    bidirectional matrix has no triangle to count: it is the whole
+    rectangle, as `_pairs` reads the same flag for the dense softmax."""
+    is_causal, _chunked = mask_flags(d)
+    if _dim.value_of(is_causal) == 0:
+        return _s_query(d) * d["s_attend"]
+    return _selected_pairs(d, cap=d["s_attend"])
+
+
+# `y[b,h,q,k] = x[b,h,q, clamp(pos[q] - pos[k], 0, in - 1)]`, zero where the
+# distance falls outside the trained profile. The operand holds, per query
+# and head, one bias value per RELATIVE DISTANCE; the output holds one per
+# attended KEY. So the op's last axis is a gather, and the axis it gathers
+# ALONG disappears: `axis_replace` with `s_attend` as the new axis says
+# exactly that, and the op is not a view (`is_view_op` stays false), so the
+# distance axis is reported consumed rather than narrowed.
+#
+# Couples along `in`, the distance profile. Any output element may read any
+# distance — which one is position arithmetic, not a bound this layer knows
+# — so a cut of that axis leaves the element on the wrong rank. Tagged
+# `route` for the same reason `gather`'s `in` is: the repair is a
+# re-partition of the operand, not a reduction of a statistic.
+#
+# The two pairing axes of the matrix it writes are declared too, and
+# plan-owned: this op is a SECOND producer of the score matrix, so where its
+# cut sits is the attention kernel plan's answer and not its operand's. A
+# head repartition moves the score's cut off the query rows at the kernel's
+# entry, and a bias that passed its own query cut through would be added to a
+# matrix cut on another axis (measured: Inkling-2-Small's windowed layer at
+# cp=2 under `ulysses`).
+register_op(OpSpec("relative_distance_bias",
+    couples_on=("in", "s_query", "s_attend"),
+    flops_fn=lambda d: d["B"] * d["n_heads"] * _attended_pairs(d),
+    cost_pairs_fn=_attended_pairs,
+    params_fn=_zero,
+    # Rank is a contract: a rank-3 operand is a missing head split.
+    input_rank_is_exact=True,
+    shape_in=("B", "n_heads", "s_query", "in"),
+    shape_out=("B", "n_heads", "s_query", "s_attend"),
+    shape_kind="axis_replace",
+    out_key="s_attend",
+    # The gathered axis is the last one by definition, not a call-site choice.
+    axis_locked=-1,
+    formula="bias[b,h,q,k] = profile[b,h,q, clamp(pos[q] − pos[k], 0, in − 1)]   (0 outside the profile)",
+    description="Expand a per-query learned bias-vs-distance profile into "
+                "one bias per attended key, at the query-key distance, and "
+                "zero where that distance falls outside the profile. The "
+                "distance axis is gathered over and does not survive.",
+    required_dims=("n_heads", "s_attend"),
+))
+
+# A softmax whose denominator carries one extra sink logit per (request,
+# query, head): the logits are normalized together with it and the sink's own
+# probability is then dropped. `softmax_with_sink` is the same denominator
+# trick with a per-head CONSTANT; here the sink is an activation a projection
+# computes per token, so it arrives as a second rank-3 operand rather than as
+# a `[n_heads]` parameter, and its three axes are the score matrix's request,
+# query and head axes.
+#
+# `preserve` is the whole shape rule: the output is the score matrix, and the
+# sink operand contributes no axis of its own. Couples along `s_attend`, the
+# axis it normalizes — every probability divides by a sum over all of it.
+# Plan-owned like every other attention softmax: the online form is the
+# attention kernel plan's LSE stream, and without that plan the axis must
+# arrive whole.
+register_op(OpSpec("token_sink_softmax",
+    couples_on=("s_attend",),
+    cost_pairs_fn=_attended_pairs,
+    flops_fn=lambda d: (5 * d["B"] * d["n_heads"] * _s_pairs(d)
+                        + 3 * d["B"] * d["n_heads"] * _s_query(d)),
+    params_fn=_zero,
+    # Rank is a contract on both ports: a rank-1 operand here is the
+    # per-head constant `softmax_with_sink` takes, a different op.
+    input_rank_is_exact=True,
+    shape_in=(("B", "n_heads", "s_query", "s_attend"),
+              ("B", "s_query", "n_heads")),
+    shape_out=("B", "n_heads", "s_query", "s_attend"),
+    shape_kind="preserve",
+    formula="p[b,h,q,j] = exp(x[b,h,q,j]) / (Σ_j' exp(x[b,h,q,j']) + exp(sink[b,q,h]))",
+    description="Row-wise softmax with one per-token, per-head sink logit "
+                "joining the denominator and then discarded. The per-head "
+                "constant form is `softmax_with_sink`.",
+    required_dims=("n_heads", "s_attend"),
 ))
 
 # --- Time-axis KV compressor (DeepSeek-V4 CSA / HCA) ---

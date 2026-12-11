@@ -193,6 +193,48 @@ class TestDimMapStructure(unittest.TestCase):
         self.assertEqual(dm_ap[3].refs, ((1, 3),))
         self.assertEqual(axis_transfer("dsa_attention_apply", n_ap, 1), 1)
 
+    def test_relative_distance_bias_consumes_the_distance_axis(self):
+        """The profile is gathered over at the query-key distance, so the
+        distance axis does not survive: the output's last axis is the attended
+        keys, a new axis, not the operand's."""
+        n = _Node(4, in_ranks=(4,))
+        dm = dim_map("relative_distance_bias", n)
+        self.assertEqual([s.kind for s in dm], ["from", "from", "from", "new"])
+        self.assertEqual(dm[3].dim_key, "s_attend")
+        self.assertEqual(axis_transfer("relative_distance_bias", n, 2), 2)
+
+    def test_token_sink_softmax_pairs_the_sink_by_label(self):
+        """The sink arrives `[B, s_query, n_heads]` against a score matrix
+        `[B, n_heads, s_query, s_attend]`, so heads and queries sit at
+        TRANSPOSED positions. The co-placement law reads that pairing off the
+        map; refs that follow position rather than label would co-place a
+        rank's heads against another rank's queries.
+        """
+        n = _Node(4, in_ranks=(4, 3))
+        dm = dim_map("token_sink_softmax", n)
+        self.assertEqual([s.kind for s in dm], ["from", "from", "from", "from"])
+        self.assertEqual(dm[0].refs, ((0, 0), (1, 0)))      # B  <-> B
+        self.assertEqual(dm[1].refs, ((0, 1), (1, 2)))      # heads   <-> axis 2
+        self.assertEqual(dm[2].refs, ((0, 2), (1, 1)))      # queries <-> axis 1
+        self.assertEqual(dm[3].refs, ((0, 3),))             # the sink is spent
+
+    def test_position_log_scale_preserves_every_axis(self):
+        """The factor is built from the token's own position inside the same
+        elementwise pass, so nothing is read from a second operand and no axis
+        moves.
+
+        What this pins is the ARITY and the per-position identity: the
+        tempting alternative form — a source buffer of scales plus a `mul` —
+        is a second operand, and that is what goes red here. A `preserve`
+        op's `shape_out` is derived, not read, so it is documentation and
+        this cannot speak for it.
+        """
+        n = _Node(4, in_ranks=(4,))
+        dm = dim_map("position_log_scale", n)
+        self.assertEqual([s.kind for s in dm], ["from", "from", "from", "from"])
+        self.assertEqual([s.refs for s in dm],
+                         [((0, 0),), ((0, 1),), ((0, 2),), ((0, 3),)])
+
 
 class TestShapeConsistency(unittest.TestCase):
     """The dim-map's size relations must agree with resolved shapes — the

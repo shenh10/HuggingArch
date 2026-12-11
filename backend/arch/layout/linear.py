@@ -10,10 +10,9 @@ if TYPE_CHECKING:
 from backend.arch.eval.dim import is_, is_unit, names_of, value_of
 from backend.arch.eval.storage import is_expert_axis
 from backend.arch.eval.transition import InputRequirements
-from backend.arch.axis_propagation import signature_for
-from backend.arch.ops import OP_REGISTRY, elementwise_broadcast_axes
+from backend.arch.ops import elementwise_broadcast_axes
 
-from .axis_use import AXIS_USE, AxisUse, custom_axis_use
+from .axis_use import AXIS_USE, AxisUse, coupled_axes, custom_axis_use
 from .edge import EdgeState
 from .foldlaw import HOMOMORPHISM_REGISTRY
 from .layout import (
@@ -575,10 +574,15 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
     Which axis that is, is the registry's fact: the op's `couples_on` label,
     located in the signature that describes this node (`softmax_act`'s `dim`
     is the last axis of a router's `[B, S, dim]` and the window axis of DSv4's
-    `[B, slots, dim=m, D]`). A call site's `axis:` restates it and must agree;
-    a node whose `axis:` points elsewhere is refused, and a coupled axis other
-    than the last must be declared. A node no signature describes is refused:
-    which axis it normalizes is then nobody's statement.
+    `[B, slots, dim=m, D]`). One function locates it — `axis_use.coupled_axes`,
+    which the gather laws read too — and the arriving operands go with the
+    question, because which declared form describes a node is answered from
+    them and not from the order the forms happen to be declared in.
+
+    A call site's `axis:` restates it and must agree; a node whose `axis:`
+    points elsewhere is refused, and a coupled axis other than the last must
+    be declared. A node no signature describes is refused: which axis it
+    normalizes is then nobody's statement.
     """
     index, state = rule.sole(node, states)
     rank = len(state.layout)
@@ -589,7 +593,7 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
             raise ValueError(
                 f"{node.display_path}: normalized axis {node.axis} outside "
                 f"rank {rank}")
-    coupled = _coupled_positions(
+    coupled = coupled_axes(
         node, rank, tuple(len(shape) for shape in in_shapes))
     if coupled is None:
         raise ValueError(
@@ -599,7 +603,7 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
         raise ValueError(
             f"{node.display_path}: {node.op} couples {len(coupled)} axes "
             "in this signature; a normalization couples one")
-    (ax,) = coupled
+    ((ax, _label),) = coupled
     if (declared is not None and declared != ax) or (
             declared is None and ax != rank - 1):
         raise ValueError(
@@ -615,24 +619,6 @@ def normalize_axis(rule: LayoutPropagation, node: Any,
         state = need
     return required, state
 
-
-def _coupled_positions(node: Any, rank: int, in_ranks: Tuple[int, ...]
-                       ) -> Optional[Tuple[int, ...]]:
-    """Positions of the op's `couples_on` labels in the signature that
-    describes this node at `rank`; None when no signature does. The rule
-    holds the arriving operands, so it hands them over: which form
-    describes a node is answered from them, not from the order the forms
-    happen to be declared in."""
-    spec = OP_REGISTRY.get(node.op)
-    if spec is None or not spec.couples_on:
-        return None
-    sig = signature_for(spec, node, rank, in_ranks)
-    if sig is None or not sig.ins:
-        return None
-    labels = sig.ins[0]
-    if len(labels) != rank:
-        return None
-    return tuple(i for i, lbl in enumerate(labels) if lbl in spec.couples_on)
 
 def rope(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeState]],
           in_shapes: Sequence[Any]
