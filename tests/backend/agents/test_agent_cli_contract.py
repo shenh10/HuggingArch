@@ -5,11 +5,17 @@ must only use flags the installed CLI's `--help` actually lists.
 Dockerfile pins (`CODEX_VERSION`, `KIMI_VERSION`) are the production
 target; the live `--help` check runs against whatever binary is on PATH.
 
-Every live call here asks the CLI's own help or argument validation, so it
-answers from the installed binary without sending a prompt. The one check
-that needs the prompt path is marked `regression` and says why where it
-stands: its subject moves only when the version pin moves, and it is slow
-enough that machine load decided whether it passed.
+Two subjects live here, and they belong in different sets. The argv our
+backends build is ours: answered from the code, with no process started, so
+it stays in the set that runs on every push. Whether the binary installed on
+this machine accepts that argv is the binary's, it moves only when the
+Dockerfile pin moves, and asking it means spawning a process whose startup
+alone took 25 s (`codex --version`) and 82 s (a kimi resume) while a
+parallel suite was running. In the push gate that made every push depend on
+how busy the box was. So every `test_installed_*` below is `regression`: run
+them with `-m regression` when a pin changes. No timeout here was widened
+and no retry added -- both would keep the dependence on load and only move
+the threshold.
 """
 from __future__ import annotations
 
@@ -104,6 +110,7 @@ def test_kimi_resume_argv_uses_session_long_option():
     assert set(_argv_flags(cmd)) >= set(_kimi_resume_flags())
 
 
+@pytest.mark.regression
 @pytest.mark.skipif(shutil.which("codex") is None, reason="codex CLI not installed")
 def test_installed_codex_resume_help_matches_spawn_resume_argv():
     pin = _dockerfile_pin("CODEX_VERSION")
@@ -145,6 +152,7 @@ def test_installed_codex_resume_help_matches_spawn_resume_argv():
     assert "-C" in exec_flags or "--cd" in exec_flags
 
 
+@pytest.mark.regression
 @pytest.mark.skipif(shutil.which("kimi") is None, reason="kimi CLI not installed")
 def test_installed_kimi_help_matches_spawn_resume_argv():
     pin = _dockerfile_pin("KIMI_VERSION")
@@ -191,14 +199,10 @@ def test_installed_kimi_help_matches_spawn_resume_argv():
 def test_installed_kimi_refuses_an_unknown_session() -> None:
     """A session id the CLI does not know is refused, not quietly created.
 
-    This is the half of the resume contract that only the prompt path can
-    answer, and the prompt path costs a full CLI startup — 22 s unloaded,
-    82 s on a box running a parallel suite, against a 60 s timeout. In the
-    push gate that made every push depend on how busy the machine was, while
-    the fact under test changes only when `KIMI_VERSION` moves. So it lives
-    with the version pin instead: run it with `-m regression` when the pin
-    changes. The flag-level half above stays in the push set, where it is
-    local, deterministic and quick.
+    The half of the resume contract that only the prompt path can answer, so
+    it costs a prompt as well as a startup. The flag half above reads the
+    same contract off `--help` and the CLI's own argument validation, which
+    is why that one needs no prompt.
     """
     pin = _dockerfile_pin("KIMI_VERSION")
     version = _run_cli(["kimi", "--version"])
