@@ -81,6 +81,10 @@ def forward_form(op: str) -> int:
     spec = OP_REGISTRY[op]
     print(f"op {op!r}: inline_in_forward={spec.inline_in_forward}, "
           f"has_forward_submodule={spec.has_forward_submodule()}")
+    # Denominator: the models whose SPEC WALKS the op. Not the models whose
+    # modeling source merely mentions it — a model can ship a mixer class it
+    # never instantiates for this checkpoint, and the comparator only ever
+    # asks the question for nodes a spec actually has.
     rows: List[Tuple[str, bool, bool]] = []
     for model in Corpus.models():
         if op not in _spec_ops(model):
@@ -161,6 +165,11 @@ def fold_laws(derive: bool, within_bound: bool) -> int:
     Two processes, not one with the registry mutated in between, because a
     walk is memoized per resolution: the second pass inside one process can
     read the first pass's answer and show no change for that reason alone.
+    This is the concrete form of "running the first route a second time is
+    not an oracle" — the in-process version LOOKS like two measurements and
+    is one, and its failure mode is the answer you were hoping for. Hence
+    the flag plus a diff of two files, rather than a function that returns
+    `before, after`.
 
     An identical diff means the seven laws are UNOBSERVABLE on this corpus,
     which is a reason not to add them rather than evidence that adding them
