@@ -60,6 +60,14 @@ assert CATEGORIES == AXIS_USE_CATEGORIES, "one vocabulary, declared in schema"
 #: writes it to hand an axis over, and `plan_seam` reads it to find the
 #: operands that plan places. A misspelling on either side would read as
 #: "no plan owns this", which is the silent half of the answer.
+#:
+#: Not `OpSpec.attention_kernel`, which shares the spelling and means
+#: something else: that field is a PORT ROLE (`"score"` / `"apply"` — which
+#: end of the kernel an op is), while this is the name of the PLAN that
+#: places axes. The two sets differ: ten ops tag this plan while declaring no
+#: role at all — every attention softmax, the DSA indexer's score, and
+#: `relative_distance_bias` — so "is this node the kernel" and "does this
+#: axis belong to the kernel's plan" are two questions with two readers.
 ATTENTION_KERNEL = "attention_kernel"
 
 
@@ -390,37 +398,71 @@ def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
                  if lbl in spec.couples_on)
 
 
-def plan_seam(node: Any, input_index: int, plan: str, *,
-              head_axis: int, rows_axis: int) -> Optional[bool]:
-    """Whether operand `input_index` crosses `plan`'s head/rows seam — and if
-    it does, whether rows too few to repartition may be gathered instead.
-    None when this operand has no seam with `plan`.
+@dataclass(frozen=True)
+class Seam:
+    """Where one operand crosses a plan's head/rows seam: the two axis
+    POSITIONS of this operand, and whether rows too few to repartition may be
+    gathered instead of dividing.
 
-    The seam's GEOMETRY is the plan's: which axis of the kernel's operands
-    counts heads and which counts rows is a property of the kernel, so the
-    caller states the two positions. Which OPERANDS cross it is the op's, and
-    it is read off two declarations the op already makes rather than from a
-    list of op names: `axis_use` hands an axis to a plan through the tag's
-    `plan` field, and the operand template says which label sits where. So an
-    op joins this law by declaring a plan-owned axis where the plan's rows
-    are — which is how a score's Q/K, an apply's V and a SECOND producer of
-    the same score matrix arrive at one answer instead of three.
+    One answer, not three facts a caller assembles: the handler that places
+    the operand, the plan that prices the exchange and the solver that lists
+    the degrees it accepts all need the same two positions, and a caller that
+    held one of them from somewhere else is the shape this type exists to
+    rule out."""
+
+    head_axis: int
+    rows_axis: int
+    gather_if_too_few: bool
+
+
+def axis_kind(label: str) -> str:
+    """The dim registry's class for a label (`head_count`, `sequence`, …);
+    empty for a name it does not register. One reader of that projection,
+    since two spellings of it would be two answers to drift apart."""
+    symbol = dims.get(label)
+    return symbol.kind if symbol is not None else ""
+
+
+def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
+    """Where operand `input_index` crosses `plan`'s head/rows seam, or None
+    when it has no seam with `plan`.
+
+    Both halves are read off declarations the op already makes. WHICH ops
+    join the law: `axis_use` hands an axis to a plan through the tag's `plan`
+    field, so an op whose tags name this plan is one of its operands'
+    producers — which is how a score's Q/K, an apply's V and a SECOND
+    producer of the same score matrix arrive at one answer instead of three
+    hand-written rosters. WHERE the seam sits on a given operand: the dim
+    registry classes each label of the operand's template, so the heads are
+    its one `head_count` axis and the rows are its one `sequence` axis
+    (`attention_plan._head_axis` reads the same two kinds for the KV-cache
+    region). The positions are returned rather than taken, because an
+    operand need not be shaped like the kernel's own `[B, H, rows, D]`: a
+    per-token sink arrives `[B, s_query, n_heads]`, heads and rows
+    transposed, and a caller that assumed the plan's order placed it by
+    replicating everything instead.
+
+    Plan OWNERSHIP cannot name the rows of every operand, which is why the
+    kinds do: the `plan` tag sits on an axis the op couples (`AXIS_USE` keys
+    are exactly `couples_on`), and a softmax couples only the axis it
+    normalizes — the sink's query rows are coupled by nothing, while being
+    the very axis the resident sequence world cuts.
 
     Whether rows too few to repartition may be gathered instead is the dim
-    registry's statement, not a per-edge flag: gathering the keys a query
+    registry's statement too, not a per-edge flag: gathering the keys a query
     attends replicates data, while gathering the queries themselves would
     duplicate the WORK, so an operand whose rows are a query length
     (`dims.query_axes`) must divide and any other may gather.
 
-    Two other things disqualify an operand, and both are declarations as
-    well. The heads the plan moves the cut onto must be ones this op leaves
-    FREE: an op that couples along its own head axis contracts it — the DSA
-    indexer's score weights its heads together — and has no per-head
-    partition to repartition, whatever its rows say. And an operand carrying
-    TWO of the plan's axes is the plan's own joint output (that is what a
-    pairing axis is), so it arrives already interior and crosses no seam —
-    which is why an apply is asked about its V and not about the score matrix
-    the softmax handed it.
+    Two things disqualify an operand, and both are declarations as well. The
+    heads the plan moves the cut onto must be ones this op leaves FREE: an
+    axis the op couples is an axis whose entries interact — the DSA indexer's
+    score weights its heads together — so there is no per-head partition to
+    repartition, whatever its rows say. And an operand carrying TWO sequence
+    axes is the plan's own joint output (a score matrix is `[queries ×
+    keys]`), so it arrives already interior and crosses no seam — which is
+    why an apply is asked about its V and not about the score matrix the
+    softmax handed it.
 
     The question is about the op's DECLARED shape — the plan reads it before
     the walk, where no operand has arrived yet — so `signature_for` is told
@@ -439,16 +481,14 @@ def plan_seam(node: Any, input_index: int, plan: str, *,
     if sig is None or not 0 <= input_index < len(sig.ins):
         return None
     labels = sig.ins[input_index]
-    if max(head_axis, rows_axis) >= len(labels):
+    heads = [axis for axis, label in enumerate(labels)
+             if axis_kind(label) == "head_count"]
+    rows = [axis for axis, label in enumerate(labels)
+            if axis_kind(label) == "sequence"]
+    if len(heads) != 1 or len(rows) != 1 or labels[heads[0]] in uses:
         return None
-    head = dims.get(labels[head_axis])
-    if head is None or head.kind != "head_count" or labels[head_axis] in uses:
-        return None
-    owned = [label for label in labels
-             if label in uses and uses[label].plan == plan]
-    if owned != [labels[rows_axis]]:
-        return None
-    return labels[rows_axis] not in dims.query_axes()
+    return Seam(heads[0], rows[0],
+                labels[rows[0]] not in dims.query_axes())
 
 
 def hold_coupled_whole(rule: Any, node: Any, state: Any, what: str,

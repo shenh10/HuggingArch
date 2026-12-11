@@ -6,7 +6,6 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tupl
 
 import sympy as sp
 
-from backend.arch import dims
 from backend.arch.axis_propagation import dim_map, signature_for
 from backend.arch.eval.dim import (Dim, common_divisor, equal, expr_of,
                                    require_multiple, value_of)
@@ -30,13 +29,23 @@ from .layout import (
 from .attention import (
     ATTENTION_APPLY_OPS,
     ATTENTION_SCORE_OPS,
-    INTERIOR_HEAD_AXIS,
-    INTERIOR_ROWS_AXIS,
     AttentionForm,
     indexer_heads,
 )
-from .axis_use import ATTENTION_KERNEL, plan_seam
+from .axis_use import ATTENTION_KERNEL, Seam, axis_kind, plan_seam
 from .resolver import layout_for_symbol
+
+#: The geometry of the plan's OWN rank-4 tensors — the kernel's `[B, H, rows,
+#: D]` output and the KV leaf it reads — which belongs to the plan and to no
+#: op: the resident sequence cut leaves `INTERIOR_ROWS_AXIS` and joins
+#: `INTERIOR_HEAD_AXIS` in one all_to_all. Only the plan's own placements
+#: read these (its exit restore, its context gather, its cache-shard read).
+#: Where an OPERAND's heads and rows sit is the operand's own statement
+#: (`axis_use.plan_seam`), because an operand need not be shaped like the
+#: kernel's output — a per-token sink has the two transposed.
+INTERIOR_HEAD_AXIS = 1
+INTERIOR_ROWS_AXIS = 2
+
 
 #: What the attention kernel does when sequence parallelism is live.
 #: Keys are (plan name, phase). Prefill names are `CpScheme` values;
@@ -176,11 +185,13 @@ def head_repartition_constraints(analysis: Any, parallel: Any
     crosses the kernel's head/rows seam (`axis_use.plan_seam` — the op's own
     declaration, not a roster of op names here), excluding encoder stacks and
     indexer scores, as the node's walked frame binds its head axes; the head
-    extent that operand arrives with, and that axis's identity — the symbol
-    the walked extent carries — placed on one tensor-parallel rank of
-    `parallel`. Whether an edge may gather instead of divide is the seam's
-    answer too. Head extents are global and the same at any workload, so any
-    prefill walk of the program answers.
+    extent that operand arrives with, taken at the position the seam LOCATED
+    on that operand, and that axis's identity — the symbol the walked extent
+    carries — placed on one tensor-parallel rank of `parallel`. Deciding on
+    the template and then indexing the arriving shape at a position of our
+    own is what the seam's located answer removes. Whether an edge may gather
+    instead of divide is the seam's answer too. Head extents are global and
+    the same at any workload, so any prefill walk of the program answers.
     """
     program = analysis.program
     encoder = program.encoder_uids
@@ -190,19 +201,17 @@ def head_repartition_constraints(analysis: Any, parallel: Any
         if node.uid in encoder or shape is None:
             continue
         seams = [
-            (index, gather)
+            (index, seam)
             for index in range(len(shape.ins))
-            if (gather := plan_seam(
-                node, index, ATTENTION_KERNEL,
-                head_axis=INTERIOR_HEAD_AXIS,
-                rows_axis=INTERIOR_ROWS_AXIS)) is not None
+            if (seam := plan_seam(node, index, ATTENTION_KERNEL)) is not None
         ]
         if not seams or indexer_heads(
                 node, analysis.node_dims.values.get(node.uid) or {}):
             continue
-        for index, gather in seams:
+        for index, seam in seams:
             out.append((_heads_on_one_tp_shard(
-                shape.ins[index][INTERIOR_HEAD_AXIS], parallel), gather))
+                shape.ins[index][seam.head_axis], parallel),
+                seam.gather_if_too_few))
     return tuple(out)
 
 
@@ -256,7 +265,7 @@ def _sequence_axis(spec: Any, node: Any,
         return None
     found = [
         axis for axis, label in enumerate(signature.ins[input_index])
-        if _axis_kind(label) == "sequence"
+        if axis_kind(label) == "sequence"
     ]
     return (found[0], len(signature.ins[input_index])) if len(found) == 1 else None
 
@@ -270,7 +279,7 @@ def _head_axis(spec: Any, node: Any,
         return None
     found = [
         axis for axis, label in enumerate(signature.ins[input_index])
-        if _axis_kind(label) == "head_count"
+        if axis_kind(label) == "head_count"
     ]
     if len(found) != 1:
         return None
@@ -280,11 +289,6 @@ def _head_axis(spec: Any, node: Any,
     if extent is None:
         return None
     return axis, int(value_of(extent)), label
-
-
-def _axis_kind(label: str) -> str:
-    symbol = dims.get(label)
-    return symbol.kind if symbol is not None else ""
 
 
 def _role_input(spec: Any, role: str) -> Optional[int]:
@@ -598,15 +602,21 @@ class AttentionPlan:
             "no active plan row owns this cut")
 
     def interior(self, node: Any, state: Any, head_extent: int,
-                 what: str, *, gather_if_too_few: bool = False,
-                 ) -> Any:
-        """Ulysses interior: head axis gains the sequence family as an inner cut."""
+                 what: str, *, seam: Seam) -> Any:
+        """Ulysses interior: head axis gains the sequence family as an inner
+        cut.
+
+        `seam` carries where this operand's heads and rows sit and whether
+        rows too few to repartition may be gathered — one located answer the
+        op states (`axis_use.plan_seam`), so a caller cannot hand this the
+        plan's own axis order for an operand that does not have it, nor a
+        gather flag the declaration does not support."""
         family = self.resident
-        head, sequence = (state.layout[INTERIOR_HEAD_AXIS],
-                          state.layout[INTERIOR_ROWS_AXIS])
+        head, sequence = (state.layout[seam.head_axis],
+                          state.layout[seam.rows_axis])
         per_shard = physical_local_extent(head, head_extent)
         if per_shard % family.group_size:
-            if gather_if_too_few and per_shard < family.group_size:
+            if seam.gather_if_too_few and per_shard < family.group_size:
                 # Whole already when the producer published it so — a
                 # cached K/V leaves its leaf gathered on this family —
                 # else cut on this family and gathered here.
@@ -619,7 +629,7 @@ class AttentionPlan:
                         f"{node.display_path}: {what} cannot gather a "
                         f"non-resident sequence layout {sequence!r}")
                 layout = list(state.layout)
-                layout[INTERIOR_ROWS_AXIS] = self.replicated()
+                layout[seam.rows_axis] = self.replicated()
                 return EdgeState(
                     tuple(layout), state.value, state.workload,
                     state.provenance,
@@ -640,9 +650,11 @@ class AttentionPlan:
             raise NotImplementedError(
                 f"TODO: {node.display_path}: {what} sequence cut "
                 f"{sequence!r} is not the resident sequence family")
+        layout = list(state.layout)
+        layout[seam.head_axis] = joint
+        layout[seam.rows_axis] = self.replicated()
         return EdgeState(
-            (state.layout[0], joint, self.replicated(), state.layout[3]),
-            state.value, state.workload, state.provenance)
+            tuple(layout), state.value, state.workload, state.provenance)
 
     def gather_resident_axis(self, node: Any, state: Any,
                              axis: int, what: str) -> Any:
@@ -869,27 +881,29 @@ class AttentionPlan:
             node: Any, input_index: Optional[int]) -> bool:
         """Whether this edge's cut migration IS this plan's entry exchange.
 
-        The geometry is this plan's (`INTERIOR_*_AXIS`, an identical resident
-        cut moving between them). WHICH operands may make that move is the
-        op's declaration — every operand whose rows the kernel plan owns
-        (`axis_use.plan_seam`), which is the same question `interior` answers
-        when it places one. Asking the declaration rather than naming the
-        kernel's own score/apply ports is what lets a second producer of the
-        score matrix owe the seam the same exchange: its operand is per-query
-        and per-head, so a rank serving a head subset needs every query's
-        values, and that is this all_to_all and nothing else.
+        An identical resident cut leaving the operand's rows and joining its
+        heads is the move; WHICH operands may make it, and WHERE their two
+        axes are, is the op's declaration (`axis_use.plan_seam`) — the same
+        located answer `interior` places one with. Asking the declaration
+        rather than naming the kernel's own score/apply ports is what lets a
+        second producer of the score matrix owe the seam the same exchange:
+        its operand is per-query and per-head, so a rank serving a head
+        subset needs every query's values, and that is this all_to_all and
+        nothing else. Taking the two positions from the declaration as well
+        is what lets an operand shaped unlike the kernel's output make the
+        move: a per-token sink is `[B, s_query, n_heads]`, so its cut travels
+        from axis 1 to axis 2 and a plan written in its own order read that
+        as some other migration and priced a replication.
         """
+        seam = (plan_seam(node, input_index, ATTENTION_KERNEL)
+                if input_index is not None else None)
         return (
             self.form == AttentionForm.HEAD_REPARTITION
             and self.resident is not None
             and same(gained.group, self.resident)
-            and (gained_axis, lost_axis) == (INTERIOR_HEAD_AXIS,
-                                             INTERIOR_ROWS_AXIS)
             and gained == lost
-            and input_index is not None
-            and plan_seam(node, input_index, ATTENTION_KERNEL,
-                          head_axis=gained_axis,
-                          rows_axis=lost_axis) is not None)
+            and seam is not None
+            and (gained_axis, lost_axis) == (seam.head_axis, seam.rows_axis))
 
     def ulysses_exit(
             self, required: Sequence[Any], produced: Any, node: Any,

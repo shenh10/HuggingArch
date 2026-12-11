@@ -30,16 +30,6 @@ from .layout import (
 from .transfer_table import CONTRACT, transfer
 from .value import ONLINE_ATTENTION
 
-#: The head-repartition seam's interior geometry, which belongs to the PLAN
-#: and to no op: on a `[B, H, rows, D]` operand the resident sequence cut
-#: leaves `INTERIOR_ROWS_AXIS` and joins `INTERIOR_HEAD_AXIS` in one
-#: all_to_all. `AttentionPlan.interior` produces that placement,
-#: `is_ulysses_entry` prices it and `head_repartition_constraints` solves for
-#: the degrees it accepts; the two positions are stated here once instead of
-#: spelled at each of them.
-INTERIOR_HEAD_AXIS = 1
-INTERIOR_ROWS_AXIS = 2
-
 
 class AttentionForm(str, Enum):
     """What the attention kernel does when a sequence world is live."""
@@ -128,26 +118,25 @@ def enter_kernel_interior(rule: LayoutPropagation, node: Any,
                           in_shapes: Sequence[Any], what: str) -> EdgeState:
     """Place one operand in the attention kernel's interior form.
 
-    The seam has one reader. The op declares that this operand's rows are the
-    kernel plan's, and the same declaration says whether rows too few to
-    repartition may be gathered instead of dividing (`axis_use.plan_seam`:
-    the keys a query attends may be replicated, the queries themselves may
-    not, because that would duplicate the work). A law that called `interior`
-    with a gather flag of its own would be restating the half of that
-    declaration nothing checks.
+    The seam has one reader. Where this operand's heads and rows sit, and
+    whether rows too few to repartition may be gathered instead of dividing,
+    are read off the op's declarations together (`axis_use.plan_seam`: the
+    keys a query attends may be replicated, the queries themselves may not,
+    because that would duplicate the work). A law that called `interior` with
+    axis positions or a gather flag of its own would be restating the half of
+    that declaration nothing checks — and would get a transposed operand, a
+    per-token sink among them, wrong.
     """
-    gather = plan_seam(node, input_index, ATTENTION_KERNEL,
-                       head_axis=INTERIOR_HEAD_AXIS,
-                       rows_axis=INTERIOR_ROWS_AXIS)
-    if gather is None:
+    seam = plan_seam(node, input_index, ATTENTION_KERNEL)
+    if seam is None:
         raise ValueError(
             f"{node.display_path}: input {input_index} is placed in the "
-            f"attention kernel's interior, but {node.op} declares no "
-            "plan-owned axis at the rows the plan repartitions")
+            f"attention kernel's interior, but {node.op} declares no axis of "
+            "the kernel's plan, or this operand has no head and sequence "
+            "axis for the plan to exchange")
     return rule.attention.interior(
-        node, state,
-        int(value_of(in_shapes[input_index][INTERIOR_HEAD_AXIS])),
-        what, gather_if_too_few=gather)
+        node, state, int(value_of(in_shapes[input_index][seam.head_axis])),
+        what, seam=seam)
 
 
 def normalized_attention_scores(rule: LayoutPropagation, node: Any, state: EdgeState) -> EdgeState:
@@ -317,29 +306,20 @@ def token_sink_softmax(rule: LayoutPropagation, node: Any,
             f"{node.display_path}: DCP gathered-head softmax has a "
             "per-token sink but no physical sink replication or side-flow "
             "contract")
-    if rule.attention.form == AttentionForm.HEAD_REPARTITION:
-        # The plan has moved the matrix's cut off the query rows and onto the
-        # heads, so a rank needs every query's sink for the heads it serves.
-        # It takes the whole per-token sink and slices its own heads out of
-        # it, the same row gather the kernel's index list owes on this seam
-        # (`_under_selection`).
-        #
-        # This replicates the HEAD cut as well, which is one all_gather more
-        # than the seam exchange would cost — a rank only needs the heads it
-        # serves. Entering the interior instead is the better form, and it is
-        # not reachable from here yet: this operand is `[B, s_query,
-        # n_heads]`, heads and rows transposed against the `[B, H, rows, D]`
-        # geometry `AttentionPlan.interior` and `is_ulysses_entry` are written
-        # in. The cost it leaves is pessimistic on a `[B, s_query, n_heads]`
-        # tensor, and stated rather than silent.
-        sink_need = EdgeState(
-            tuple(rule.replicated() for _ in sig.ins[1]), None)
-    else:
-        # Each sink axis is the score axis carrying the same label.
-        score_axis = {label: axis for axis, label in enumerate(sig.ins[0])}
-        sink_need = EdgeState(
-            tuple(need.layout[score_axis[label]] for label in sig.ins[1]),
-            None)
+    # Each sink axis is the score axis carrying the same label. Under a head
+    # repartition that mapping IS the interior form and needs no branch of
+    # its own: the score matrix arrived with the resident cut moved off the
+    # query rows and onto the heads, so the sink's heads take that same joint
+    # cut and its query rows arrive whole. The plan prices the move as its
+    # one entry all_to_all, because `is_ulysses_entry` reads the two
+    # positions off THIS operand (`axis_use.plan_seam`) instead of the
+    # kernel's own `[B, H, rows, D]` order — the sink is `[B, s_query,
+    # n_heads]`, the two transposed. Replicating it whole, which is what a
+    # law written in the kernel's order was left to do, cost an all_gather of
+    # the head cut that no rank needs.
+    score_axis = {label: axis for axis, label in enumerate(sig.ins[0])}
+    sink_need = EdgeState(
+        tuple(need.layout[score_axis[label]] for label in sig.ins[1]), None)
     return [need, sink_need], EdgeState(
         need.layout, need.value, need.workload, need.provenance)
 

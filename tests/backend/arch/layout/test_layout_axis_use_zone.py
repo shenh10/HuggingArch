@@ -348,27 +348,42 @@ class TestPlanSeam(unittest.TestCase):
 
     def _seam(self, op, index, rank=4, ports=1):
         return au.plan_seam(
-            self._node(op, rank, ports), index, au.ATTENTION_KERNEL,
-            head_axis=1, rows_axis=2)
+            self._node(op, rank, ports), index, au.ATTENTION_KERNEL)
 
     def test_a_second_producer_of_the_score_crosses_the_same_seam(self):
-        # `[B, n_heads, s_query, in]`: free heads, plan-owned query rows.
-        # False = those rows are a query length, so they must DIVIDE the
-        # sequence degree rather than gather.
-        self.assertIs(self._seam("relative_distance_bias", 0), False)
+        # `[B, n_heads, s_query, in]`: free heads, query rows the plan cuts.
+        # gather False = those rows are a query length, so they must DIVIDE
+        # the sequence degree rather than gather.
+        self.assertEqual(self._seam("relative_distance_bias", 0),
+                         au.Seam(1, 2, False))
 
     def test_the_kernels_own_operands_answer_as_they_always_did(self):
-        self.assertIs(self._seam("attention_score", 0, ports=2), False)
-        self.assertIs(self._seam("attention_score", 1, ports=2), True)
-        self.assertIs(self._seam("attention_apply", 1, ports=2), True)
+        self.assertEqual(self._seam("attention_score", 0, ports=2),
+                         au.Seam(1, 2, False))
+        self.assertEqual(self._seam("attention_score", 1, ports=2),
+                         au.Seam(1, 2, True))
+        self.assertEqual(self._seam("attention_apply", 1, ports=2),
+                         au.Seam(1, 2, True))
         # A windowed score's keys are the plan's too: the window says WHICH
         # keys a query attends, not who holds them.
-        self.assertIs(self._seam("swa_attention_score", 1, ports=2), True)
+        self.assertEqual(self._seam("swa_attention_score", 1, ports=2),
+                         au.Seam(1, 2, True))
+
+    def test_a_transposed_operand_states_its_own_two_axes(self):
+        # The per-token sink is `[B, s_query, n_heads]` — heads and rows the
+        # other way round from the kernel's own `[B, H, rows, D]`. Located
+        # from the dim registry's kinds, its seam is axis 2 over axis 1; a
+        # reader holding the kernel's order instead read "no seam" and the
+        # law was left replicating the whole sink, one all_gather of the head
+        # cut that no rank needs.
+        self.assertEqual(self._seam("token_sink_softmax", 1, ports=2),
+                         au.Seam(2, 1, False))
 
     def test_the_plans_own_joint_output_crosses_nothing(self):
-        # An apply's score matrix carries BOTH pairing axes, so it arrives
-        # already interior — asking it to enter would price an exchange that
-        # does not happen.
+        # An apply's score matrix carries TWO sequence axes — queries by
+        # keys — so it is the plan's own joint output and arrives already
+        # interior; asking it to enter would price an exchange that does not
+        # happen.
         self.assertIsNone(self._seam("attention_apply", 0, ports=2))
 
     def test_an_op_that_contracts_its_heads_has_none_to_repartition(self):
@@ -379,8 +394,8 @@ class TestPlanSeam(unittest.TestCase):
         self.assertIsNone(self._seam("indexer_logits", 0, ports=3))
 
     def test_a_softmax_passes_its_rows_through(self):
-        # `token_sink_softmax` couples only the axis it normalises, so its
-        # query rows are nobody's plan and the handler leaves them alone.
+        # A sink softmax's first operand is the score matrix itself, queries
+        # by keys, so it crosses nothing for the same reason an apply's does.
         self.assertIsNone(self._seam("token_sink_softmax", 0, ports=2))
 
     def test_an_op_outside_the_plan_has_no_seam(self):
