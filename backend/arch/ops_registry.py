@@ -229,7 +229,7 @@ register_op(OpSpec("hash_embedding",
 register_op(OpSpec("quantise_activation",
     # Written by `inference.materialize_cast`, never by a spec: the walk
     # that lays out a spec's own nodes never sees one.
-    engine_grafted=True,
+    never_authored=True,
     # No `label`: `op_labels()` is mirrored by `rendering._consts.OP_LABEL`
     # and a test holds the two equal, so a label here means a name added to
     # that second table — and the op's own name already reads as what it is.
@@ -3626,7 +3626,7 @@ register_op(OpSpec("all_reduce",
     required_dims=("d_model",),
     is_comm_op=True,
     # Written by `materialize_comm`, never by a spec.
-    engine_grafted=True,
+    never_authored=True,
 ))
 
 register_op(OpSpec("reduce_scatter",
@@ -3647,7 +3647,7 @@ register_op(OpSpec("reduce_scatter",
     required_dims=("d_model",),
     is_comm_op=True,
     # Written by `materialize_comm`, never by a spec.
-    engine_grafted=True,
+    never_authored=True,
 ))
 
 register_op(OpSpec("all_gather",
@@ -3670,7 +3670,7 @@ register_op(OpSpec("all_gather",
     required_dims=("d_model",),
     is_comm_op=True,
     # Written by `materialize_comm`, never by a spec.
-    engine_grafted=True,
+    never_authored=True,
 ))
 
 register_op(OpSpec("all_to_all",
@@ -3690,7 +3690,7 @@ register_op(OpSpec("all_to_all",
     required_dims=("d_model",),
     is_comm_op=True,
     # Written by `materialize_comm`, never by a spec.
-    engine_grafted=True,
+    never_authored=True,
 ))
 
 register_op(OpSpec("send_recv",
@@ -3716,7 +3716,7 @@ register_op(OpSpec("send_recv",
     required_dims=("d_model",),
     is_comm_op=True,
     # Written by `materialize_comm`, never by a spec.
-    engine_grafted=True,
+    never_authored=True,
 ))
 
 

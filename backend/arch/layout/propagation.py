@@ -1317,8 +1317,9 @@ from . import recurrent as _recurrent
 #: `covers` is the whole of the membership rule, and it is wider than it
 #: looks: EVERY registered op a spec can write needs a law here, because a
 #: node reaching `transition` with no law is refused and the model cannot be
-#: published. The only ops outside it are the ones the engine grafts after
-#: the walk (`OpSpec.engine_grafted`). `head_repeat` sat outside it with
+#: published. The only ops outside it are the ones no author may write
+#: (`OpSpec.never_authored`), which can therefore only arrive grafted onto
+#: an already-walked program. `head_repeat` sat outside it with
 #: nothing saying so — declared in four of the five tables that key a layout
 #: law by op name, and absent from the one that places it.
 _HANDLERS = op_keyed({
@@ -1432,8 +1433,9 @@ _HANDLERS = op_keyed({
     "parameter_tensor": _linear.buffer,
 }, covers=membership_is(
     "every op the walk can place — which is every registered op but the "
-    "ones the engine grafts after the walk (`OpSpec.engine_grafted`)",
-    lambda name, spec: not spec.engine_grafted))
+    "ones no spec may write (`OpSpec.never_authored`), those arriving only "
+    "as grafts onto a program the walk has already finished",
+    lambda name, spec: not spec.never_authored))
 
 
 def family_handler(family: Optional[str]):

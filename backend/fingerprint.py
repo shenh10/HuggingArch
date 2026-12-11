@@ -173,7 +173,13 @@ class ModelFootprint:
         """Every op a program this model is fused on can hold: the walked
         leaves, the collectives layout inserts, the activation casts and
         stored-transform ops a deployment can graft, and the fused ops a
-        rewrite writes."""
+        rewrite writes.
+
+        `GRAFTED_OPS` rather than `OpSpec.never_authored`, which is a
+        different question: this one asks what a deployment can ADD, and
+        `hadamard_transform` is both addable here and writable in a spec.
+        `never_authored` asks what an author may not write, which is what
+        lets a layout law leave an op out."""
         return (self.walked_ops | frozenset(FUSION_SCHEMES)
                 | frozenset(name for name, spec in OP_REGISTRY.items()
                            if spec.is_comm_op)

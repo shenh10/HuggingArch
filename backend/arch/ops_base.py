@@ -1218,17 +1218,34 @@ class OpSpec:
     # inference time, not at spec-engine time). False for every
     # compute op (the default).
     is_comm_op: bool = False
-    #: No spec ever writes this op: the ENGINE grafts it onto a program that
-    #: has already been walked — `materialize_comm` the collectives,
-    #: `materialize_cast` the activation cast — so the laws that place a
-    #: spec's own nodes (the layout walk's dispatch) never see it.
+    #: NO SPEC CAN WRITE THIS OP. Not "the engine grafts it" — that is true
+    #: of ops specs do author — but the stronger thing: there is no legal
+    #: yaml containing it, so the laws that place a spec's own nodes (the
+    #: layout walk's dispatch) are complete without it, and a node of this
+    #: op can only have been grafted onto an already-walked program
+    #: (`materialize_comm` the collectives, `materialize_cast` the
+    #: activation cast).
     #:
-    #: A separate fact from `is_comm_op`, which the five collectives also
-    #: set: that one says what the op DOES to a sharded axis, this one says
-    #: who writes it. They coincide on five ops and part on the sixth, which
-    #: is why asking the first for the second left `quantise_activation`
-    #: looking like an op the layout walk had forgotten.
-    engine_grafted: bool = False
+    #: That is why the field is named for the author and not the engine.
+    #: `hadamard_transform` is ALSO grafted by a deployment
+    #: (`materialize_cast.GRAFTED_OPS`, a cache format's stored transform)
+    #: and is written in component yaml as well, so it leaves this False:
+    #: "the engine can add one" and "an author may not write one" are two
+    #: questions, and only the second licenses a law to skip the op.
+    #: `fingerprint.ModelFootprint.ops` asks the first and reads
+    #: `GRAFTED_OPS` for it.
+    #:
+    #: Also a separate fact from `is_comm_op`, which the five collectives
+    #: also set: that one says what the op DOES to a sharded axis, this one
+    #: says who may write it. They coincide on five ops and part on the
+    #: sixth, which is why asking the first for the second left
+    #: `quantise_activation` looking like an op the layout walk had
+    #: forgotten.
+    #:
+    #: Follow-up, deliberately not done here: the loader does not yet refuse
+    #: a yaml naming one of these, so today the claim is honoured by every
+    #: law that trusts it rather than enforced where specs are read.
+    never_authored: bool = False
     #: Display name the renderer shows for this op (`RMSNorm`, `Q @ K^T`).
     #: The author's word; `rendering/_consts.OP_LABEL` is a projection of it.
     label: str = ""

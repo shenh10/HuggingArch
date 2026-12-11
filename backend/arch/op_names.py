@@ -89,7 +89,7 @@ def membership_is(why: str, rule: Covers) -> Rule:
 
     Use when the law's coverage is a declared property of the ops: the ops
     with a layout handler are the ops the walk can place
-    (`not engine_grafted`), the ops `AXIS_USE` must tag are the ops that
+    (`not never_authored`), the ops `AXIS_USE` must tag are the ops that
     declare a coupled axis and hand the HOW to nobody else.
     """
     return Rule(why, must_name=rule, only_names=rule)
