@@ -95,6 +95,16 @@ def _input_rank(node, input_index: int,
     return None
 
 
+def _node_in_ranks(node) -> Optional[Tuple[int, ...]]:
+    """Input ranks carried on `node.inputs_obj` (checking mode), or None if
+    any wired operand has no resolved shape on its source."""
+    refs = tuple(node.inputs_obj or ())
+    ranks = tuple(_input_rank(node, index) for index in range(len(refs)))
+    if any(rank is None for rank in ranks):
+        return None
+    return ranks
+
+
 def _input_shape(node, input_index: int,
                  in_shapes: Optional[Sequence] = None) -> Optional[Tuple[Any, ...]]:
     if in_shapes is not None and input_index < len(in_shapes) and in_shapes[input_index]:
@@ -456,8 +466,25 @@ class IndexSignature:
             label for t in self.ins for label in t if label not in survives)
 
 
+def _fitting_signatures(spec, node, rank_out: int) -> List[IndexSignature]:
+    """Every declared form of `spec` that fits `rank_out` on `node`.
+
+    The forms are the declaration's to list (`OpSpec.declared_forms` /
+    `CustomOpSpec.declared_forms`): the primary one and each further rank,
+    each already decoded out of the kind's own encoding. `((),)` when an op
+    declares no form at all, so a permutation still reaches the branch that
+    reads its call site's `axes`.
+    """
+    return [
+        sig
+        for candidate in (spec.declared_forms or ((),))
+        if (sig := _signature_from_template(
+            spec, node, rank_out, candidate)) is not None
+    ]
+
+
 def signature_for(spec, node, rank_out: Optional[int],
-                  in_ranks: Optional[Tuple[int, ...]]
+                  in_ranks: Tuple[int, ...]
                   ) -> Optional[IndexSignature]:
     """Derive the signature from what the op already declares.
 
@@ -484,41 +511,23 @@ def signature_for(spec, node, rank_out: Optional[int],
     (`permute` wires two operands and declares one on purpose), the first
     fitting signature stands, as it always did.
 
-    `in_ranks` is the arriving operands, and it has NO DEFAULT: a caller
-    either holds them — the gates and the layout walk, whose shapes live on
-    the `Analysis` and not on the IR node they are reading — or writes
-    `None` to say it does not. There is no third state, where a caller holds
-    them and leaves them behind; that state is what `dim_map` was in, having
-    derived `in_ranks` from the shapes it was handed and then dropped them
-    here. `None` costs exactly this: among the forms of the right operand
-    count that fit the output rank, the one declared first is answered. The
-    output rank already separates most alternatives — a PRESERVE form at
-    another rank has another output rank — so the only forms it leaves a
-    choice between are the score ops' selection, which comes at two ranks
-    under one output rank, and a caller that cannot hold ranks (the
-    attention plan, which runs before the walk) reads the query and the key
-    axes, which both of those forms spell identically.
+    `in_ranks` is required and non-None: a caller that holds arriving operand
+    ranks hands them over here. A caller running BEFORE the walk — where no
+    operands have arrived yet — calls `signature_for_before_walk(...,
+    reads=...)` instead, which refuses whenever fitting forms disagree on a
+    position it reads rather than letting the first-declared form win.
     """
+    if in_ranks is None:
+        raise TypeError(
+            "signature_for requires arriving operand ranks (`in_ranks`); "
+            "use signature_for_before_walk before the walk")
     if rank_out is None:
         return None
-    count = (len(in_ranks) if in_ranks is not None
-             else len(tuple(node.inputs_obj or ())))
-    wired = tuple(_input_rank(node, index, in_ranks)
-                  for index in range(count))
+    wired = tuple(in_ranks)
     fitting = []
-    # The forms are the DECLARATION's to list (`OpSpec.declared_forms` /
-    # `CustomOpSpec.declared_forms`): the primary one and each further rank,
-    # each already decoded out of the kind's own encoding. Reading `shape_in`
-    # here instead described a YAML op by its FIRST OPERAND alone, because
-    # that is what `shape_in` is on that kind. `((),)` when an op declares no
-    # form at all, so a permutation still reaches the branch that reads its
-    # call site's `axes`.
-    for candidate in (spec.declared_forms or ((),)):
-        sig = _signature_from_template(spec, node, rank_out, candidate)
-        if sig is None:
-            continue
+    for sig in _fitting_signatures(spec, node, rank_out):
         if len(sig.ins) == len(wired) and all(
-                rank is None or len(one) == rank
+                len(one) == rank
                 for one, rank in zip(sig.ins, wired, strict=True)):
             return sig
         fitting.append((len(sig.ins) == len(wired), sig))
@@ -526,6 +535,49 @@ def signature_for(spec, node, rank_out: Optional[int],
         if counts:
             return sig
     return fitting[0][1] if fitting else None
+
+
+def signature_for_before_walk(spec, node, rank_out: Optional[int], *,
+                              reads: Tuple[int, ...]
+                              ) -> Optional[IndexSignature]:
+    """Derive the signature before the walk, where no arriving operand ranks
+    exist yet, restricted to the operand positions `reads` the caller inspects.
+
+    Returns a signature only when EVERY declared form that fits `rank_out`
+    (narrowed to the node's wired operand count when any form matches it)
+    agrees on the output half and on every operand position in `reads`, and
+    each position in `reads` exists on that signature. When two fitting forms
+    disagree on a position the caller reads — `attention_score` and
+    `dsa_attention_score` declare two selection shapes at operand 2 under one
+    output rank — this returns `None` rather than letting the first-declared
+    form win.
+    """
+    if rank_out is None:
+        return None
+    fitting = _fitting_signatures(spec, node, rank_out)
+    if not fitting:
+        return None
+    count = len(tuple(node.inputs_obj or ()))
+    by_arity = [sig for sig in fitting if len(sig.ins) == count]
+    pool = by_arity or fitting
+
+    def _agreed(sig: IndexSignature):
+        return (
+            sig.out,
+            sig.concat,
+            sig.selects,
+            sig.sizes,
+            sig.products,
+            tuple(sig.ins[i] if 0 <= i < len(sig.ins) else None
+                  for i in reads),
+        )
+
+    first = _agreed(pool[0])
+    if any(_agreed(other) != first for other in pool[1:]):
+        return None
+    if any(not 0 <= i < len(pool[0].ins) for i in reads):
+        return None
+    return pool[0]
 
 
 def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
@@ -918,7 +970,11 @@ def _derive_dim_map(
     # and gives cross-input identity for free, which the dispatch cannot. Falls
     # through when the templates do not fit, because a signature that does not
     # fit is not evidence.
-    sig = signature_for(spec, node, rout, in_ranks)
+    sig = (signature_for(spec, node, rout, in_ranks)
+           if in_ranks is not None
+           else signature_for_before_walk(
+               spec, node, rout,
+               reads=tuple(range(len(tuple(node.inputs_obj or ()))))))
     if sig is not None:
         return dim_map_from_signature(sig)
 
@@ -1027,6 +1083,8 @@ def dim_map(op, node, *,
         return None
     if in_ranks is None and in_shapes is not None:
         in_ranks = tuple(len(s) if s else 0 for s in in_shapes)
+    if in_ranks is None:
+        in_ranks = _node_in_ranks(node)
     rout = _rank_out(node)
     if rout is None:
         rout = rank_out(op, node, in_ranks or ())
@@ -1318,6 +1376,8 @@ def shape_consistency_errors(op, node, in_shapes, out_shape) -> List[str]:
     spec = _lookup(op)
     if spec is not None and _shape_kind(spec) is ShapeKind.BROADCAST:
         from backend.arch.ops import elementwise_broadcast_shape
+        if any(x is None for s in (*in_shapes, out_shape) for x in s):
+            return []
         try:
             expected = elementwise_broadcast_shape(in_shapes)
         except ValueError as error:

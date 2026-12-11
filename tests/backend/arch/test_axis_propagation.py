@@ -689,6 +689,101 @@ class TestArrivingRanksAreNotOptional(unittest.TestCase):
             inspect.signature(signature_for).parameters["in_ranks"].default,
             inspect.Parameter.empty)
 
+    def test_signature_for_rejects_none_in_ranks(self):
+        from backend.arch.axis_propagation import signature_for
+        from backend.arch.ops import OP_REGISTRY
+
+        with self.assertRaises(TypeError):
+            signature_for(OP_REGISTRY["dsa_attention_score"], _Node(4), 4, None)
+
+
+class TestSignatureForBeforeWalk(unittest.TestCase):
+    """Before the walk no arriving operand ranks exist yet.
+    `signature_for_before_walk(..., reads=...)` answers only when every
+    fitting declared form agrees on the positions the caller reads, and
+    refuses (`None`) otherwise rather than letting the first-declared form win.
+    """
+
+    def test_disagreeing_selection_operand_returns_none(self):
+        from backend.arch.axis_propagation import signature_for_before_walk
+        from backend.arch.ops import OP_REGISTRY
+
+        for op in ("dsa_attention_score", "attention_score"):
+            spec = OP_REGISTRY[op]
+            # Both with 3 wired operands (narrows to the two 3-input forms)
+            # and with an unwired probe (all 3 fitting forms).
+            for node in (_Node(4, in_ranks=(4, 4, 3)), ShapeProbe()):
+                self.assertIsNone(
+                    signature_for_before_walk(spec, node, 4, reads=(2,)),
+                    (op, node))
+
+    def test_agreed_operands_match_ranked_signatures(self):
+        from backend.arch.axis_propagation import (
+            signature_for,
+            signature_for_before_walk,
+        )
+        from backend.arch.ops import OP_REGISTRY
+
+        spec = OP_REGISTRY["dsa_attention_score"]
+        node = _Node(4, in_ranks=(4, 4, 3))
+        before = signature_for_before_walk(spec, node, 4, reads=(0, 1))
+        self.assertIsNotNone(before)
+        for ranks in ((4, 4, 3), (4, 4, 4)):
+            ranked = signature_for(spec, node, 4, ranks)
+            self.assertEqual(before.ins[:2], ranked.ins[:2])
+            self.assertEqual(before.out, ranked.out)
+
+    def test_reads_past_declared_operands_returns_none(self):
+        from backend.arch.axis_propagation import signature_for_before_walk
+        from backend.arch.ops import OP_REGISTRY
+
+        spec = OP_REGISTRY["dsa_attention_score"]
+        two_in = _Node(4, in_ranks=(4, 4))
+        self.assertIsNone(
+            signature_for_before_walk(spec, two_in, 4, reads=(2,)))
+
+    def test_oracle_agreement_over_entire_registry(self):
+        """Independently enumerate every fitting form of every registered op:
+        `signature_for_before_walk(..., reads=(i,))` returns a signature iff
+        all fitting forms agree on the output half and on operand `i`."""
+        from backend.arch.axis_propagation import (
+            _signature_from_template,
+            signature_for_before_walk,
+        )
+        from backend.arch.ops import OP_REGISTRY
+
+        probe = ShapeProbe()
+        checked = 0
+        for name, spec in sorted(OP_REGISTRY.items()):
+            for rout in range(1, 7):
+                fitting = [
+                    sig for cand in (spec.declared_forms or ((),))
+                    if (sig := _signature_from_template(
+                        spec, probe, rout, cand)) is not None
+                ]
+                if not fitting:
+                    continue
+                max_in = max(len(sig.ins) for sig in fitting)
+                for i in range(max_in):
+                    checked += 1
+                    got = signature_for_before_walk(
+                        spec, probe, rout, reads=(i,))
+                    views = {
+                        (sig.out, sig.concat,
+                         tuple(sorted(sig.selects.items())),
+                         tuple(sorted(sig.sizes.items())),
+                         tuple(sorted(sig.products.items())),
+                         sig.ins[i] if i < len(sig.ins) else None)
+                        for sig in fitting
+                    }
+                    all_have_i = all(i < len(sig.ins) for sig in fitting)
+                    if len(views) == 1 and all_have_i:
+                        self.assertIsNotNone(got, (name, rout, i))
+                        self.assertEqual(got.ins[i], fitting[0].ins[i])
+                    else:
+                        self.assertIsNone(got, (name, rout, i))
+        self.assertGreater(checked, 0)
+
 
 class TestRewrittenAxisBounds(unittest.TestCase):
     """An axis-rewriting kind's axis is resolved once, bounds included.
@@ -705,9 +800,8 @@ class TestRewrittenAxisBounds(unittest.TestCase):
     def _signature(op, node, rank_out_):
         from backend.arch.axis_propagation import signature_for
         from backend.arch.ops import OP_REGISTRY
-        # The stand-in node carries its operands as rank-only sources, so
-        # `None` here still reads the ranks off the node.
-        return signature_for(OP_REGISTRY[op], node, rank_out_, None)
+        in_ranks = tuple(len(ref.src.out_shape) for ref in node.inputs_obj)
+        return signature_for(OP_REGISTRY[op], node, rank_out_, in_ranks)
 
     def test_an_axis_past_the_template_does_not_fit(self):
         """`concat` on axis 3 of rank-3 operands: Inkling's draft wrote it

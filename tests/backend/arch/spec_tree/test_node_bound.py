@@ -19,7 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch import dims as dims_registry
-from backend.arch.axis_propagation import signature_for
+from backend.arch.axis_propagation import signature_for_before_walk
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.transforms import Deployment
 from backend.arch.ops import OpSpec
@@ -34,11 +34,12 @@ def _head_labels(node):
     spec = node.declaration
     if not isinstance(spec, OpSpec) or spec.attention_kernel is None:
         return ()
-    signature = signature_for(spec, node, len(spec.shape_out or ()), None)
+    signature = signature_for_before_walk(
+        spec, node, len(spec.shape_out or ()), reads=(0, 1))
     if signature is None:
         return ()
     labels = set()
-    for template in signature.ins:
+    for template in signature.ins[:2]:
         for label in template:
             symbol = dims_registry.get(label)
             if symbol is not None and symbol.kind == "head_count":

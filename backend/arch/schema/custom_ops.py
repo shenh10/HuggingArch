@@ -217,6 +217,15 @@ class CustomOpSpec(BaseModel):
         return None  # not a permute-axes op
 
     @property
+    def input_rank_is_exact(self) -> bool:
+        """A spec-scoped YAML custom op declares the shapes of the operands it
+        is written for (`signature:`), not a cross-model illustration — when
+        every operand in `signature:` states a shape, those ranks and shared
+        labels are binding. An op that leaves an operand's shape empty (e.g. a
+        trailing bias `bias: []`) has opted out of a full rank signature."""
+        return bool(self.signature) and all(bool(s) for s in self.signature.values())
+
+    @property
     def linear_labels(self) -> Optional[Tuple[str, str]]:
         """`(out, in)` when the op is a linear map — `x[..., in] -> [..., out]`
         with a stored `[out, in]` weight — else None. The output label is

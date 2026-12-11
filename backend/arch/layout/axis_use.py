@@ -35,7 +35,8 @@ from backend.arch import dims
 from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map,
-                                          signature_for)
+                                          signature_for,
+                                          signature_for_before_walk)
 from backend.arch.op_names import membership_is, must_cover, op_keyed
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.ops_base import AXIS_USE_RECURRENT
@@ -420,7 +421,7 @@ AXIS_USE = op_keyed({
     "whose coupling is the transfer matrix's",
     _axis_use_covers))
 
-def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
+def coupled_axes(node: Any, rank: int, in_ranks: Tuple[int, ...]
                  ) -> Optional[Tuple[Tuple[int, str], ...]]:
     """`(position, label)` for each of the op's `couples_on` labels, located
     in the signature that describes this `rank`-axis node; None when no
@@ -443,11 +444,9 @@ def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
     coupling nothing was unreachable).
 
     `in_ranks` is the arriving operands, and it carries `signature_for`'s
-    contract unchanged, no default included: WHICH declared form describes
-    this node is answered from the operands that arrived at it, so a reader
-    holding them hands them over and a reader without them writes `None` and
-    takes the first form of the right operand count. Both of today's readers
-    are layout laws, which receive the arriving shapes.
+    contract unchanged — required and non-None: WHICH declared form describes
+    this node is answered from the operands that arrived at it. Every reader
+    is a layout law receiving the arriving shapes.
     """
     spec = OP_REGISTRY.get(node.op)
     if spec is None:
@@ -531,11 +530,10 @@ def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
     softmax handed it.
 
     The question is about the op's DECLARED shape — the plan reads it before
-    the walk, where no operand has arrived yet — so `signature_for` is told
-    there are no arriving ranks to prefer a form by. What that costs is one
-    declaration in the registry, a score op's selection, which comes at two
-    ranks under one output rank and spells the heads and the rows identically
-    in both.
+    the walk, where no operand has arrived yet — so `signature_for_before_walk`
+    answers only when every fitting form agrees on `input_index`, and refuses
+    otherwise (a score op's selection at operand 2 comes at two ranks under
+    one output rank, so reading operand 2 before the walk returns `None`).
     """
     uses = AXIS_USE.get(node.op or "")
     if not uses or not any(use.plan == plan for use in uses.values()):
@@ -543,7 +541,8 @@ def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
     spec = OP_REGISTRY.get(node.op)
     if spec is None or not spec.shape_out:
         return None
-    sig = signature_for(spec, node, len(spec.shape_out), None)
+    sig = signature_for_before_walk(
+        spec, node, len(spec.shape_out), reads=(input_index,))
     if sig is None or not 0 <= input_index < len(sig.ins):
         return None
     labels = sig.ins[input_index]
@@ -558,7 +557,7 @@ def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
 
 
 def hold_coupled_whole(rule: Any, node: Any, state: Any, what: str,
-                       in_ranks: Optional[Tuple[int, ...]]) -> Any:
+                       in_ranks: Tuple[int, ...]) -> Any:
     """Hold whole every axis the op couples along, except those a PLAN owns.
 
     The axes come from `coupled_axes` — the op's own `couples_on`, located in

@@ -51,11 +51,15 @@ class RefusalCounter:
             spec = ax._lookup(op)
             rank_out = ax._rank_out(node)
             if (spec is not None and rank_out is not None
-                    and spec.name not in ax._EXPLICIT_DM
-                    # Checking mode: the caller handed no ranks, so neither
-                    # does the mirror of the call being counted.
-                    and ax.signature_for(spec, node, rank_out, None) is None):
-                self.families[family(spec.name, rank_out)] += 1
+                    and spec.name not in ax._EXPLICIT_DM):
+                in_ranks = ax._node_in_ranks(node)
+                sig = (ax.signature_for(spec, node, rank_out, in_ranks)
+                       if in_ranks is not None
+                       else ax.signature_for_before_walk(
+                           spec, node, rank_out,
+                           reads=tuple(range(len(tuple(node.inputs_obj or ()))))))
+                if sig is None:
+                    self.families[family(spec.name, rank_out)] += 1
             return original(op, node, *args, **kwargs)
 
         ax.dim_map = counting
@@ -78,12 +82,22 @@ def refusals(model: CorpusModel) -> Dict[str, int]:
     os.environ["HF_HUB_OFFLINE"] = "1"
     try:
         with RefusalCounter() as counter:
-            validate(model.model_id)
+            result = validate(model.model_id)
     finally:
         if old_offline is None:
             os.environ.pop("HF_HUB_OFFLINE", None)
         else:
             os.environ["HF_HUB_OFFLINE"] = old_offline
+    checks = result.get("checks")
+    if checks is None:
+        raise RuntimeError(
+            f"{model.model_id}: validate did not complete checks: "
+            f"{result.get('errors') or result!r}")
+    crashed = checks.get("crashed") or []
+    if crashed:
+        raise RuntimeError(
+            f"{model.model_id}: validate check(s) crashed during refusal "
+            f"measurement: {crashed}")
     return dict(sorted(counter.families.items()))
 
 
