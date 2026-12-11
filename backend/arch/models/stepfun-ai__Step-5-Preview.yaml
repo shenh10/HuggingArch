@@ -147,7 +147,6 @@ view:
   rope_theta: config.text_config.rope_theta
   rope_scaling: config.text_config.rope_scaling
   norm.eps: config.text_config.rms_norm_eps
-  hidden_act: config.vision_config.hidden_act
 
 blocks:
   # MoE layer. Pre-norm, but the routed pack (`moe.*`) and the shared expert

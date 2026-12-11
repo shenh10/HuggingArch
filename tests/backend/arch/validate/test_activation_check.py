@@ -515,3 +515,16 @@ def test_an_activation_no_op_computes_warns_and_does_not_gate():
         assert f.kind == "param_config_unmodelled"
         assert f.extra["config_value"] == "xielu"
         assert "approximates it with ['quick_gelu']" in f.detail
+
+
+def test_step5_view_hidden_act_does_not_leak_vision_activation():
+    """Step-5-Preview's `text_config` publishes no `hidden_act`, and its spec
+    used to bind `view.hidden_act` to `config.vision_config.hidden_act`,
+    showing the ViT's `quick_gelu` on the language FFN badge. Absent is the
+    honest state."""
+    from tests.snapshots import snapshot_config
+    model_id = PE_TOWERS[1]
+    config = snapshot_config(model_id)
+    assert "hidden_act" not in (config.get("text_config") or {})
+    resolved = _pe_resolved(model_id, config)
+    assert resolved.view_values.get("hidden_act") is None
