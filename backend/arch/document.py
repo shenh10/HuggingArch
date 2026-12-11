@@ -21,7 +21,7 @@ assembly product's fields.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Mapping, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
                       model_validator)
@@ -36,6 +36,7 @@ from backend.arch.schema import (
     ModelLayer,
     QuantContext,
     ValidationExemptions,
+    check_custom_op_collisions,
 )
 
 
@@ -419,6 +420,13 @@ class SpecDocument(BaseModel):
     #: Narrow validation opt-outs. Every exemption carries a human reason.
     validation_exemptions: ValidationExemptions = Field(
         default_factory=ValidationExemptions)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_custom_op_collisions_before_fields(cls, data: Any) -> Any:
+        if isinstance(data, Mapping):
+            check_custom_op_collisions(data.get("custom_ops"))
+        return data
 
     @field_validator("dims", mode="before")
     @classmethod

@@ -14,6 +14,8 @@ from .guards import (
 )
 from .custom_ops import (
     CustomOpSpec,
+    check_custom_op_collisions,
+    resolve_op_declaration,
 )
 from .fusion import (
     PatternNode,
@@ -123,8 +125,10 @@ __all__ = [
     "WeightAxisSpec",
     "_all_graphs",
     "_is_quant_metadata_suffix",
+    "check_custom_op_collisions",
     "parse_input_ref",
     "reject_retired_graph_node_naming",
     "resolve_block_input_ports",
     "resolve_config_bool",
+    "resolve_op_declaration",
 ]

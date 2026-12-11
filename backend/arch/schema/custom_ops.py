@@ -1,7 +1,7 @@
 """CustomOpSpec — agent-authored novel primitive ops declared in spec YAML."""
 from __future__ import annotations
 
-from typing import (Any, Dict, List, Optional, Tuple)
+from typing import (Any, Dict, List, Mapping, Optional, Tuple)
 
 from pydantic import (BaseModel, Field, model_validator)
 
@@ -13,6 +13,40 @@ from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
 from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
 
 
+
+
+def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
+    """Reject any `custom_ops` key that shadows a registered primitive.
+
+    `OP_REGISTRY` is the unique authority for registered primitive names.
+    Calling this before parsing/validating `BlockGraph` nodes ensures a
+    colliding spec sees the authoritative collision error rather than a
+    downstream `BlockGraph` error (such as missing required `dim:` bindings
+    on the registered primitive).
+    """
+    if not isinstance(custom_ops, Mapping) or not custom_ops:
+        return
+    from backend.arch.ops import OP_REGISTRY
+    collisions = sorted(set(custom_ops).intersection(OP_REGISTRY))
+    if collisions:
+        raise ValueError(
+            f"custom_ops shadows registered primitive(s) {collisions}. "
+            "Registered op names are global language keywords and cannot "
+            "be overridden by one spec; remove the YAML custom_ops entry "
+            "and bind the registered primitive's signature (including any "
+            "required dims:) instead.")
+
+
+def resolve_op_declaration(
+    op: Optional[str],
+    custom_ops: Optional[Mapping[str, Any]] = None,
+) -> Any:
+    """Return the authoritative declaration for `op`: `OP_REGISTRY` first,
+    then `custom_ops`, or `None` if unknown."""
+    if not op:
+        return None
+    from backend.arch.ops import OP_REGISTRY
+    return OP_REGISTRY.get(op) or (custom_ops or {}).get(op)
 
 
 class CustomOpSpec(BaseModel):

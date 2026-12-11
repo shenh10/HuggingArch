@@ -165,13 +165,14 @@ class OpRef:
         """`None` when the name is a component or unknown — the caller decides
         which of those is an error in its context. `axis` is the node's
         `axis:`, which a join reads (`join_axis`)."""
-        custom = program.custom_op(op_name)
-        if custom is not None:
-            spec, is_custom = custom, True
-        elif is_primitive(op_name):
+        if is_primitive(op_name):
             spec, is_custom = get_op(op_name), False
         else:
-            return None
+            custom = program.custom_op(op_name)
+            if custom is not None:
+                spec, is_custom = custom, True
+            else:
+                return None
         join_axis = None
         if ShapeKind(spec.shape_kind) is ShapeKind.AXIS_CONCAT:
             join_axis = (spec.axis_locked if spec.axis_locked is not None

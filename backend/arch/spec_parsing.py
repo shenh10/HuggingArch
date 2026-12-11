@@ -29,6 +29,7 @@ from backend.arch.schema import (
     GraphNode,
     ModelLayer,
     ParamSpec,
+    check_custom_op_collisions,
     reject_retired_graph_node_naming,
 )
 
@@ -311,6 +312,7 @@ def _attach_claims(graph: BlockGraph, name: str, root: Path) -> BlockGraph:
 
 def _parse_component_document(raw: Dict[str, Any], path: str) -> Tuple[str, BlockGraph]:
     """Parse one standalone component source into a BlockGraph."""
+    check_custom_op_collisions(raw.get("custom_ops"))
     name = Path(path).stem
     graph = _parse_block_graph(raw, identity=name)
     return name, _attach_claims(graph, name, Path(path).resolve().parents[2])
@@ -604,6 +606,7 @@ def parse_document(raw: Dict[str, Any], path: str) -> SpecDocument:
     """
     if not isinstance(raw, dict):
         raise ValueError(f"Expected YAML dict, got {type(raw)} in {path}")
+    check_custom_op_collisions(raw.get("custom_ops"))
     parsed: Dict[str, Any] = dict(raw)
     if "model" in parsed:
         parsed["model"] = [_parse_model_layer(ml) for ml in
@@ -619,4 +622,3 @@ def parse_document(raw: Dict[str, Any], path: str) -> SpecDocument:
         return SpecDocument(**parsed)
     except ValidationError as e:
         raise ValueError(f"{path}: {e}") from e
-

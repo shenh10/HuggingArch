@@ -15,7 +15,8 @@ import backend.arch.dims as dim_registry
 from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.ops_base import ProcessorStep, ShapeKind
 from backend.arch.quant_schemes import QUANT_SCHEMES
-from .custom_ops import CustomOpSpec
+from .custom_ops import (CustomOpSpec, check_custom_op_collisions,
+                          resolve_op_declaration)
 from .guards import (_check_quant_suffix_in_arch_spec,
                      _check_weight_dim_geometry)
 from .graph import BlockGraph, resolve_block_input_ports
@@ -89,9 +90,7 @@ def _streams_recurrent_state(
     declaration rather than matching `mamba2_scan` and its neighbours by
     name — the set of recurrences is open, and a name list would be a
     second, staler copy of it."""
-    from backend.arch.ops import OP_REGISTRY
-
-    declaration = (custom_ops or {}).get(op) or OP_REGISTRY.get(op)
+    declaration = resolve_op_declaration(op, custom_ops)
     return declaration is not None and declaration.carries_recurrent_state
 
 
@@ -232,9 +231,17 @@ class ArchSpec(BaseModel):
     # (HF safetensors header dtype is canonical at load time).
     quant_context: Optional[QuantContext] = None
 
+    @model_validator(mode="before")
+    @classmethod
+    def _reject_custom_op_collisions_before_fields(cls, data: Any) -> Any:
+        if isinstance(data, Mapping):
+            check_custom_op_collisions(data.get("custom_ops"))
+        return data
+
     @model_validator(mode="after")
     def validate_block_definitions(self) -> "ArchSpec":
         """Ensure either block or blocks is defined, and model references are valid."""
+        self._check_custom_op_collisions()
         dim_registry.refuse_written_derived(
             self.dims, "the model's `dims:`", local=self.dim_symbols)
         if self.blocks is None and not self.components:
@@ -260,7 +267,6 @@ class ArchSpec(BaseModel):
         self._check_recurrent_state_carriers()
         self._check_delegated_cache_kinds()
         self._check_quant_context()
-        self._check_custom_op_collisions()
         self._resolve_all_input_ports()
         return self
 
@@ -287,11 +293,9 @@ class ArchSpec(BaseModel):
                     f"(`config.<field>`), got {bad!r} in {binding!r}")
 
     def _weight_shape(self, layer: "ModelLayer") -> Optional[Tuple[str, ...]]:
-        from backend.arch.ops import OP_REGISTRY
         if layer.op == "parameter_tensor" and layer.shape:
             return tuple(str(axis) for axis in layer.shape)
-        declaration = (self.custom_ops or {}).get(layer.op or "") \
-            or OP_REGISTRY.get(layer.op or "")
+        declaration = self._op_declaration(layer.op)
         if declaration is None:
             return None
         template = tuple(declaration.weight_shape or ())
@@ -754,12 +758,10 @@ class ArchSpec(BaseModel):
                         f"input into patches")
 
     def _op_declaration(self, op: Optional[str]) -> Any:
-        """The declaration of op `op`: the spec's custom op of that name,
-        else the registered primitive; None for no op or an unknown one."""
-        from backend.arch.ops import OP_REGISTRY
-        if not op:
-            return None
-        return (self.custom_ops or {}).get(op) or OP_REGISTRY.get(op)
+        """The declaration of op `op`: the registered primitive first
+        (`OP_REGISTRY` is the unique authority), else the spec's custom op of
+        that name; None for no op or an unknown one."""
+        return resolve_op_declaration(op, self.custom_ops)
 
     def _processor_step(self, layer: ModelLayer) -> Optional[str]:
         """The step of a media processor's work `layer`'s op declares
@@ -994,8 +996,7 @@ class ArchSpec(BaseModel):
         """A layer that reads no tensor: a zero-input op."""
         if not layer.op:
             return False
-        from backend.arch.ops import OP_REGISTRY
-        spec = OP_REGISTRY.get(layer.op) or (self.custom_ops or {}).get(layer.op)
+        spec = self._op_declaration(layer.op)
         return spec is not None and spec.arity() == 0
 
     def _op_port_signatures(self, op_name: str,
@@ -1014,8 +1015,7 @@ class ArchSpec(BaseModel):
         """Whether a model-level op reads `axis:` itself: a broadcast, a
         narrowing, a selection or a join along the axis the layer names,
         unless the op fixes that axis in its own declaration."""
-        from backend.arch.ops import OP_REGISTRY
-        spec = OP_REGISTRY.get(op_name) or (self.custom_ops or {}).get(op_name)
+        spec = self._op_declaration(op_name)
         if spec is None:
             return False
         return (ShapeKind(spec.shape_kind) in (
@@ -1751,8 +1751,6 @@ class ArchSpec(BaseModel):
         #     construction, so a node running one with no state naming it
         #     is a state the model keeps and nothing bills — a Mamba
         #     layer's decode, which is that read almost entirely, free.
-        from backend.arch.ops import OP_REGISTRY
-
         custom_ops = self.custom_ops or {}
         # What each name a state axis may read counts — dims.yaml's and this
         # spec's own `dim_symbols` — so a position or request count is
@@ -1810,7 +1808,7 @@ class ArchSpec(BaseModel):
                 node = bg.graph.get(carrier)
                 if node is None:
                     continue          # BlockGraph reported it already
-                if (custom_ops.get(node.op) or OP_REGISTRY.get(node.op)) is None:
+                if self._op_declaration(node.op) is None:
                     raise ValueError(
                         f"Component {graph_name!r}: recurrent state "
                         f"{state!r} names carrier {carrier!r}, which runs "
@@ -1863,13 +1861,7 @@ class ArchSpec(BaseModel):
 
     def _check_custom_op_collisions(self) -> None:
         """custom_ops must not shadow registered primitive names."""
-        from backend.arch.ops import OP_REGISTRY
-        collisions = sorted(set(self.custom_ops).intersection(OP_REGISTRY))
-        if collisions:
-            raise ValueError(
-                f"custom_ops shadows registered primitive(s) {collisions}. "
-                "Registered op names are global language keywords and cannot "
-                "be overridden by one spec; choose a novel custom-op name.")
+        check_custom_op_collisions(self.custom_ops)
 
     def _resolve_all_input_ports(self) -> None:
         """Pre-resolve every BlockGraph node's input port disambiguation ONCE, with full ArchSpec context."""
