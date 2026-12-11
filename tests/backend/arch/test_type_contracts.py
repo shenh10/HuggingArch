@@ -12,6 +12,7 @@ import unittest.mock as mock
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -20,6 +21,7 @@ from backend.arch.loader import ResolvedSpec
 from backend.arch.schema import (
     ArchSpec,
     BlockGraph,
+    CacheEntry,
     CacheSpec,
     GraphNode,
     ModelLayer,
@@ -163,6 +165,105 @@ class TestFieldContracts(unittest.TestCase):
         comps = {"moe": _attn(role="ffn_moe")}
         # ffn_moe isn't an attention component — no kv_* contracts apply.
         self.assertEqual(check_field_contracts(_make_resolved(comps)), [])
+
+    def test_borrowed_cache_rejects_non_empty_entries_at_schema(self):
+        # Layer 1 schema invariant: borrowed=True cannot also declare owned entries.
+        with self.assertRaises(ValidationError):
+            CacheSpec(
+                family="MLA",
+                borrowed=True,
+                entries=[CacheEntry(node="wq", kind="latent")],
+            )
+        valid = CacheSpec(family="MLA", borrowed=True)
+        self.assertTrue(valid.borrowed)
+        self.assertEqual(valid.entries, [])
+
+    def test_borrowed_cache_requires_consumer_edge(self):
+        # borrowed=True without kv_cache_view or reads: is rejected.
+        orphan = BlockGraph(
+            inputs=["x"],
+            graph={"wq": GraphNode(op="linear", inputs=["x"],
+                                   dims={"in": "d_model", "out": "d_model"})},
+            outputs=["wq"],
+            role="attention",
+            cache=CacheSpec(family="MLA", borrowed=True),
+        )
+        self.assertIn(
+            "attention_borrowed_without_source",
+            _kinds(check_field_contracts(_make_resolved({"a": orphan}))),
+        )
+        self.assertNotIn(
+            "attention_missing_kv_cached",
+            _kinds(check_field_contracts(_make_resolved({"a": orphan}))),
+        )
+
+    def test_borrowed_cache_passes_with_kv_cache_view(self):
+        # borrowed=True with a kv_cache_view consumer in its graph passes.
+        borrowed = BlockGraph(
+            inputs=["x"],
+            graph={
+                "wq": GraphNode(op="linear", inputs=["x"],
+                                dims={"in": "d_model", "out": "d_model"}),
+                "kv_view": GraphNode(op="kv_cache_view", inputs=["wq"]),
+            },
+            outputs=["kv_view"],
+            role="attention",
+            cache=CacheSpec(family="MLA", borrowed=True),
+        )
+        self.assertEqual(
+            check_field_contracts(_make_resolved({"a": borrowed})), [])
+
+    def test_borrowed_cache_passes_with_reads_stream(self):
+        # borrowed=True with an upstream `reads:` stream passes.
+        borrowed = BlockGraph(
+            inputs=["x"],
+            reads=["target_kv"],
+            graph={
+                "wq": GraphNode(op="linear", inputs=["x"],
+                                dims={"in": "d_model", "out": "d_model"}),
+                "out": GraphNode(op="add", inputs=["wq", "target_kv"],
+                                 dims={"dim": "d_model"}),
+            },
+            outputs=["out"],
+            role="attention",
+            cache=CacheSpec(family="MLA", borrowed=True),
+        )
+        self.assertEqual(
+            check_field_contracts(_make_resolved({"a": borrowed})), [])
+
+    def test_borrowed_cache_contributes_zero_cached_uids_and_keeps_identity(self):
+        # Oracle: owned + borrowed layers -> cached_node_uids contains only
+        # the owned layer's slot; identity() still reports borrowed's family.
+        from backend.arch.eval.cache import cached_node_uids, identity
+        from backend.arch.eval.program import Program
+
+        owned = _attn(family="MLA", entries=[CacheEntry(node="wq", kind="latent")])
+        borrowed = BlockGraph(
+            inputs=["x"],
+            graph={
+                "wq": GraphNode(op="linear", inputs=["x"],
+                                dims={"in": "d_model", "out": "d_model"}),
+                "kv_view": GraphNode(op="kv_cache_view", inputs=["wq"]),
+            },
+            outputs=["kv_view"],
+            role="attention",
+            cache=CacheSpec(family="MLA", borrowed=True),
+        )
+        resolved = _make_resolved({"owned_attn": owned, "borrowed_attn": borrowed})
+        program = Program.of(resolved)
+        uids = cached_node_uids(program)
+        # Exactly one cached node (owned_attn.wq), none from borrowed_attn.
+        self.assertEqual(len(uids), 1)
+        cached_node = program.by_uid(next(iter(uids)))
+        self.assertEqual(cached_node.parent.op, "owned_attn")
+        # Borrowed component retains its family identity for display/classification.
+        borrowed_call = next(
+            n for n in program.language_nodes() if n.op == "borrowed_attn"
+        )
+        self.assertTrue(borrowed_call.kv_borrowed)
+        ident = identity(program, borrowed_call)
+        self.assertIsNotNone(ident)
+        self.assertEqual(ident.label, "MLA")
 
 
 class TestSwaWindowGates(unittest.TestCase):

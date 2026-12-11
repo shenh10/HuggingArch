@@ -339,7 +339,21 @@ class CacheSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     family: Optional[str] = None
+    borrowed: bool = False
     entries: List[CacheEntry] = []
+
+    @model_validator(mode="after")
+    def borrowed_has_no_entries(self) -> "CacheSpec":
+        """A borrowed cache owns no persistent slots of its own — it reads
+        another layer's cache — so `entries:` must be empty."""
+        if self.borrowed and self.entries:
+            raise ValueError(
+                "cache.borrowed=True declares that this component owns no "
+                "persistent cache of its own (it reads another layer's "
+                "cache); `entries:` must be empty, got "
+                f"{[e.name for e in self.entries]}."
+            )
+        return self
 
     @field_validator("entries", mode="before")
     @classmethod

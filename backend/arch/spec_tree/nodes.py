@@ -649,6 +649,7 @@ class SpecIRNode:
     kv_cached: Tuple[str, ...] = ()
     kv_entries: Tuple[Any, ...] = ()
     kv_states: Tuple[Any, ...] = ()
+    kv_borrowed: bool = False
     kv_label: Optional[str] = None
     attn_variant: Optional[str] = None
     # The call's own `params:` as the spec writes them — a component call's

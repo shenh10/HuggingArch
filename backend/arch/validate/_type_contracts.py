@@ -40,6 +40,7 @@ from __future__ import annotations
 from typing import List
 
 import backend.arch.roles as roles
+from backend.arch.block_synthesis import binding_of
 from backend.arch.eval.program import Program
 from backend.arch.spec_parsing import RETIRED_KV_REPLACEMENTS
 from backend.arch.structure import iter_reachable_components
@@ -51,6 +52,41 @@ _CACHE_ENTRIES = RETIRED_KV_REPLACEMENTS["kv_cached"]
 
 
 
+def _subtree_has_kv_cache_view(node) -> bool:
+    """True when `node` or any descendant in its expanded IR subtree is a
+    `kv_cache_view` consumer."""
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        if cur.op == "kv_cache_view":
+            return True
+        if cur.children:
+            stack.extend(cur.children)
+    return False
+
+
+def _has_borrowed_cache_consumer(name: str, bg, program: Program) -> bool:
+    """True when a `cache.borrowed: true` component has at least one upstream
+    `reads:` stream or `kv_cache_view` consumer edge."""
+    if bg.reads:
+        return True
+    if any(n.op == "kv_cache_view" for n in bg.graph.values()):
+        return True
+    for node in program.nodes():
+        if not node.children:
+            continue
+        if not binding_of(program.spec, node.op, name):
+            continue
+        if _subtree_has_kv_cache_view(node):
+            return True
+        cur = node
+        while cur is not None:
+            if cur.stream_reads:
+                return True
+            cur = cur.parent
+    return False
+
+
 def check_field_contracts(resolved) -> List[dict]:
     """The robust, FP-free declaration-consistency contracts.
 
@@ -60,7 +96,8 @@ def check_field_contracts(resolved) -> List[dict]:
     # Components the language model runs (`Program.walked_components`). A
     # component only an encoder reaches runs in the encode phase and keeps
     # no cache to declare.
-    decode_path = Program.of(resolved).walked_components
+    program = Program.of(resolved)
+    decode_path = program.walked_components
     for name, bg in iter_reachable_components(resolved):
         role = bg.role
         if roles.kind_of(role) != "attention":
@@ -98,18 +135,36 @@ def check_field_contracts(resolved) -> List[dict]:
         # nodes (per-token growing streams) or a `state:` entry under
         # cache.entries (constant-size recurrent state — linear attention /
         # SSM). Empty of BOTH means the engine guesses the KV shape from dims.
+        # Exception: `cache.borrowed: true` explicitly declares that this
+        # component owns no persistent cache of its own and instead reads
+        # another layer's cache — in which case it must carry an upstream
+        # `reads:` stream or `kv_cache_view` consumer.
         # Asked of decode-path attention only: an encoder's attention caches
         # nothing by construction.
-        if name in decode_path and not kv_cached and not bg.kv_states:
-            out.append(Finding(
-                kind="attention_missing_kv_cached",
-                template=name,
-                detail=f"attention component {name!r} declares neither "
-                       f"`{_CACHE_ENTRIES}` (per-token KV nodes) nor a "
-                       f"recurrent `state:` under `{_CACHE_ENTRIES}` — "
-                       "inference can't tell what enters the KV cache and "
-                       "falls back to a dim heuristic.",
-            ))
+        if name in decode_path:
+            if bg.kv_borrowed:
+                if not _has_borrowed_cache_consumer(name, bg, program):
+                    out.append(Finding(
+                        kind="attention_borrowed_without_source",
+                        template=name,
+                        detail=(
+                            f"attention component {name!r} declares "
+                            "`cache.borrowed: true` but has neither a "
+                            "`kv_cache_view` consumer in its graph nor an "
+                            "upstream `reads:` stream — a borrowed cache must "
+                            "read another layer's cache."
+                        ),
+                    ))
+            elif not kv_cached and not bg.kv_states:
+                out.append(Finding(
+                    kind="attention_missing_kv_cached",
+                    template=name,
+                    detail=f"attention component {name!r} declares neither "
+                           f"`{_CACHE_ENTRIES}` (per-token KV nodes) nor a "
+                           f"recurrent `state:` under `{_CACHE_ENTRIES}` — "
+                           "inference can't tell what enters the KV cache and "
+                           "falls back to a dim heuristic.",
+                ))
 
     return out
 

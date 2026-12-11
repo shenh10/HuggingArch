@@ -554,7 +554,7 @@ def of_component(analysis: Any, name: str) -> Tuple[CachedTensor, ...]:
         raise ValueError(
             f"isolating {name!r} produced a program that does not call it; "
             f"its cache cannot be read and must not be counted as empty")
-    if not call.kv_cached and not call.kv_states:
+    if call.kv_borrowed or (not call.kv_cached and not call.kv_states):
         return ()
     entry = derive(analysis).get(call)
     return entry.tensors if entry is not None else ()
@@ -611,7 +611,7 @@ def _producing_uids(program: Any, node: Any) -> set:
     stay in lockstep with `_of_component`'s inner/declared split — the
     identity test in `test_eval_cache.py` is the join.
     """
-    if not node.children:
+    if not node.children or node.kv_borrowed:
         return set()
     declared = list(node.kv_cached)
     if not declared:
@@ -640,6 +640,8 @@ def _of_component(
     positions_over: int,
 ) -> Optional[Cache]:
     program = analysis.program
+    if node.kv_borrowed:
+        return None
     declared = list(node.kv_cached)
     state = state_shapes.get(node)
     if not declared and state is None:

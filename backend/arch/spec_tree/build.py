@@ -57,6 +57,7 @@ def _copy_recipe(ir_node: SpecIRNode, graph: Any) -> None:
     ir_node.kv_cached = tuple(graph.kv_cached or ())
     ir_node.kv_entries = tuple(graph.cache.entries if graph.cache else ())
     ir_node.kv_states = tuple(graph.kv_states or ())
+    ir_node.kv_borrowed = graph.kv_borrowed
     ir_node.kv_label = graph.kv_label
     ir_node.attn_variant = graph.attn_variant
 
