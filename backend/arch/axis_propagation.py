@@ -262,16 +262,6 @@ def _dm_dsa_score(node, r_in0, rout) -> List[DimSource]:
     ][:rout]
 
 
-def _dm_head_repeat(node, r_in0, rout) -> List[DimSource]:
-    # [B, N, S, D] → [B, n_heads, S, D]: only the head-count axis is rewritten.
-    return [
-        DimSource("from", ((0, 0),)),
-        DimSource("new", dim_key="n_heads"),
-        DimSource("from", ((0, 2),)),
-        DimSource("from", ((0, 3),)),
-    ][:rout]
-
-
 def _dm_copy_input(input_index: int):
     """Copy every axis of one input — the written correspondence."""
 
@@ -780,7 +770,6 @@ _EXPLICIT_DM = op_keyed({
     "swa_softmax_key0_bias": _dm_preserve_in0,
     "softmax_with_sink": _dm_preserve_in0,
     "dsa_attention_score": _dm_dsa_score,
-    "head_repeat": _dm_head_repeat,
     "gated_delta_rule": _dm_copy_input(2),
     "mamba2_scan": _dm_copy_input(0),
     "position_table_add": _dm_preserve_in0,
@@ -853,7 +842,6 @@ _EXPLICIT_RANK = op_keyed({
     "dsa_softmax": lambda ir, node: ir[0] if ir else None,
     "dsa_attention_apply": lambda ir, node: ir[0] if ir else None,
     # Output rank equals the copied input.
-    "head_repeat": lambda ir, node: ir[0] if ir else None,
     "gated_delta_rule": lambda ir, node: ir[2] if len(ir) > 2 else None,
     "mamba2_scan": lambda ir, node: ir[0] if ir else None,
     "position_table_add": lambda ir, node: ir[0] if ir else None,

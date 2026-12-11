@@ -168,8 +168,8 @@ HOMOMORPHISM_REGISTRY = op_keyed({
         schema_map="concat"),
     # Views that move a pending payload without touching its algebra.
     **{op: _view_law(op) for op in (
-        "slice", "view_split", "view_merge", "spatial_merge", "transpose",
-        "head_repeat")},
+        "slice", "view_split", "view_merge", "spatial_merge",
+        "transpose")},
 })
 
 

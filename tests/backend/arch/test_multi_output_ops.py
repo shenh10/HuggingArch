@@ -138,17 +138,6 @@ class TestNewPrimitivesRegistered(unittest.TestCase):
         zero = {**base, "n_ssm_heads": 0}
         self.assertEqual(int(op.flops_fn(zero)), 0)
 
-    def test_head_repeat_expands_existing_head_axis(self):
-        op = OP_REGISTRY["head_repeat"]
-        shape_in = [(2, 16, 7, 128)]
-        self.assertEqual(
-            compute_shape_out(op, shape_in, {"n_heads": 48}),
-            (2, 48, 7, 128),
-        )
-        self.assertEqual(int(op.flops_fn({})), 0)
-        self.assertEqual(int(op.params_fn({})), 0)
-
-
 class TestParseInputRef(unittest.TestCase):
     """`<node>.<port>` is interpreted as a port ref ONLY when the
     parent node's op declares the port. Anything else falls back to

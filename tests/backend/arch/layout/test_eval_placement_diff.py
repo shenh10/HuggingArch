@@ -504,9 +504,7 @@ class TestCouplingDeclaration(unittest.TestCase):
 
         The question asked is whether a declaration CAN be read, not what it
         resolves to — so the channels are checked statically, without
-        standing up a deployment. `head_repeat` is absent from the
-        assertion entirely: it has no call site in the corpus, so it is
-        untested, not inert, and the two deserve different words.
+        standing up a deployment.
         """
         declared = {name: set(spec.couples_on)
                     for name, spec in OP_REGISTRY.items() if spec.couples_on}

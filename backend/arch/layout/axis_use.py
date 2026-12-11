@@ -14,7 +14,7 @@ entry is a reviewed decision that the coupling is NOT a dataflow
 dependence of this op — attention's pairing axes (a joint [s_q, s_kv]
 output over two sharded inputs) couple geometrically and are governed by
 the attention kernel plan, not by axis_use. Geometry ops (concat/slice/
-view_*/head_repeat) are exempt as a NAMED set: their coupling is the
+view_*) are exempt as a NAMED set: their coupling is the
 transfer matrix's business.
 
 The `param` of contract/normalize names the whole-axis statistic in op
@@ -151,7 +151,6 @@ GEOMETRY_COUPLES = {
     "kv_stream_concat": ("s_a", "s_b"),
     "slice": ("in", "out"),
     "view_split": ("in",),
-    "head_repeat": ("n_heads",),
 }
 #: Geometry ops that couple axes by POSITION of the arriving tensors, not by
 #: label: their `couples_on` is empty, and the positions are the op's own

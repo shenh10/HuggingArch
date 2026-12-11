@@ -614,7 +614,6 @@ class TestRankOut(unittest.TestCase):
         """Ranks written next to the DimMap, not guessed from a leftover op."""
         self.assertEqual(rank_out("combine", _Node(3, in_ranks=(3,)), (3,)), 3)
         self.assertEqual(rank_out("sum_reduce", _Node(3, in_ranks=(3,)), (3,)), 2)
-        self.assertEqual(rank_out("head_repeat", _Node(4, in_ranks=(4,)), (4,)), 4)
         self.assertEqual(
             rank_out("gated_delta_rule", _Node(4, in_ranks=(4, 4, 4, 4, 3)),
                      (4, 4, 4, 4, 3)),
