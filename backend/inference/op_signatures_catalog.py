@@ -2879,6 +2879,12 @@ def _unary_act(name: str, doc: str,
 _unary_act("silu", "SiLU / Swish, last-dim elementwise.")
 _unary_act("gelu", "GELU, last-dim elementwise.")
 _unary_act("gelu_tanh", "GELU (tanh approximation), last-dim elementwise.")
+# CLIP-derived ViT MLPs (`c_fc -> act -> c_proj`) have no act-and-mul for a
+# plan to absorb, so this launch stands on its own; vLLM registers it as one
+# too (`QuickGELU` CustomOp over `torch.ops._C.gelu_quick`,
+# model_executor/layers/activation.py:614-616, registry :801).
+_unary_act("quick_gelu",
+           "QuickGELU x·sigmoid(1.702x), last-dim elementwise (CLIP-style ViT MLPs).")
 _unary_act("sigmoid", "Logistic sigmoid, last-dim elementwise.")
 _unary_act("softplus", "Softplus, last-dim elementwise.")
 _unary_act("sqrt", "Square root, last-dim elementwise (DSv4 sqrtsoftplus router).")

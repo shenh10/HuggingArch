@@ -349,3 +349,43 @@ def test_each_span_keeps_its_own_signed_sqrt_lowering():
                               engram_expected(engram_zero, times_sign),
                               atol=1e-6), (
         "the engram probe no longer separates the two lowerings")
+
+
+def test_quick_gelu_floor_accepts_and_matches_formula():
+    """`quick_gelu` is a standalone ViT MLP activation (`c_fc -> act -> c_proj`,
+    no enclosing fusion span), so it sits outside `AUDITED_STANDALONE` but still
+    needs the same three guarantees: a signature, an fp32 reference, and an
+    enabled floor that accepts the cell and computes `x * sigmoid(1.702 * x)`
+    (distinct from erf `gelu` and `silu`)."""
+    torch = pytest.importorskip("torch")
+    from backend.inference.op_signatures import get_signature, op_signature
+    from kernel_bench.env import Env
+    from kernel_bench.providers import all_providers
+    from kernel_bench.refs import get_ref
+    from tests.kernel_bench._inputs import build_inputs
+
+    sig = get_signature(op_signature("quick_gelu"))
+    assert sig is not None
+    ref_spec = get_ref(sig.name)
+    assert ref_spec is not None
+    env = Env(None, False, None, "H100-SXM", None)
+    inv = _minimal_cell(sig.name)
+    accepting = [p for p in all_providers()
+                 if p.signature == sig.name and p.accepts(inv, env)]
+    assert any(p.kernel_impl == "torch_quick_gelu" for p in accepting), accepting
+    provider = next(p for p in accepting if p.kernel_impl == "torch_quick_gelu")
+
+    inputs = build_inputs(ref_spec, inv, "cpu")
+    case = provider.build(inv, env, inputs)
+    got = case.to_canonical(case.run()).float()
+    ref = ref_spec.reference(inputs)
+    expected = inputs["x"].float() * torch.sigmoid(1.702 * inputs["x"].float())
+    assert torch.allclose(ref, expected, atol=1e-6)
+    rel = (got - ref).abs().max() / ref.abs().max().clamp_min(1e-9)
+    assert rel < 1e-2, float(rel)
+
+    # Guard that the probe actually separates quick_gelu from gelu and silu.
+    probe = torch.tensor([-2.0, -1.0, 0.5, 1.0, 2.0])
+    qg = ref_spec.reference({"x": probe})
+    assert not torch.allclose(qg, torch.nn.functional.gelu(probe), atol=1e-3)
+    assert not torch.allclose(qg, torch.nn.functional.silu(probe), atol=1e-2)

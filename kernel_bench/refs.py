@@ -3916,6 +3916,14 @@ def _gelu_unary_reference(inputs: Dict[str, Any]) -> Any:
     return torch.nn.functional.gelu(inputs["x"].float())
 
 
+def _quick_gelu_reference(inputs: Dict[str, Any]) -> Any:
+    """transformers `QuickGELUActivation`: `input * sigmoid(1.702 * input)`
+    (activations.py), which is also what vLLM's `gelu_quick` computes."""
+    import torch
+    x = inputs["x"].float()
+    return x * torch.sigmoid(1.702 * x)
+
+
 def _gelu_tanh_unary_reference(inputs: Dict[str, Any]) -> Any:
     import torch
     return torch.nn.functional.gelu(inputs["x"].float(), approximate="tanh")
@@ -3924,6 +3932,7 @@ def _gelu_tanh_unary_reference(inputs: Dict[str, Any]) -> Any:
 register_ref("silu", RefSpec(_unary_inputs, _silu_unary_reference))
 register_ref("gelu", RefSpec(_unary_inputs, _gelu_unary_reference))
 register_ref("gelu_tanh", RefSpec(_unary_inputs, _gelu_tanh_unary_reference))
+register_ref("quick_gelu", RefSpec(_unary_inputs, _quick_gelu_reference))
 register_ref("sigmoid", RefSpec(_unary_inputs, _sigmoid_reference))
 register_ref("softplus", RefSpec(_unary_inputs, _softplus_reference))
 register_ref("sqrt", RefSpec(_nonnegative_unary_inputs, _sqrt_reference))

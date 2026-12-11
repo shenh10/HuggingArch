@@ -806,6 +806,8 @@ _register_unary("silu", "torch_silu", lambda torch, F: F.silu)
 _register_unary("gelu", "torch_gelu", lambda torch, F: F.gelu)
 _register_unary("gelu_tanh", "torch_gelu_tanh",
                 lambda torch, F: lambda x: F.gelu(x, approximate="tanh"))
+_register_unary("quick_gelu", "torch_quick_gelu",
+                lambda torch, F: lambda x: x * torch.sigmoid(1.702 * x))
 _register_unary("sigmoid", "torch_sigmoid", lambda torch, F: torch.sigmoid)
 _register_unary("softplus", "torch_softplus", lambda torch, F: F.softplus)
 _register_unary("sqrt", "torch_sqrt", lambda torch, F: torch.sqrt)
