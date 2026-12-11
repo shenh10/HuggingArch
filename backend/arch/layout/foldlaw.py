@@ -26,8 +26,7 @@ from dataclasses import dataclass
 from itertools import permutations
 from typing import Optional, Tuple
 
-from backend.arch.op_names import must_cover, op_keyed
-from backend.arch.ops import OP_REGISTRY
+from backend.arch.op_names import may_only_cover, op_keyed
 
 from .value import Partial, PENDING_MERGE_KINDS, UnknownValue
 
@@ -167,32 +166,56 @@ HOMOMORPHISM_REGISTRY = op_keyed({
         op="concat", reducer=ANY_REDUCER, carrier_slots=(ALL_INPUT_SLOTS,),
         parameter_conditions=(("segment_injections", INDEX_EQUIVARIANT),),
         schema_map="concat"),
-    # Views that move a pending payload without touching its algebra —
-    # DERIVED, because which views those are is the ops' own declaration and
-    # was for a while a list of five names beside eleven view ops that had
-    # none. Two kinds of view are left out, and the sentence above says why:
+    # Views that move a pending payload without touching its algebra. Named
+    # one at a time, and not derived from `is_view_op`, because the premise
+    # `_view_law` states — "this op only re-indexes, so the sum commutes
+    # with it" — is NOT what `is_view_op` means. A derived form stood here
+    # briefly and covered seven more views; two of them, `shift`
+    # (`y[.., 0, ..] = fill`) and `pad_rows` (`y[m, V:rows] = padding`),
+    # write a value their input never supplied, and for a non-zero one
+    # `Σ_r f(x_r) != f(Σ_r x_r)` — the same break a biased `linear` has,
+    # which is why its law carries `required_node_facts=("bias_absent",)`.
+    # A `shift` has no such node fact to carry: its fill is a config-time
+    # constant that no key of any spec states, so "it is zero" is not
+    # something this engine can ask. Completing this family therefore needs
+    # the injected value DECLARED first (an op field naming the key, and a
+    # spec that binds it) — and a case where a Partial actually reaches one
+    # of these ops, which the published corpus does not have: over six
+    # models x prefill/decode x tp in {2, 8} the ops reached with a pending
+    # Partial are add / combine / rmsnorm / broadcast / attn_res_combine /
+    # linear / mul / view_merge / concat and none of the seven.
+    # These five are what the hand-written list held, minus a sixth name,
+    # `head_repeat`, which THIS BRANCH deleted as an op (it was registered
+    # and live until then, and no spec used it). The upper bound below would
+    # now report it as a dead name, and that is a consequence of the
+    # deletion, not a discovery about the past.
     #
-    #   * one that COPIES (`repeats_input`: `broadcast`'s stride-0 expand)
-    #     carries the Partial soundly and prices worse — measured, the
-    #     all-reduce moves past the expand and reduces n_heads times the
-    #     bytes. A framework reduces first, and so does this model;
-    #   * one that NAMES A CACHE STREAM (`kv_stream_marker`) is not a
-    #     dataflow reindex at all: the value it marks is written once and
-    #     read on later steps, and a pending reduction cannot cross that
-    #     boundary.
-    **{name: _view_law(name) for name, spec in OP_REGISTRY.items()
-       if spec.is_view_op and not spec.repeats_input
-       and not spec.kv_stream_marker},
-}, covers=must_cover(
+    # What the past does say is worth keeping: `head_repeat` was NOT a view
+    # op and it DID copy its input (`repeat_interleave`), and it held a
+    # `_view_law` here all the same. It escaped the `repeats_input`
+    # exclusion below only because it never declared `repeats_input` — the
+    # field was set on `broadcast`, for `broadcast`'s bug, and this op's
+    # formula string said `repeat_interleave` to no reader that dispatches.
+    # A table whose membership lives on the LAW's side can grow a member
+    # like that; one that asks the ops cannot.
+    **{op: _view_law(op) for op in (
+        "slice", "view_split", "view_merge", "spatial_merge",
+        "transpose")},
+}, covers=may_only_cover(
     "an op not named here has NO passthrough law, and the default is the "
     "conservative one the module's header states: arriving Partials "
-    "finalize first. An op missing from this table pays a collective it "
-    "could have deferred — never a wrong number — so absence is a cost, "
-    "not a gap in a law. The bound is the view family: a view moves a "
-    "pending payload without touching its algebra, which is what "
-    "`_view_law` says — minus the two kinds the comprehension above "
-    "excludes and says why",
-    lambda name, spec: spec.is_view_op and not spec.repeats_input
+    "finalize first. So the direction that can do damage is the one bound "
+    "here: a row that should not exist, not a row that is missing. A "
+    "missing law pays a collective it could have deferred and is never a "
+    "wrong number; a WRONG law moves a reduction past an op the sum does "
+    "not commute with. Two kinds of op may therefore never be named: one "
+    "that COPIES its input (`repeats_input`: `broadcast`'s stride-0 "
+    "expand) carries the Partial soundly and prices worse — measured, the "
+    "all-reduce moves past the expand and reduces n_heads times the bytes, "
+    "and a framework reduces first — and one that NAMES A CACHE STREAM "
+    "(`kv_stream_marker`), whose value is written once and read on later "
+    "steps, a boundary a pending reduction cannot cross",
+    lambda name, spec: not spec.repeats_input
     and not spec.kv_stream_marker))
 
 
