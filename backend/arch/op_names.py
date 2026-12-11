@@ -368,9 +368,10 @@ def verify_all() -> Dict[str, List[str]]:
         (the op is silently outside the law);
       * a name the set holds that its `only_names` rule does not select (the
         rule has drifted from the set, so neither states the membership);
-      * a `must_name` rule that selects no registered op — it can never
-        contradict the set, which is the escape hatch this module's
-        predecessor had in prose form.
+      * a rule that cannot contradict the set in the direction it binds —
+        a `must_name` selecting no registered op, or an `only_names`
+        selecting every one of them. Either is the escape hatch this
+        module's predecessor had in prose form, now wearing a predicate.
     """
     from backend.arch.ops import OP_REGISTRY
 
@@ -398,6 +399,11 @@ def verify_all() -> Dict[str, List[str]]:
             allowed = frozenset(
                 name for name, spec in OP_REGISTRY.items()
                 if rule.only_names(name, spec))
+            if allowed >= frozenset(OP_REGISTRY):
+                out.append(
+                    "this set's `only_names` rule covers every registered "
+                    "op, so no name in the set can contradict it — state "
+                    "the rule the table really has")
             out.extend(
                 f"{name!r} is named here but this set's rule does not cover "
                 f"it — the rule and the set disagree, so neither states the "

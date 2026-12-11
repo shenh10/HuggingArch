@@ -163,6 +163,27 @@ class TestDeclaredOpNames(unittest.TestCase):
         self.assertTrue(any("selects no registered op" in c
                             for c in complaints), complaints)
 
+    def test_an_upper_bound_that_covers_every_op_is_reported(self):
+        """The vacuous rule's other half. `must_cover` with a predicate
+        nothing satisfies and `may_only_cover` with one everything satisfies
+        are the same claim about nothing, read in the two directions."""
+        _import_backend()
+        from backend.arch.op_names import (
+            Declared, _DECLARED as declared, may_only_cover)
+
+        probe = Declared(
+            module="test", label="EVERYTHING", names=frozenset({"linear"}),
+            rule=may_only_cover("every op is this",
+                                lambda name, spec: True),
+            source=(__file__, 0))
+        declared.append(probe)
+        try:
+            complaints = verify_all().get("test.EVERYTHING", [])
+        finally:
+            declared.remove(probe)
+        self.assertTrue(any("covers every registered op" in c
+                            for c in complaints), complaints)
+
     def test_the_universe_is_the_two_things_an_op_ref_can_be(self):
         """A spec node's `op` resolves to a registered primitive or a declared
         component, and nothing else. If this ever shrinks to one of the two,
