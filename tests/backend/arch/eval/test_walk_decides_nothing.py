@@ -31,9 +31,9 @@ a refusal raised as one of its KINDS names whose it is — a `SpecRefusal` its
 owner, and is not claimed for any side". A gate cannot read an answer off a
 refusal that is nobody's, so an ownerless one reddens here. One stood in the
 corpus when this was written (DeepSeek-V4.1-Flash on `cp8` in prefill, from
-`geometry.sequence_window`), and it is a capability gap — windowed KV under
-prefill context parallelism — registered as `docs/known_limitations.md` §1.4,
-not an answer.
+`geometry.step_kv` at `attn.kv_live__dsv41_dspark_attention`), and it now
+names its owner as an `EngineGap` (`capability="step_kv on a cut sequence axis"`,
+registered as `docs/known_limitations.md` §1.4).
 
 THE COHORT IS DERIVED. One case per spec under `backend/arch/models/` × mesh
 × phase, paired with its snapshot by `tests.snapshots.pinned_spec_configs`
@@ -51,9 +51,8 @@ corpus model because the corpus has no spec of the shape that reddens: a
 window of a CONSTANT number of rows taken off an axis whose extent is the
 step's law. Measured — no corpus case reddens on the defect with
 `geometry.slice_axis`'s deleted interval check put back (377 of the 378 walk
-clean; the 378th is the ownerless refusal above, which reddens on its own
-account), and the fixture reddens with the message that reported the defect
-in the first place
+clean; the 378th is the `EngineGap` refusal above), and the fixture reddens
+with the message that reported the defect in the first place
 (`cannot determine truth value of Relational: Max(1, Max(1, s_input) -
 Min(s_prefix, Max(1, s_input))) < 6`). The fixture walks prefill only: in
 decode the step is one row wide for a spec that declares no draft, so a

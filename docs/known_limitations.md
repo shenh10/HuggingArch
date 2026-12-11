@@ -88,36 +88,50 @@ wherever a framework's placement depends on its version or the GPU generation.
 **Fix.** Let the framework binding choose among placements that the spec
 declares. No such mechanism exists yet, and it must not be added per model.
 
-### 1.4 Windowed KV under prefill context parallelism is refused, not priced
+### 1.4 Uncached `step_kv` and sequence-parallel KV markers on a cut sequence axis are refused, not priced
 
-**Today.** `geometry.sequence_window`
-(`backend/arch/layout/geometry.py`) places the eviction window a cached
-tensor is read through, and it requires the arriving sequence axis to be
-whole: "a cached tensor leaves its producer whole, so eviction is local". Its
-own docstring states why that should hold under context parallelism —
-"Prefill CP gathers a cached tensor at its producer, so the window sees whole
-positions" — but for DeepSeek-V4.1-Flash's DSpark KV the axis arrives cut,
-and the walk refuses. Measured: `legal_parallel_degrees` on that model
-accepts **no** `cp_ep` degree (2, 4 and 8 all refused with that message),
-where `dp_ep` and `tp_ep` accept 2, 4 and 8.
+**Today.** Cached KV markers (`sliding_window_kv` and `kv_cache_view`,
+handled by `geometry.sequence_window` in `backend/arch/layout/geometry.py`)
+already see whole positions under prefill CP: `_finalize_cached_producer`
+gathers every cached producer on `resident_sequence_family` before those
+markers run (including DeepSeek-V4.1-Flash's DSpark `attn.kv_window` over
+cached `main_kv_concat` and DeepSeek-V4-Pro's `attn.kv_window`). Two other
+cut-sequence cases still lack engine support:
 
-**Deviation.** The CP column disappears from the Scaling panel for that
-model, so a deployment serving stacks do run is not priced at all rather
-than priced wrong. The error is in coverage, not in a number, and the
-direction is not optimistic. The refusal is also stated in the wrong
-vocabulary: it is raised as a bare `LayoutRefusal`, which
-`backend/arch/eval/refusal.py` says "states no owner, and is not claimed for
-any side", so it reads as "this layout does not deploy" when what it means
-is that the engine cannot yet evaluate this one.
+- **Uncached `step_kv` on a cut sequence axis (`geometry.step_kv`).**
+  `step_kv` marks this step's own live keys (`cached=False`, never in
+  `cached_producers`), so `_finalize_cached_producer` does not gather it. In
+  DeepSeek-V4.1-Flash's DSpark draft block, `attn.kv_live__dsv41_dspark_attention`
+  reads uncached `attn.kv_concat__dsv41_dspark_attention`, arrives cut under
+  prefill CP, and raises `EngineGap(capability="step_kv on a cut sequence axis")`.
+  Measured: `legal_parallel_degrees` on that model accepts **no** `cp_ep`
+  degree (2, 4 and 8 all refused at `attn.kv_live__dsv41_dspark_attention`),
+  where `dp_ep` and `tp_ep` accept 2, 4 and 8.
+- **Cached KV markers under sequence parallelism (`geometry.sequence_window`).**
+  `_finalize_cached_producer` gathers only `resident_sequence_family`
+  (prefill CP), not `residual_sequence_family` (`tp_attention` when
+  `sequence_parallel=True`, in prefill or decode). So `kv_cache_view` (e.g.,
+  DeepSeek-V3 `self_attn.kv_latent_read__mla_attention`) and
+  `sliding_window_kv` (e.g., DeepSeek-V4-Pro `attn.kv_window__dsv4_hca_attention`
+  in prefill and decode) arrive cut on `tp_attention` and raise
+  `EngineGap(capability=f"{node.op} under sequence parallelism")`.
 
-**Fix.** Two halves, in this order. Name it: raise it as an
-`EngineGap(capability="windowed KV under CP in prefill")` at the site, so
-every reader — the sweep, a blocked record, the gate named below — sees an
-engine gap and not a verdict about the deployment. Then close it: decide where the
-cached producer is gathered under prefill CP, and let the window read whole
-positions as its docstring already claims, rather than meeting a cut axis.
-Pinned meanwhile by `tests/backend/arch/eval/test_walk_decides_nothing.py`,
-which reddens on an ownerless refusal and therefore on this one.
+**Deviation.** Both `EngineGap` sites inherit from `LayoutRefusal`, so
+`parallel_sweep.py`, `gallery_frontier.py` and `analysable.py`'s degree
+filters still catch `LayoutRefusal` and record those degrees as unavailable
+(`refused`) rather than surfacing an engine gap — the CP column disappears
+from the Scaling panel for DeepSeek-V4.1-Flash, an error in coverage rather
+than in a number, and not optimistic. Readers that inspect refusal ownership
+— `Refusal.of` (direct `/analyze` and spec validation findings, which report
+`ENGINE_KIND` / `blocked_by_engine` with the capability) and
+`tests/backend/arch/eval/test_walk_decides_nothing.py` — see a named
+`EngineGap` rather than an ownerless `LayoutRefusal`.
+
+**Fix.** Close both gaps: model `step_kv` on a cut sequence axis (gathering
+the uncached live rows or carrying their sequence cut into the stream union),
+and extend `_finalize_cached_producer` to gather cached producers on
+`residual_sequence_family` under `sequence_parallel=True` in both prefill and
+decode.
 
 ---
 

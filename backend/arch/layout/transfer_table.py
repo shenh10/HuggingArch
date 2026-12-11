@@ -118,6 +118,25 @@ class Derived:
         return self
 
 
+class UnrepresentableGeometry(LayoutRefusal):
+    """A geometry rewrite in the transfer table cannot be represented for the
+    arriving axis layout without redistribution (for example, a shard degree
+    that does not divide the outermost split factor, a proper subinterval of
+    a sharded Block, or a merge across non-orthogonal cuts).
+
+    `reason` is the stable code; `where`, `what` and `detail` name the site,
+    the rewrite and why the table rejected it.
+    """
+
+    reason = "geometry_not_representable"
+
+    def __init__(self, where: str, what: str, detail: str) -> None:
+        self.where = where
+        self.what = what
+        self.detail = detail
+        super().__init__(f"{where}: {what}: {detail}")
+
+
 @dataclass(frozen=True)
 class Rejected:
     """This geometry rewrite is not representable for the input layout."""
@@ -129,7 +148,7 @@ class Rejected:
             raise ValueError("Rejected requires a useful reason")
 
     def require(self, what: str, where: str) -> Derived:
-        raise LayoutRefusal(f"{where}: {what}: {self.reason}")
+        raise UnrepresentableGeometry(where, what, self.reason)
 
 
 CellResult = Union[Derived, Rejected]

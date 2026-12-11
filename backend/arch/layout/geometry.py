@@ -18,7 +18,7 @@ from backend.arch.eval.dim import (
     same_law,
     value_of,
 )
-from backend.arch.eval.refusal import LayoutRefusal
+from backend.arch.eval.refusal import EngineGap, SpecRefusal
 from backend.arch.shape_node import ShapeProbe
 
 from .attention import AttentionForm
@@ -676,19 +676,66 @@ def media_rows(rule: LayoutPropagation, node: Any,
     return geometry_from_dim_map(rule, node, states, in_shapes)
 
 
+def _producer_is_cached(rule: LayoutPropagation, node: Any,
+                        index: int) -> Optional[bool]:
+    """Whether input `index` comes from a cached producer in this walk.
+
+    Returns None when the edge enters through a component input port (`src`
+    is None), so a borrowed cached stream is not mistaken for an uncached
+    producer.
+    """
+    refs = getattr(node, "inputs_obj", None) or ()
+    if index >= len(refs) or refs[index].src is None:
+        return None
+    ref = refs[index]
+    src = ref.src
+    if src.children and rule.program is not None:
+        src = rule.program.output_leaf(src, ref.port or "out")[0]
+    return src.uid in rule.cached_producers
+
+
+def step_kv(rule: LayoutPropagation, node: Any,
+            states: List[Optional[EdgeState]],
+            in_shapes: Sequence[Any]
+            ) -> Tuple[List[EdgeState], EdgeState]:
+    """`(.., s_in, d)` -> `(.., s_in, d)`: uncached live KV marker.
+
+    `step_kv` marks rows this step computes and attends without writing them
+    to a cache (`ops_registry.py`: read, never cached). Because its producer
+    is not in `rule.cached_producers`, `_finalize_cached_producer` does not
+    gather it. When the sequence axis arrives whole, the layout passes
+    through; a cut sequence axis is not yet modelled.
+    """
+    del in_shapes
+    _index, state = rule.sole(node, states)
+    if len(state.layout) < 2:
+        raise ValueError(
+            f"{node.display_path}: a live KV stream needs a sequence "
+            f"axis, and the arriving state has rank {len(state.layout)}")
+    axis = state.layout[-2]
+    if not axis_fully_replicated(axis):
+        raise EngineGap(
+            f"{node.display_path}: `step_kv` received a cut sequence axis "
+            f"({axis!r}); uncached live KV streams are not yet modelled on a "
+            "cut sequence axis",
+            capability="step_kv on a cut sequence axis",
+        )
+    return list(states), state
+
+
 def sequence_window(rule: LayoutPropagation, node: Any,
                     states: List[Optional[EdgeState]],
                     in_shapes: Sequence[Any]
                     ) -> Tuple[List[EdgeState], EdgeState]:
-    """`(.., s_ctx, d)` -> `(.., Min(s_ctx, s_window), d)`: eviction.
+    """`sliding_window_kv` and `kv_cache_view`: cached KV stream markers.
 
-    Prefill CP gathers a cached tensor at its producer, so the window
-    sees whole positions. A cut here is not a local narrowing — except the
-    one invocation seam Ulysses owns: a main-attention K/V view takes its
-    resident rows, computes the decompression chain locally, and hands the
-    sequence cut to the attention interior's all-to-all.
+    Prefill CP gathers a cached tensor at its producer
+    (`_finalize_cached_producer`), so these markers see whole positions —
+    except the one invocation seam Ulysses owns: a main-attention K/V view
+    takes its resident rows, computes the decompression chain locally, and
+    hands the sequence cut to the attention interior's all-to-all.
     """
-    _index, state = rule.sole(node, states)
+    index, state = rule.sole(node, states)
     if len(state.layout) < 2:
         raise ValueError(
             f"{node.display_path}: a windowed KV stream needs a sequence "
@@ -721,10 +768,31 @@ def sequence_window(rule: LayoutPropagation, node: Any,
             tuple(layout), state.value, state.workload,
             state.provenance)
     if not axis_fully_replicated(axis):
-        raise LayoutRefusal(
-            f"{node.display_path}: the window's sequence axis is cut "
-            f"({axis!r}); a cached tensor leaves its producer whole, so "
-            "eviction is local")
+        cached = _producer_is_cached(rule, node, index)
+        if cached is False:
+            raise SpecRefusal(
+                f"{node.display_path}: `{node.op}` received a cut sequence "
+                f"axis ({axis!r}) from an uncached producer; `{node.op}` "
+                "reads a cached KV stream",
+                declaration="cache.entries",
+                fix=f"declare the producer of `{node.display_path}` in "
+                    "`cache.entries`, or use `step_kv` for an uncached live "
+                    "KV stream",
+            )
+        sp_family = rule.residual_sequence_family
+        if (sp_family is not None
+                and sp_family != rule.resident_sequence_family
+                and isinstance(axis, Block)
+                and axis.is_sharded_on(sp_family)):
+            raise EngineGap(
+                f"{node.display_path}: `{node.op}` received a sequence axis "
+                f"cut by sequence parallelism ({axis!r}); cached producers "
+                "are not yet gathered under sequence parallelism",
+                capability=f"{node.op} under sequence parallelism",
+            )
+        raise ValueError(
+            f"{node.display_path}: the cached producer did not publish "
+            f"whole rows ({axis!r})")
     return list(states), state
 
 

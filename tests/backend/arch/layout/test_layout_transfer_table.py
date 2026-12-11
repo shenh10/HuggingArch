@@ -64,9 +64,43 @@ class TestVocabularyAndContracts(unittest.TestCase):
             tt.Derived((REP8,), object())
 
     def test_a_rejected_geometry_is_a_layout_refusal(self):
-        with self.assertRaisesRegex(LayoutRefusal, "outermost owner map"):
+        with self.assertRaisesRegex(
+            tt.UnrepresentableGeometry, "outermost owner map"
+        ) as ctx:
             tt.Rejected("the outermost owner map changed").require(
                 "split", "node")
+        exc = ctx.exception
+        self.assertIs(type(exc), tt.UnrepresentableGeometry)
+        self.assertIsInstance(exc, LayoutRefusal)
+        self.assertEqual(exc.reason, "geometry_not_representable")
+        self.assertEqual(exc.where, "node")
+        self.assertEqual(exc.what, "split")
+        self.assertEqual(exc.detail, "the outermost owner map changed")
+
+    def test_indivisible_split_in_deployment_raises_unrepresentable_geometry(self):
+        from dataclasses import replace
+
+        from backend.arch.eval.refusal import refusal_node
+        from backend.arch.eval.transforms import Deployment
+        from backend.inference.parallel_sweep import config_for_degree
+        from tests.snapshots import shared_program
+
+        program = shared_program("deepseek-ai__DeepSeek-V4.1-Flash")
+        deployment = replace(
+            Deployment(program).at(batch=1, input_tokens=1024),
+            config=config_for_degree("tp_ep", 16),
+        )
+        with self.assertRaises(tt.UnrepresentableGeometry) as ctx:
+            deployment.analyze()
+        exc = ctx.exception
+        self.assertIs(type(exc), tt.UnrepresentableGeometry)
+        self.assertIsNot(type(exc), LayoutRefusal)
+        self.assertEqual(exc.reason, "geometry_not_representable")
+        self.assertEqual(exc.what, "split")
+        self.assertEqual(
+            refusal_node(exc),
+            "attn.o_group_split.unflatten__head_split",
+        )
 
     def test_call_contract_rejects_malformed_shape_facts(self):
         with self.assertRaisesRegex(ValueError, "unknown axis relation"):

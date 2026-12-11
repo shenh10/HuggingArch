@@ -69,9 +69,10 @@ every layer a consumer takes numbers from. A spec no snapshot reaches skips
 with that reason rather than being left out. Besides a clean walk the gate
 accepts one outcome: a refusal that names its owner, which is what
 `backend/arch/eval/refusal.py`'s kinds are for. A refusal raised as the bare
-base names none — that file's own words — so the gate reddens on it; one
-stands today, the windowed KV the walk refuses to place under prefill CP,
-registered as [known limitations §1.4](known_limitations.md). Two gaps are
+base names none — that file's own words — so the gate reddens on it
+(DeepSeek-V4.1-Flash's uncached `step_kv` refusal under prefill CP, registered
+as [known limitations §1.4](known_limitations.md), now raises
+`EngineGap(capability="step_kv on a cut sequence axis")`). Two gaps are
 open, and both are the same missing fact: who owns the contract once an
 extent stops being a `Dim`.
 

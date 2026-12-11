@@ -1410,7 +1410,7 @@ _HANDLERS = op_keyed({
     "kv_stream_concat": _geometry.kv_stream_concat,
     "sliding_window_kv": _geometry.sequence_window,
     "kv_cache_view": _geometry.sequence_window,
-    "step_kv": _geometry.sequence_window,
+    "step_kv": _geometry.step_kv,
     "view_split": _geometry.view_split,
     "view_merge": _geometry.view_merge,
     "spatial_merge": _geometry.spatial_merge,
