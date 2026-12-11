@@ -94,7 +94,7 @@ _ROW_BUILDERS = op_keyed({
     "all_to_all": exchange_row,
     "all_gather": gather_row,
     "send_recv": send_row,
-})
+}, covers=lambda name, spec: spec.is_comm_op)
 
 
 def _collective_geometry_ok(

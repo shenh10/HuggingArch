@@ -13,6 +13,7 @@ if TYPE_CHECKING:
 
 
 from backend.arch import dims
+from backend.arch.op_names import op_keyed
 from backend.arch.ops_base import LINEAR_FAMILY, RECURRENT_FAMILY
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.eval.analysis import TensorRow
@@ -1312,7 +1313,15 @@ from . import recurrent as _recurrent
 #: op -> transition handler for REGISTERED ops. Components are not in this
 #: table: the walk uses the last node's state inside the component. Nor are
 #: spec-declared ops: `custom_handler` dispatches them by family.
-_HANDLERS = {
+#:
+#: `covers` is the whole of the membership rule, and it is wider than it
+#: looks: EVERY registered op a spec can write needs a law here, because a
+#: node reaching `transition` with no law is refused and the model cannot be
+#: published. The only ops outside it are the ones the engine grafts after
+#: the walk (`OpSpec.engine_grafted`). `head_repeat` sat outside it with
+#: nothing saying so — declared in four of the five tables that key a layout
+#: law by op name, and absent from the one that places it.
+_HANDLERS = op_keyed({
     "embedding": _linear.embedding,
     "hash_embedding": _linear.hash_embedding,
     "linear": _linear.linear,
@@ -1421,7 +1430,7 @@ _HANDLERS = {
     "rotary_inv_freq_buffer": _linear.buffer,
     "parameter_vector": _linear.buffer,
     "parameter_tensor": _linear.buffer,
-}
+}, covers=lambda name, spec: not spec.engine_grafted)
 
 
 def family_handler(family: Optional[str]):

@@ -36,7 +36,7 @@ from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map,
                                           signature_for)
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import absence_is_declared, op_keyed
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.ops_base import AXIS_USE_RECURRENT
 from backend.arch.schema.custom_ops import AXIS_USE_CATEGORIES
@@ -146,12 +146,17 @@ _PAIR = AxisUse(SEPARABLE, plan=ATTENTION_KERNEL,
 #: Geometry ops: coupling consumed by the transfer matrix, no axis_use.
 #: The exemption is an explicit AXIS MAP, not a name skip — if an exempted
 #: op's couples_on drifts, the gate fires.
-GEOMETRY_COUPLES = {
+GEOMETRY_COUPLES = op_keyed({
     "concat": ("in_a", "in_b"),
     "kv_stream_concat": ("s_a", "s_b"),
     "slice": ("in", "out"),
     "view_split": ("in",),
-}
+}, covers=absence_is_declared(
+    "an op not named here is not exempt: if it declares `couples_on` it "
+    "must be tagged in `AXIS_USE` or carry a `layout_family`, and "
+    "`registry_violations` refuses it otherwise. The exemption is an "
+    "explicit axis map, so a drift in an exempted op's `couples_on` fires "
+    "there too"))
 #: Geometry ops that couple axes by POSITION of the arriving tensors, not by
 #: label: their `couples_on` is empty, and the positions are the op's own
 #: declaration (imported, never restated) — the axes its DimMap regroups, or,
@@ -163,11 +168,31 @@ GEOMETRY_POSITIONS = op_keyed({
     "spatial_merge": SPATIAL_MERGE_AXES,
     "scatter_rows_replace": ROW_SCATTER_AXES,
     "scatter_rows_add": ROW_SCATTER_AXES,
-})
+}, covers=absence_is_declared(
+    "an op not named here couples no axis it leaves unnamed: either it "
+    "names its coupled axes in `couples_on` (and then `AXIS_USE` or "
+    "`GEOMETRY_COUPLES` must cover it, which `registry_violations` demands "
+    "in both directions) or it couples nothing. Each entry here is checked "
+    "against the op's own DimMap by `_position_violations`"))
 GEOMETRY_OPS = (*GEOMETRY_COUPLES, *GEOMETRY_POSITIONS)
 
+def _axis_use_covers(name: str, spec: Any) -> bool:
+    """The set `AXIS_USE` must name, read off the ops themselves: every op
+    that declares a coupled axis and does not hand the HOW to someone else
+    — a `layout_family` carrying its own tags, or the geometry exemption
+    whose coupling is the transfer matrix's.
+
+    The docstring under this used to assert the same sentence in prose
+    ("covering exactly the non-geometry couples_on set"). `registry_violations`
+    has always checked it, but only when something called it; stated here it
+    is the same claim in a form the generic gate runs.
+    """
+    return bool(spec.couples_on) and spec.layout_family is None \
+        and name not in GEOMETRY_OPS
+
+
 #: op -> axis -> AxisUse, covering exactly the non-geometry couples_on set.
-AXIS_USE = {
+AXIS_USE = op_keyed({
     # ---- contract family ------------------------------------------------
     "linear": {"in": _c("sum")},
     "linear_param": {"in": _c("sum")},
@@ -359,7 +384,7 @@ AXIS_USE = {
     # without something no bound here can fetch. Re-partition, nothing to
     # reduce — `gather`'s own `in`.
     "reuse_target_topk_indices": {"target_rows": _R, "in": _R},
-}
+}, covers=_axis_use_covers)
 
 def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
                  ) -> Optional[Tuple[Tuple[int, str], ...]]:

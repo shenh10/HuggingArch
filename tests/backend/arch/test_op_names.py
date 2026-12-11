@@ -1,7 +1,8 @@
-"""Every op name a module matches against must be an op that exists.
+"""Every op name a module matches against is an op that exists, and every op
+a module's own rule covers is a name that module matches against.
 
 A `frozenset` of op names is a branch condition written as data, and it fails
-in the one way data cannot report: a name nobody registered matches nothing,
+in two ways data cannot report. A name nobody registered matches nothing,
 forever, while reading exactly like a live rule. Four sets were in that state
 when this file was written, and each missing name marked a real gap rather
 than a
@@ -21,8 +22,21 @@ harmless typo:
   * `axis_propagation._RANK_STRICT` named `matmul`. There is no generic
     contraction op.
 
+The other direction is the same fact read backwards, and it is the worse of
+the two: a registered op the set OMITS is silently outside the law, and
+whoever registered the op had no way to know the law existed. `head_repeat`
+was declared in four of the five tables that key a layout law by op name, and
+absent from the one that places a node — so a spec using it would have been
+refused at publish with nothing saying which table was short. That direction
+needs a second route to the set, which is what `covers=` is: the rule, in
+terms the ops themselves declare, that generates the membership. A table whose
+absence is a declared default says so instead
+(`absence_is_declared`) and is checked for dead names only.
+
 The check needs no list of its own: `op_names()` / `op_keyed()` register what
-they build, so importing the modules is what populates it.
+they build, so importing the modules is what populates it. That tables
+register themselves AT ALL is `tests/meta/test_op_name_tables.py`, which reads
+the source rather than the registry.
 """
 from __future__ import annotations
 
@@ -56,11 +70,45 @@ def _import_backend() -> None:
 
 
 class TestDeclaredOpNames(unittest.TestCase):
-    def test_no_set_names_an_op_that_does_not_exist(self):
+    def test_no_set_names_an_op_that_does_not_exist_and_none_omits_one(self):
         _import_backend()
         self.assertGreater(len(_DECLARED), 0, "nothing registered — did "
                                               "`op_names` stop being used?")
         self.assertEqual(verify_all(), {})
+
+    def test_the_missing_member_direction_can_fail(self):
+        """A table whose rule covers an op it does not name is reported.
+
+        Without this the green above is ambiguous: every table could have
+        declared its absence away and `verify_all` would check nothing but
+        dead names, which is where it started.
+        """
+        _import_backend()
+        from backend.arch.op_names import Declared, _DECLARED as declared
+
+        probe = Declared(
+            module="test", label="PROBE", names=frozenset({"linear"}),
+            covers=lambda name, spec: bool(spec.has_weight()))
+        declared.append(probe)
+        try:
+            complaints = verify_all().get("test.PROBE", [])
+        finally:
+            declared.remove(probe)
+        self.assertTrue(complaints)
+        self.assertTrue(any("embedding" in c for c in complaints),
+                        f"expected the omitted weight-bearing ops, got "
+                        f"{complaints}")
+
+    def test_some_table_is_checked_in_both_directions(self):
+        """At least one real table derives its membership, so the gate above
+        is not all dead-name checks wearing a rule's name."""
+        _import_backend()
+        from backend.arch.op_names import _DECLARED as declared
+
+        derived = [e.where for e in declared
+                   if not hasattr(e.covers, "absence_reason")]
+        self.assertIn("backend.arch.layout.propagation._HANDLERS", derived)
+        self.assertIn("backend.arch.layout.axis_use.AXIS_USE", derived)
 
     def test_the_universe_is_the_two_things_an_op_ref_can_be(self):
         """A spec node's `op` resolves to a registered primitive or a declared

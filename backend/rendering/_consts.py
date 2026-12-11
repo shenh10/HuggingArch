@@ -9,7 +9,7 @@ from typing import Dict
 
 
 from backend.arch import roles
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import absence_is_declared, op_keyed
 from backend.arch.ops import op_labels
 
 
@@ -47,7 +47,12 @@ STYLE_BY_OP: Dict[str, str] = op_keyed({
     "token_pool_compressor": "view",
     # Collectives are not listed: `_node_build` styles them "comm" from
     # their declaration (`OpSpec.is_comm_op`).
-})
+}, covers=absence_is_declared(
+    "an op not named here is styled by the broadest role it refines "
+    "(`_node_build` walks `roles.lineage`), which is why no variant slot "
+    "needs a row. A style class is the renderer's own word about a shape on "
+    "a page — no op declares one, and nothing an op could declare would "
+    "generate this set"))
 
 
 # -- Component role → CSS style class --------------------------------------
@@ -74,7 +79,8 @@ STYLE_BY_ROLE: Dict[str, str] = {
 # registers the keys so a label for an op that does not exist cannot
 # hide. Compound attention components bypass it for their canonical
 # `attn_display` (see diagrams.py); a miss falls back to the op name.
-OP_LABEL: Dict[str, str] = op_keyed(op_labels())
+OP_LABEL: Dict[str, str] = op_keyed(
+    op_labels(), covers=lambda name, spec: bool(spec.label))
 
 
 

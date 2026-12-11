@@ -32,7 +32,9 @@ from backend.arch.ops import OP_REGISTRY
 # submodule call no forward writes.
 _TENSOR_MATH_OPS = op_names(
     *(name for name, op in OP_REGISTRY.items()
-      if not op.has_forward_submodule()))
+      if not op.has_forward_submodule()),
+    covers=lambda name, spec: not spec.has_forward_submodule(),
+)
 
 
 def extract_spec_ops(block: Any) -> List[StructOp]:

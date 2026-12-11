@@ -26,7 +26,7 @@ from dataclasses import dataclass
 from itertools import permutations
 from typing import Optional, Tuple
 
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import absence_is_declared, op_keyed
 
 from .value import Partial, PENDING_MERGE_KINDS, UnknownValue
 
@@ -170,7 +170,12 @@ HOMOMORPHISM_REGISTRY = op_keyed({
     **{op: _view_law(op) for op in (
         "slice", "view_split", "view_merge", "spatial_merge",
         "transpose")},
-})
+}, covers=absence_is_declared(
+    "an op not named here has NO passthrough law, and the default is the "
+    "conservative one the module's header states: arriving Partials "
+    "finalize first. An op missing from this table pays a collective it "
+    "could have deferred — never a wrong number — so absence is a cost, "
+    "not a gap in a law"))
 
 
 def may_defer_reduction(law: ReductionHomomorphism, inputs, coefficient_ok,

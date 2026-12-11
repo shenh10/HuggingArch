@@ -34,7 +34,7 @@ from backend.arch.ops import (
     ShapeKind,
     elementwise_broadcast_axes,
 )
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import absence_is_declared, op_keyed
 from backend.arch.shape_node import ShapeProbe
 
 
@@ -312,7 +312,10 @@ def _slice_dims(dims: Mapping[str, Any]) -> Optional[str]:
 _CALL_SITE_DIMS = op_keyed({
     "view_merge": _view_merge_dims,
     "slice": _slice_dims,
-})
+}, covers=absence_is_declared(
+    "an op not named here puts no requirement on a call site's `dims:` — "
+    "right for every op whose DimMap reads only its operands' shapes, which "
+    "is all of them but these two"))
 
 
 def call_site_dims_error(op: Optional[str],
@@ -794,7 +797,12 @@ _EXPLICIT_DM = op_keyed({
     "stack_init": _dm_stack_init,
     "stack_append": _dm_stack_append,
     "slice": _dm_slice,
-})
+}, covers=absence_is_declared(
+    "an op not named here gets the DimMap its own declared operand "
+    "templates generate (the EXPLICIT branch of `signature_for`); a hand "
+    "map is for the ops whose geometry those templates cannot state. The "
+    "default is the safer of the two — the hand maps that used to sit here "
+    "for `permute` / `combine` were the ones that were wrong"))
 
 
 # ---------------------------------------------------------------------------
@@ -866,7 +874,10 @@ _EXPLICIT_RANK = op_keyed({
     # `[B, draft_rows, out]`. The labels are `shape_out`'s; only the rank
     # relation belongs here.
     "reuse_target_topk_indices": lambda ir, node: ir[0] if ir else None,
-})
+}, covers=absence_is_declared(
+    "an op not named here has its rank read off its `shape_kind`, or — for "
+    "an EXPLICIT op whose rank depends on a dim VALUE — reports None, which "
+    "`rank_out` documents as `ask the engine` and never as a guess"))
 
 
 def rank_out(op, node, in_ranks: Tuple[int, ...]) -> Optional[int]:

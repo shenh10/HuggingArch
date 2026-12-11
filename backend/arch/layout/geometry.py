@@ -647,7 +647,7 @@ _ITEM_OWN_AXES = op_keyed({
     "pad_rows": lambda rank: (1,),
     "unpad": lambda rank: (1,),
     "group_items": lambda rank: (0, 1),
-})
+}, covers=lambda name, spec: spec.processor_step is not None)
 
 
 def media_rows(rule: LayoutPropagation, node: Any,

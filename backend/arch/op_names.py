@@ -1,15 +1,29 @@
-"""Sets of op names, declared so a name that does not exist cannot hide.
+"""Sets of op names, and the declaration each one's membership comes from.
 
 A module-level `frozenset` of op names is a branch condition written as data,
-and it fails in the one way data cannot report: a name nobody registered
-matches nothing, forever, while reading exactly like a live rule. Four of them
-were in that state — `_ACT_OPS` naming three activations that do not exist,
-`_STORAGE_WALKTHROUGH_OPS` two view ops, `_RANK_STRICT` a `matmul`,
-`_TENSOR_MATH_OPS` an `activation` — and nothing anywhere said so.
+and it fails in two ways data cannot report.
 
-Declare one with `op_names(...)` and it registers itself. `verify_all()` then
-checks every set that has been declared against the real universe, so the
-check needs no list of its own to keep in sync with the lists it checks.
+A name NOBODY REGISTERED matches nothing, forever, while reading exactly like
+a live rule. Four sets were in that state — `_ACT_OPS` naming three
+activations that do not exist, `_STORAGE_WALKTHROUGH_OPS` two view ops,
+`_RANK_STRICT` a `matmul`, `_TENSOR_MATH_OPS` an `activation`.
+
+A registered op the set OMITS is the same failure read backwards, and it is
+the worse of the two: the op is silently outside the law, and whoever
+registered it had no way to know the law existed. `head_repeat` is declared in
+four of the five tables that key a layout law by op name; nothing said which
+one it was missing from.
+
+The second failure needs something the first does not: a SECOND ROUTE to the
+set. So `covers` is required — the rule, in terms the OPS THEMSELVES declare,
+that generates this membership. `verify_all()` then runs it both ways: a name
+that is not an op, and an op the rule covers that the set omits.
+
+Where absence is not a gap but a declared default — a key not in
+`HOMOMORPHISM_REGISTRY` has no passthrough law and its Partials finalize
+first, which is correct for every op that will ever exist — say so with
+`absence_is_declared(...)`. It is a positive claim about the consumer, not an
+exemption for an op, and the sentence is what a reviewer reads.
 
 Verification is deferred rather than done at construction because the universe
 is not fully known at import time: primitives come from `ops.OP_REGISTRY`,
@@ -20,41 +34,105 @@ from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
 from backend.code_trace.memo import memoize
+import dataclasses
 import inspect
+import linecache
 from pathlib import Path
-from typing import Dict, FrozenSet, List, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Tuple
 
-#: `(module, qualified name, names)` for every set declared through
-#: `op_names`. Populated at import time by the declaring module.
-_DECLARED: List[Tuple[str, FrozenSet[str]]] = []
+#: A rule over the registry: `(name, spec) -> bool`.
+Covers = Callable[[str, Any], bool]
 
 
-def op_names(*names: str) -> FrozenSet[str]:
-    """A set of op / component names, registered for verification.
+@dataclasses.dataclass(frozen=True)
+class Declared:
+    """One registered set of op names, with the rule that generates it."""
+    module: str
+    label: str
+    names: FrozenSet[str]
+    covers: Covers
+
+    @property
+    def where(self) -> str:
+        return f"{self.module}.{self.label}"
+
+
+#: Every set declared through `op_names` / `op_keyed`, in import order.
+_DECLARED: List[Declared] = []
+
+
+def absence_is_declared(reason: str) -> Covers:
+    """A `covers` rule for a table whose ABSENCE is a declared default.
+
+    The set is then checked for dead names only, because there is nothing to
+    be missing from it: `reason` is the claim that an op this table does not
+    name gets a correct answer anyway, and names what that answer is. Use it
+    when the consumer's fallback is the whole story — a style class that
+    falls back to the node's role, a label that falls back to the op name, a
+    rank rule whose absence reports None rather than a guess.
+
+    Do NOT use it to park an op the law should handle: that is the failure
+    this module exists to report, and the fix is to name the op or to make
+    the rule derive it.
+    """
+    if not reason or not reason.strip():
+        raise ValueError(
+            "absence_is_declared needs the sentence that says what an op "
+            "this table does not name gets instead")
+
+    def covers(name: str, spec: Any) -> bool:
+        return False
+
+    covers.absence_reason = reason  # type: ignore[attr-defined]
+    return covers
+
+
+def _caller(depth: int = 2) -> Tuple[str, str]:
+    """`(module, label)` of the assignment this was called from.
+
+    The label is read off the caller's own source line so a complaint names
+    the constant a reader greps for, rather than only its module.
+    """
+    frame = inspect.currentframe()
+    for _ in range(depth):
+        frame = frame.f_back if frame is not None else None
+    if frame is None:
+        return "?", "?"
+    module = frame.f_globals.get("__name__", "?")
+    line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+    label = line.split("=")[0].strip().split(":")[0].strip() if "=" in line else ""
+    return module, (label or "<unnamed>")
+
+
+def _register(names: FrozenSet[str], covers: Covers, depth: int) -> None:
+    if not callable(covers):
+        raise TypeError(
+            "covers must be a rule over the registry — `(name, spec) -> "
+            "bool` — or `absence_is_declared(reason)`")
+    module, label = _caller(depth + 1)
+    _DECLARED.append(Declared(module, label, names, covers))
+
+
+def op_names(*names: str, covers: Covers) -> FrozenSet[str]:
+    """A set of op names, with the rule its membership comes from.
 
     Use for any constant whose members are matched against `node.op` — the
-    caller gets a plain `frozenset` and `verify_all` gets something to check.
+    caller gets a plain `frozenset` and `verify_all` gets both directions to
+    check.
     """
-    where = "?"
-    frame = inspect.currentframe()
-    if frame is not None and frame.f_back is not None:
-        where = frame.f_back.f_globals.get("__name__", "?")
     declared = frozenset(names)
-    _DECLARED.append((where, declared))
+    _register(declared, covers, depth=2)
     return declared
 
 
-def op_keyed(table: Dict[str, object]) -> Dict[str, object]:
+def op_keyed(table: Dict[str, object], *, covers: Covers) -> Dict[str, object]:
     """A dispatch table KEYED by op name, registered for the same check.
 
-    Same failure as a set — a key nobody registered dispatches for nothing —
-    and the same fix, without asking the caller to restate its keys.
+    Same two failures as a set — a key nobody registered dispatches for
+    nothing, an op nobody keyed is dispatched by nothing — and the same fix,
+    without asking the caller to restate its keys.
     """
-    where = "?"
-    frame = inspect.currentframe()
-    if frame is not None and frame.f_back is not None:
-        where = frame.f_back.f_globals.get("__name__", "?")
-    _DECLARED.append((where, frozenset(table)))
+    _register(frozenset(table), covers, depth=2)
     return table
 
 
@@ -155,11 +233,56 @@ def is_join_name(op: str) -> bool:
 
 
 def verify_all() -> Dict[str, List[str]]:
-    """`{module: [names that do not exist]}`, empty when every set is real."""
+    """`{where: [one sentence per disagreement]}`, empty when every declared
+    set agrees with the registry in both directions.
+
+    Three disagreements, all of them the same fact read differently — the set
+    and the rule that is supposed to generate it:
+
+      * a name that is not an op at all (dead name);
+      * an op the set's own rule covers and the set does not name (the op is
+        silently outside the law);
+      * a name the set holds that its rule does not cover (the rule has
+        drifted from the set, so neither can be trusted).
+    """
+    from backend.arch.ops import OP_REGISTRY
+
     known = universe()
     bad: Dict[str, List[str]] = {}
-    for module, names in _DECLARED:
-        missing = sorted(names - known)
-        if missing:
-            bad.setdefault(module, []).extend(missing)
+    for entry in _DECLARED:
+        out: List[str] = [f"{name!r} is not a registered op or component"
+                          for name in sorted(entry.names - known)]
+        if hasattr(entry.covers, "absence_reason"):
+            # A table that declared what its absence means has no second
+            # route to compare against, by its own claim: there is nothing
+            # for an op to be missing from. Dead names are still checked.
+            if out:
+                bad.setdefault(entry.where, []).extend(out)
+            continue
+        covered = frozenset(
+            name for name, spec in OP_REGISTRY.items()
+            if entry.covers(name, spec))
+        out.extend(
+            f"{name!r} is an op this set's own rule covers, and the set does "
+            f"not name it — the op is outside this law and nothing but this "
+            f"check says so"
+            for name in sorted(covered - entry.names))
+        out.extend(
+            f"{name!r} is named here but this set's rule does not cover it — "
+            f"the rule and the set disagree, so neither states the membership"
+            for name in sorted(entry.names & frozenset(OP_REGISTRY) - covered))
+        if out:
+            bad.setdefault(entry.where, []).extend(out)
     return bad
+
+
+def inventory() -> List[Tuple[str, int, str]]:
+    """`(where, size, rule)` for every declared set — what a reviewer reads
+    to see which laws key themselves by op name and how each one's
+    membership is generated."""
+    return [
+        (entry.where, len(entry.names),
+         getattr(entry.covers, "absence_reason", None)
+         or getattr(entry.covers, "rule_text", "<derived>"))
+        for entry in _DECLARED
+    ]
