@@ -10,6 +10,8 @@ the snapshot facts are the few lines the claims point at.
 """
 from __future__ import annotations
 
+import pytest
+
 from backend.hf.header import SafetensorsHeader
 from backend.spec_worker._prompts.fix import build_fix_task_body
 from tests.work_orders import review_order
@@ -851,13 +853,56 @@ def test_config_only_hf_plus_vllm_forward_allows_pass():
     assert _final_verdict("pass", {"valid": True}, ev) == "pass"
 
 
-def test_prepare_review_records_vllm_fetch_failed_and_blocks_pass(monkeypatch, tmp_path):
-    """End-to-end prep -> evidence -> verdict gate with fake source (no network):
-    HF config-only + vLLM HTTP 500 -> FetchFailed -> PASS rejected as error."""
-    from backend.hf.vllm_source import FetchFailed
+def test_stream_review_end_to_end_vllm_http_500_persists_error_not_pass(monkeypatch, tmp_path):
+    """Full end-to-end closure without bypassing `VllmModelSource.for_config`:
+    real `VllmTree` HTTP 500 -> `FetchFailed` -> `_stage_source` ->
+    `prepare_review` -> `stream_review` -> `_persist_review(verdict='error')`
+    and `prep['review_row']['verdict'] == 'error'` even when the agent writes
+    `VERDICT: PASS` against config-only source."""
+    import json
+    import httpx
+    from backend.hf import vllm_source
+    from backend.hf.vllm_source import FetchFailed, REGISTRY_PATH, SPECULATIVE_PATH, VllmTree
     from backend.spec_worker import reviewer
-    from backend.spec_worker._prompts import tasks
     from backend.spec_worker.describe_target import A_MODEL
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    cache_dir = tmp_path / "vllm_cache"
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
+
+    commit = "500deadbeef0"
+    raw_prefix = f"{vllm_source._RAW}/{commit}/"
+    payloads = {
+        REGISTRY_PATH: (
+            '_M = {"KimiK31ForConditionalGeneration": '
+            '("vllm.models.kimi_k3", "KimiK3ForConditionalGeneration")}\n'
+        ),
+        SPECULATIVE_PATH: "",
+        "vllm/models/kimi_k3/__init__.py": (
+            "from .nvidia.model import KimiK3ForConditionalGeneration\n"
+        ),
+        "vllm/models/kimi_k3/nvidia/model.py": (
+            "from .dsa import KimiK3DSAAttention\n"
+            "class KimiK3ForConditionalGeneration:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/kimi_k3/nvidia/dsa.py": "class KimiK3DSAAttention: pass\n",
+    }
+
+    def fake_get(url, **kwargs):
+        req = httpx.Request("GET", url)
+        rel = url[len(raw_prefix):]
+        if rel == "vllm/models/kimi_k3/nvidia/dsa.py":
+            return httpx.Response(500, request=req)
+        return httpx.Response(200, text=payloads[rel], request=req)
+
+    monkeypatch.setattr(vllm_source, "_CACHE_DIR", cache_dir)
+    monkeypatch.setattr(vllm_source, "_RETRY_BACKOFF", (0.0, 0.0))
+    monkeypatch.setattr(vllm_source.httpx, "get", fake_get)
+    real_tree = VllmTree(commit=commit, paths=frozenset(payloads))
+    monkeypatch.setattr(VllmTree, "at_main", classmethod(lambda cls: real_tree))
 
     snap = {
         "config": {
@@ -872,17 +917,12 @@ def test_prepare_review_records_vllm_fetch_failed_and_blocks_pass(monkeypatch, t
             "files": [{"path": "configuration_kimi_k3.py", "text": _KIMI_CONFIG_ONLY}],
         },
     }
-    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(overlay))
     monkeypatch.setattr(
         reviewer, "_build_prompt_context",
         lambda model_id: ("sys", "gt", {"_snapshot_data": snap}),
     )
     monkeypatch.setattr(reviewer, "validate_report", lambda *a, **k: {"valid": True})
-    monkeypatch.setattr(
-        tasks.VllmModelSource, "for_config",
-        classmethod(lambda cls, cfg, tree=None: FetchFailed(
-            "HTTPStatusError: 500", ("KimiK31ForConditionalGeneration",))),
-    )
 
     class _Bundle:
         spec_yaml = "name: kimi\n"
@@ -894,21 +934,49 @@ def test_prepare_review_records_vllm_fetch_failed_and_blocks_pass(monkeypatch, t
         bundle=_Bundle(), target=A_MODEL,
     )
     assert isinstance(prep["vllm_source_status"], FetchFailed)
-    facts = prep["evidence_facts"]
-    assert not facts.has_forward_source()
-    ev = ReviewEvidence.audit(_KIMI_CONFIG_ONLY_REPORT, facts)
-    assert _final_verdict("pass", prep["validate_result"], ev) == "error"
-    assert any("incomplete_source" in b and "500" in b for b in ev.pass_blockers())
+    assert "500" in prep["vllm_source_status"].reason
+    assert not prep["evidence_facts"].has_forward_source()
+
+    persisted: dict = {}
+    monkeypatch.setattr(reviewer, "_persist_review", lambda **kw: (persisted.update(kw) or "rev-err-1"))
+    monkeypatch.setattr(reviewer, "_upload_run_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "bind_job_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "_LOG_DIR", str(log_dir))
+
+    agent_report = (
+        "===REVIEW REPORT START===\n"
+        + _KIMI_CONFIG_ONLY_REPORT
+        + "\nVERDICT: PASS\n===REVIEW REPORT END==="
+    )
+    frames = [
+        f"data: {json.dumps({'type': 'log', 'author': 'agent', 'text': agent_report})}\n\n",
+        f"data: {json.dumps({'type': 'done', 'success': True})}\n\n",
+    ]
+    monkeypatch.setattr(reviewer, "stream_agent_core", lambda **kw: iter(frames))
+    prep.update({"agent_cli": "claude", "agent_env": {}, "record_id": "r1", "reviewer_id": "u1"})
+    list(reviewer.stream_review("moonshotai/Kimi-K3.1-pro", prep))
+
+    assert persisted["verdict"] == "error"
+    assert prep["review_row"] == {"id": "rev-err-1", "verdict": "error"}
+    assert "incomplete_source" in persisted["report"]
+    assert "500" in persisted["report"]
 
 
-def test_prepare_review_stages_vllm_kimi_k3_semantic_files(monkeypatch, tmp_path):
-    """End-to-end `prepare_review` with a fake 153+ file `kimi_k3` vLLM tree
-    (no network): stages `nvidia/{model,dsa,kda,mla,mtp}.py`, excludes
-    `specialized_decode`/`xpu`, and enables a verified PASS."""
+def test_stream_review_end_to_end_stages_kimi_k3_semantic_ops_and_persists_pass(monkeypatch, tmp_path):
+    """Full end-to-end `prepare_review` -> `stream_review` with the 153+ file
+    `kimi_k3` vLLM tree: stages `nvidia/{model,dsa,kda,mla,mtp}.py` plus
+    semantic `nvidia/ops/{attn_res,kda_conv}.py`, excludes `specialized_decode`/
+    `xpu`/`ops/cute_dsl`/`ops/third_party`, and persists a verified PASS."""
+    import json
     from backend.hf.vllm_source import VllmModelSource, VllmTree
     from backend.spec_worker import reviewer
     from backend.spec_worker.describe_target import A_MODEL
     from tests.backend.hf.test_vllm_source import _kimi_k3_tree
+
+    overlay = tmp_path / "overlay"
+    overlay.mkdir()
+    log_dir = tmp_path / "logs"
+    log_dir.mkdir()
 
     fake_tree, _reads = _kimi_k3_tree()
     snap = {
@@ -924,7 +992,7 @@ def test_prepare_review_stages_vllm_kimi_k3_semantic_files(monkeypatch, tmp_path
             "files": [{"path": "configuration_kimi_k3.py", "text": _KIMI_CONFIG_ONLY}],
         },
     }
-    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(overlay))
     monkeypatch.setattr(
         reviewer, "_build_prompt_context",
         lambda model_id: ("sys", "gt", {"_snapshot_data": snap}),
@@ -942,20 +1010,156 @@ def test_prepare_review_stages_vllm_kimi_k3_semantic_files(monkeypatch, tmp_path
         bundle=_Bundle(), target=A_MODEL,
     )
     assert isinstance(prep["vllm_source_status"], VllmModelSource)
-    for rel in ("model.py", "dsa.py", "kda.py", "mla.py", "mtp.py"):
-        assert (tmp_path / "source/vllm/models/kimi_k3/nvidia" / rel).is_file()
-    assert not (tmp_path / "source/vllm/models/kimi_k3/nvidia/specialized_decode").exists()
-    assert not (tmp_path / "source/vllm/models/kimi_k3/xpu").exists()
+    for rel in ("model.py", "dsa.py", "kda.py", "mla.py", "mtp.py",
+                "ops/attn_res.py", "ops/kda_conv.py"):
+        assert (overlay / "source/vllm/models/kimi_k3/nvidia" / rel).is_file()
+    assert not (overlay / "source/vllm/models/kimi_k3/nvidia/specialized_decode").exists()
+    assert not (overlay / "source/vllm/models/kimi_k3/nvidia/ops/cute_dsl").exists()
+    assert not (overlay / "source/vllm/models/kimi_k3/nvidia/ops/third_party").exists()
+    assert not (overlay / "source/vllm/models/kimi_k3/xpu").exists()
+    assert prep["evidence_facts"].has_forward_source()
 
-    facts = prep["evidence_facts"]
-    assert facts.has_forward_source()
+    persisted: dict = {}
+    monkeypatch.setattr(reviewer, "_persist_review", lambda **kw: (persisted.update(kw) or "rev-pass-1"))
+    monkeypatch.setattr(reviewer, "_upload_run_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "bind_job_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "_LOG_DIR", str(log_dir))
+
     report = (
-        TABLE_F
+        "===REVIEW REPORT START===\n"
+        + TABLE_F
         + '| 1 | forward | `src: vllm/models/kimi_k3/nvidia/model.py:8 '
         + '"return input_ids"` | embed | [sem] | match |\n'
+        + '| 2 | attn_res | `src: vllm/models/kimi_k3/nvidia/ops/attn_res.py:1 '
+        + '"def attn_res(x, blocks):"` | attn_res | [sem] | match |\n'
         + "\n| component / node | op | forward step # |\n|---|---|---|\n"
         + "| embed | embedding | 1 |\n"
+        + "| attn_res | residual | 2 |\n"
+        + "\nVERDICT: PASS\n===REVIEW REPORT END==="
     )
-    ev = ReviewEvidence.audit(report, facts)
-    assert ev.pass_blockers() == []
-    assert _final_verdict("pass", prep["validate_result"], ev) == "pass"
+    frames = [
+        f"data: {json.dumps({'type': 'log', 'author': 'agent', 'text': report})}\n\n",
+        f"data: {json.dumps({'type': 'done', 'success': True})}\n\n",
+    ]
+    monkeypatch.setattr(reviewer, "stream_agent_core", lambda **kw: iter(frames))
+    prep.update({"agent_cli": "claude", "agent_env": {}, "record_id": "r2", "reviewer_id": "u1"})
+    list(reviewer.stream_review("moonshotai/Kimi-K3.1-pro", prep))
+
+    assert persisted["verdict"] == "pass"
+    assert prep["review_row"] == {"id": "rev-pass-1", "verdict": "pass"}
+
+
+@pytest.mark.parametrize("state", ["resolved", "not_in_vllm", "fetch_failed"])
+def test_prepare_fix_preserves_vllm_three_state_in_facts_and_prep(monkeypatch, tmp_path, state):
+    """`fixer.prepare_fix` passes `vllm_status` into `SnapshotFacts.from_run`
+    and returns `vllm_source_status` without collapsing `FetchFailed`/`NotInVllm`."""
+    from backend.hf.vllm_source import FetchFailed, NotInVllm, VllmModelSource
+    from backend.spec_worker import fixer
+    from backend.spec_worker._prompts import tasks
+    from backend.spec_worker.describe_target import A_MODEL
+    from tests.work_orders import recheck_order
+
+    expected = {
+        "resolved": VllmModelSource(
+            commit="abc123456789", architectures=("FooForCausalLM",),
+            files=({"path": "vllm/model_executor/models/foo.py", "text": "class Foo:\n    def forward(self, x): return x\n"},),
+        ),
+        "not_in_vllm": NotInVllm(architectures=("FooForCausalLM",)),
+        "fetch_failed": FetchFailed(reason="HTTPStatusError: 500", architectures=("FooForCausalLM",)),
+    }[state]
+
+    snap = {
+        "config": {"architectures": ["FooForCausalLM"], "model_type": "foo"},
+        "metadata": {},
+        "forward_source": {
+            "source": "hf_modeling_files",
+            "paths": ["configuration_foo.py"],
+            "files": [{"path": "configuration_foo.py", "text": _KIMI_CONFIG_ONLY}],
+        },
+    }
+    monkeypatch.setattr(fixer, "seed_fix_overlay", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(
+        fixer, "_build_prompt_context",
+        lambda model_id: ("sys", "gt", {"_snapshot_data": snap}),
+    )
+    monkeypatch.setattr(fixer, "validate_report", lambda *a, **k: {"valid": True})
+    monkeypatch.setattr(
+        tasks.VllmModelSource, "for_config",
+        classmethod(lambda cls, cfg, tree=None: expected),
+    )
+
+    captured_facts = []
+    real_build = fixer.build_fix_task_body
+
+    def spy_build(*a, **kw):
+        captured_facts.append(kw["facts"])
+        return real_build(*a, **kw)
+
+    monkeypatch.setattr(fixer, "build_fix_task_body", spy_build)
+
+    class _Bundle:
+        spec_yaml = "name: foo\n"
+        def record_files(self):
+            return []
+
+    prep = fixer.prepare_fix(
+        "org/foo", record_id="r1", fixer_id="u1",
+        bundle=_Bundle(), order=recheck_order("fix it"), target=A_MODEL,
+    )
+    assert prep["vllm_source_status"] == expected
+    assert len(captured_facts) == 1
+    assert captured_facts[0].vllm_status == expected
+
+
+@pytest.mark.parametrize("state", ["resolved", "not_in_vllm", "fetch_failed"])
+def test_generate_and_refine_prompts_preserve_vllm_three_state_and_prefetch_logs(
+    monkeypatch, tmp_path, state,
+):
+    """`prepare_generate_prompt` and `prepare_refine_prompt` retain the exact
+    `vllm_source_status` and surface `FetchFailed` in `prefetch_logs`."""
+    from backend.hf.vllm_source import FetchFailed, NotInVllm, VllmModelSource
+    from backend.spec_worker._prompts import tasks
+    from backend.spec_worker.describe_target import A_MODEL
+
+    expected = {
+        "resolved": VllmModelSource(
+            commit="abc123456789", architectures=("FooForCausalLM",),
+            files=({"path": "vllm/model_executor/models/foo.py", "text": "class Foo:\n    def forward(self, x): return x\n"},),
+        ),
+        "not_in_vllm": NotInVllm(architectures=("FooForCausalLM",)),
+        "fetch_failed": FetchFailed(reason="HTTPStatusError: 503", architectures=("FooForCausalLM",)),
+    }[state]
+
+    snap = {
+        "config": {"architectures": ["FooForCausalLM"], "model_type": "foo"},
+        "metadata": {},
+        "forward_source": {
+            "source": "hf_modeling_files",
+            "paths": ["modeling_foo.py"],
+            "files": [{"path": "modeling_foo.py", "text": "class Foo:\n    def forward(self, x): return x\n"}],
+        },
+    }
+    monkeypatch.setattr(
+        tasks, "_build_prompt_context",
+        lambda model_id: ("sys", "gt", {"_snapshot_data": snap, "model_info_status": {"success": True}}),
+    )
+    monkeypatch.setattr(
+        tasks.VllmModelSource, "for_config",
+        classmethod(lambda cls, cfg, tree=None: expected),
+    )
+
+    gen_root = tmp_path / "gen"
+    gen_root.mkdir()
+    gen = tasks.prepare_generate_prompt("org/foo", target=A_MODEL, target_root=str(gen_root))
+    ref_root = tmp_path / "ref"
+    ref_root.mkdir()
+    ref = tasks.prepare_refine_prompt(
+        "org/foo", 100, 200, -100, target=A_MODEL, target_root=str(ref_root),
+    )
+
+    for prep in (gen, ref):
+        assert prep["vllm_source_status"] == expected
+        if state == "fetch_failed":
+            assert any("vLLM" in line and "503" in line for line in prep["prefetch_logs"])
+        else:
+            assert not any("vLLM" in line for line in prep["prefetch_logs"])

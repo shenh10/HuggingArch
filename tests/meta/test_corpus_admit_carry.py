@@ -175,3 +175,78 @@ def test_a_changed_path_that_is_no_decision_file_is_refused(sides):
     (new / "backend/arch/models/x.yaml").write_text("edited\n")
     carried, problems = carry(CorpusModel(_STEM), old, new, tree)
     assert carried == {} and problems == ["backend/arch/models/x.yaml: not a decision file"]
+
+
+# ── stage_vllm / stage_sources three-state propagation ───────────────────────
+
+def test_stage_vllm_preserves_three_states(monkeypatch, tmp_path):
+    """`stage_vllm` returns `Path` on `VllmModelSource`, `NotInVllm` on
+    `NotInVllm`, and `FetchFailed` on `FetchFailed` (never folding both to None)."""
+    from backend.hf import vllm_source
+    from backend.hf.vllm_source import FetchFailed, NotInVllm, VllmModelSource
+
+    model = CorpusModel(_STEM)
+
+    resolved = VllmModelSource(
+        commit="a1b2c3d4e5f6",
+        architectures=("LlamaForCausalLM",),
+        files=({"path": "vllm/model_executor/models/llama.py", "text": "class Llama: ...\n"},),
+    )
+    monkeypatch.setattr(vllm_source.VllmModelSource, "for_config",
+                        classmethod(lambda cls, cfg, tree=None: resolved))
+    staged_path = corpus_admit.stage_vllm(model, tmp_path)
+    assert isinstance(staged_path, Path)
+    assert (staged_path / "MANIFEST.json").is_file()
+
+    missing = NotInVllm(architectures=("LlamaForCausalLM",))
+    monkeypatch.setattr(vllm_source.VllmModelSource, "for_config",
+                        classmethod(lambda cls, cfg, tree=None: missing))
+    assert corpus_admit.stage_vllm(model, tmp_path) == missing
+
+    failed = FetchFailed(reason="HTTPStatusError: 500", architectures=("LlamaForCausalLM",))
+    monkeypatch.setattr(vllm_source.VllmModelSource, "for_config",
+                        classmethod(lambda cls, cfg, tree=None: failed))
+    assert corpus_admit.stage_vllm(model, tmp_path) == failed
+
+
+def test_stage_sources_and_main_abort_on_vllm_fetch_failed_instead_of_degrading(
+    monkeypatch, tmp_path, capsys,
+):
+    """`NotInVllm` omits vLLM cleanly (allowing `ReferenceSplit`); `FetchFailed`
+    raises `VllmStageError` in `stage_sources` and aborts `main` with exit 1
+    without launching the pinned child subprocess."""
+    from backend.hf import vllm_source
+    from backend.hf.vllm_source import FetchFailed, NotInVllm
+
+    ref_dir = tmp_path / "ref_staged"
+    ref_dir.mkdir()
+    monkeypatch.setattr(corpus_admit, "stage_reference", lambda m, c: ref_dir)
+
+    # Legitimate NotInVllm -> omits vLLM, keeps ReferenceSplit.
+    monkeypatch.setattr(
+        vllm_source.VllmModelSource, "for_config",
+        classmethod(lambda cls, cfg, tree=None: NotInVllm(architectures=("LlamaForCausalLM",))),
+    )
+    argv = [_STEM.replace("__", "/"), "--cache-dir", str(tmp_path)]
+    assert corpus_admit.stage_sources(argv) == [ref_dir]
+
+    # Transient FetchFailed -> raises VllmStageError rather than silently
+    # degrading Oracle to ReferenceSplit.
+    failure = FetchFailed(reason="HTTPStatusError: 500", architectures=("LlamaForCausalLM",))
+    monkeypatch.setattr(
+        vllm_source.VllmModelSource, "for_config",
+        classmethod(lambda cls, cfg, tree=None: failure),
+    )
+    with pytest.raises(corpus_admit.VllmStageError) as exc_info:
+        corpus_admit.stage_sources(argv)
+    assert exc_info.value.failure == failure
+
+    # Parent main() aborts with exit 1 and never invokes the pinned child.
+    monkeypatch.delenv(corpus_admit.CHILD_ENV, raising=False)
+    monkeypatch.setattr(
+        corpus_admit.subprocess, "run",
+        lambda *a, **k: pytest.fail("pinned child must not run on vLLM FetchFailed"),
+    )
+    rc = corpus_admit.main([*argv, "--dry-run"])
+    assert rc == 1
+    assert "500" in capsys.readouterr().err

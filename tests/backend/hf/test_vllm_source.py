@@ -5,6 +5,7 @@ files and citable by their path. Runs on an in-memory vLLM tree; no network."""
 from __future__ import annotations
 
 import sys
+import threading
 from pathlib import Path
 
 import httpx
@@ -132,8 +133,10 @@ def test_an_architecture_vllm_lacks_brings_nothing():
 
 def _kimi_k3_tree(*, fail_path: str | None = None):
     """Simulated 153+ file `vllm.models.kimi_k3` tree mirroring the real layout:
-    semantic `nvidia/` + `common/` files alongside 91 `specialized_decode/`,
-    24 `nvidia/ops/`, 7 `xpu/`, `amd/`, and unreferenced sibling subpackages."""
+    semantic `nvidia/` + `common/` + directly-imported `nvidia/ops/` files
+    alongside 91 `specialized_decode/`, 24 unreferenced `nvidia/ops/`, nested
+    `ops/cute_dsl/` and `ops/third_party/`, 7 `xpu/`, `amd/`, and unreferenced
+    sibling subpackages."""
     reg = '''
 _MULTIMODAL_MODELS = {
     "KimiK31ForConditionalGeneration": (
@@ -199,6 +202,19 @@ class SpeculativeConfig:
             "    def forward(self, x): return x\n"
         ),
         "vllm/models/kimi_k3/common/mtp.py": "class MTPBase: ...\n",
+        # Semantic ops imported directly by model.py / kda.py (with nested
+        # cute_dsl/ and third_party/ imports that MUST remain excluded).
+        "vllm/models/kimi_k3/nvidia/ops/attn_res.py": (
+            "def attn_res(x, blocks):\n"
+            "    return x\n"
+        ),
+        "vllm/models/kimi_k3/nvidia/ops/kda_conv.py": (
+            "from .cute_dsl.kda_skinny_gemm import gemm\n"
+            "from .third_party.kda.chunk import chunk_kda\n"
+            "def conv(x): return x\n"
+        ),
+        "vllm/models/kimi_k3/nvidia/ops/cute_dsl/kda_skinny_gemm.py": "def gemm(): ...\n",
+        "vllm/models/kimi_k3/nvidia/ops/third_party/kda/chunk.py": "def chunk_kda(): ...\n",
         # Unreferenced sibling files inside nvidia/ (outside the import closure)
         "vllm/models/kimi_k3/nvidia/dense_draft.py": "class DenseDraft: ...\n",
         "vllm/models/kimi_k3/nvidia/kv_balanced_mla/kernel.py": "def k(): ...\n",
@@ -226,9 +242,11 @@ class SpeculativeConfig:
     return _KimiTree(commit="deadbeef", paths=frozenset(files)), reads
 
 
-def test_kimi_k3_semantic_closure_excludes_specialized_decode_xpu_ops_and_unreferenced():
+def test_kimi_k3_semantic_closure_includes_semantic_ops_and_excludes_dsl_backend_unreferenced():
     tree, reads = _kimi_k3_tree()
-    assert {"amd", "xpu", "specialized_decode", "cutedsl", "ops"}.issubset(NON_SEMANTIC_DIRS)
+    assert "ops" not in NON_SEMANTIC_DIRS
+    assert {"amd", "xpu", "cpu", "specialized_decode", "cutedsl",
+            "cute_dsl", "kernels", "third_party"}.issubset(NON_SEMANTIC_DIRS)
 
     result = VllmModelSource.for_config(
         {"architectures": ["KimiK31ForConditionalGeneration"], "model_type": "kimi_k3"},
@@ -244,11 +262,408 @@ def test_kimi_k3_semantic_closure_excludes_specialized_decode_xpu_ops_and_unrefe
         "vllm/models/kimi_k3/nvidia/mla.py",
         "vllm/models/kimi_k3/nvidia/model.py",
         "vllm/models/kimi_k3/nvidia/mtp.py",
+        "vllm/models/kimi_k3/nvidia/ops/attn_res.py",
+        "vllm/models/kimi_k3/nvidia/ops/kda_conv.py",
     ]
-    # Excluded kernel/backend subtrees and unreferenced siblings are never even read.
-    for forbidden in ("specialized_decode", "/xpu/", "/amd/", "/ops/",
+    # Excluded hardware/DSL/third_party subtrees and unreferenced siblings/ops
+    # are never even read.
+    for forbidden in ("specialized_decode", "/xpu/", "/amd/", "/cute_dsl/",
+                      "/third_party/", "/ops/op",
                       "kv_balanced_mla", "dense_draft.py"):
         assert not any(forbidden in p for p in reads), forbidden
+
+
+def _make_tree(files: dict[str, str], *, commit: str = "abcd1234"):
+    reads: list[str] = []
+
+    class _MemTree(VllmTree):
+        def read(self, path: str) -> str:
+            reads.append(path)
+            return files[path]
+
+    return _MemTree(commit=commit, paths=frozenset(files)), reads
+
+
+def test_wildcard_import_with_dynamic_getattr_falls_back_to_allowed():
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": (
+            "from importlib import import_module\n"
+            "from .common import *\n"
+            "def __getattr__(name):\n"
+            "    return getattr(import_module('.nvidia.model', __name__), name)\n"
+        ),
+        "vllm/models/foo/common.py": "HELPER = 1\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/amd/model.py": "class FooForCausalLM: ...\n",
+    }
+    tree, _reads = _make_tree(files)
+    result = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree)
+    assert isinstance(result, Resolved)
+    paths = [f["path"] for f in result.files]
+    assert "vllm/models/foo/nvidia/model.py" in paths
+    assert "vllm/models/foo/common.py" in paths
+    assert "vllm/models/foo/amd/model.py" not in paths
+
+
+def test_empty_class_name_with_dynamic_getattr_falls_back_to_allowed():
+    # Both missing-class tuple and explicit empty class string force fallback.
+    reg = (
+        '_M = {\n'
+        '    "FooEmpty": ("vllm.models.foo", ""),\n'
+        '    "FooShort": ("vllm.models.foo",),\n'
+        '    "FooNamed": ("vllm.models.foo", "FooNamed"),\n'
+        '}\n'
+    )
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": (
+            "from importlib import import_module\n"
+            "from .common import FooNamed\n"
+            "def __getattr__(name):\n"
+            "    return getattr(import_module('.nvidia.model', __name__), name)\n"
+        ),
+        "vllm/models/foo/common.py": "class FooNamed: ...\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooEmpty:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/amd/model.py": "pass\n",
+    }
+    tree, _reads = _make_tree(files)
+    for archs in (["FooEmpty"], ["FooShort"], ["FooNamed", "FooEmpty"]):
+        result = VllmModelSource.for_config({"architectures": archs}, tree)
+        assert isinstance(result, Resolved)
+        paths = [f["path"] for f in result.files]
+        assert "vllm/models/foo/nvidia/model.py" in paths, archs
+        assert "vllm/models/foo/amd/model.py" not in paths
+
+
+def test_subpackage_dynamic_getattr_falls_back_to_allowed():
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": "from .nvidia import FooForCausalLM\n",
+        "vllm/models/foo/nvidia/__init__.py": (
+            "from importlib import import_module\n"
+            "def __getattr__(name):\n"
+            "    if name == 'FooForCausalLM':\n"
+            "        return getattr(import_module('.model', __name__), name)\n"
+            "    raise AttributeError(name)\n"
+        ),
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/amd/model.py": "pass\n",
+    }
+    tree, _reads = _make_tree(files)
+    result = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree)
+    assert isinstance(result, Resolved)
+    paths = [f["path"] for f in result.files]
+    assert "vllm/models/foo/nvidia/model.py" in paths
+    assert "vllm/models/foo/amd/model.py" not in paths
+
+
+def test_static_two_level_reexport_stays_narrowed_to_closure():
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": "from .nvidia import FooForCausalLM\n",
+        "vllm/models/foo/nvidia/__init__.py": "from .model import FooForCausalLM\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/nvidia/unused.py": "pass\n",
+    }
+    tree, reads = _make_tree(files)
+    result = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree)
+    assert isinstance(result, Resolved)
+    paths = [f["path"] for f in result.files]
+    assert paths == [
+        "vllm/models/foo/__init__.py",
+        "vllm/models/foo/nvidia/__init__.py",
+        "vllm/models/foo/nvidia/model.py",
+    ]
+    assert "vllm/models/foo/nvidia/unused.py" not in reads
+
+
+def test_non_target_platform_branch_stubs_neither_fool_coverage_nor_pollute_closure():
+    # Case 1: main branch uses dynamic __getattr__, while is_xpu() imports a stub.
+    # Must NOT fool _init_covers_classes into dropping nvidia/model.py.
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    files_spoof = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": (
+            "from importlib import import_module\n"
+            "from vllm.platforms import current_platform\n"
+            "if current_platform.is_xpu():\n"
+            "    from .vl_stub import FooForCausalLM\n"
+            "elif current_platform.is_cpu():\n"
+            "    class FooForCausalLM: pass\n"
+            "def __getattr__(name):\n"
+            "    return getattr(import_module('.nvidia.model', __name__), name)\n"
+        ),
+        "vllm/models/foo/vl_stub.py": "class FooForCausalLM: pass\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/xpu/model.py": "pass\n",
+    }
+    tree1, _ = _make_tree(files_spoof)
+    res1 = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree1)
+    assert isinstance(res1, Resolved)
+    assert "vllm/models/foo/nvidia/model.py" in [f["path"] for f in res1.files]
+
+    # Case 2: DeepSeek-V4 style dispatch where is_xpu()/is_cpu() import vl_stub.py
+    # and else: imports common/vl_model.py + nvidia/model.py. vl_stub.py must not
+    # pollute the closure or even be read.
+    files_dsv4 = {
+        REGISTRY_PATH: (
+            '_M = {"DeepseekV4ForConditionalGeneration": '
+            '("vllm.models.deepseek_v4", "DeepseekV4ForConditionalGeneration")}\n'
+        ),
+        SPECULATIVE_PATH: "",
+        "vllm/models/deepseek_v4/__init__.py": (
+            "from vllm.platforms import current_platform\n"
+            "if current_platform.is_rocm():\n"
+            "    from .amd.model import DeepseekV4ForConditionalGeneration\n"
+            "elif current_platform.is_xpu():\n"
+            "    from .vl_stub import DeepseekV4ForConditionalGeneration\n"
+            "elif current_platform.is_cpu():\n"
+            "    from .vl_stub import DeepseekV4ForConditionalGeneration\n"
+            "else:\n"
+            "    from .common.vl_model import DeepseekV4ForConditionalGeneration\n"
+        ),
+        "vllm/models/deepseek_v4/vl_stub.py": "class DeepseekV4ForConditionalGeneration: pass\n",
+        "vllm/models/deepseek_v4/common/vl_model.py": (
+            "class DeepseekV4ForConditionalGeneration:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/deepseek_v4/amd/model.py": "pass\n",
+    }
+    tree2, reads2 = _make_tree(files_dsv4)
+    res2 = VllmModelSource.for_config(
+        {"architectures": ["DeepseekV4ForConditionalGeneration"]}, tree2)
+    assert isinstance(res2, Resolved)
+    paths2 = [f["path"] for f in res2.files]
+    assert paths2 == [
+        "vllm/models/deepseek_v4/__init__.py",
+        "vllm/models/deepseek_v4/common/vl_model.py",
+    ]
+    assert "vllm/models/deepseek_v4/vl_stub.py" not in reads2
+
+    # Case 3: is_cuda() positive guard skips else: fallback branch.
+    files_cuda = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": (
+            "from vllm.platforms import current_platform\n"
+            "if current_platform.is_cuda():\n"
+            "    from .nvidia.model import FooForCausalLM\n"
+            "else:\n"
+            "    from .generic_stub import FooForCausalLM\n"
+        ),
+        "vllm/models/foo/nvidia/model.py": (
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/generic_stub.py": "class FooForCausalLM: pass\n",
+    }
+    tree3, reads3 = _make_tree(files_cuda)
+    res3 = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree3)
+    assert isinstance(res3, Resolved)
+    assert [f["path"] for f in res3.files] == [
+        "vllm/models/foo/__init__.py",
+        "vllm/models/foo/nvidia/model.py",
+    ]
+    assert "vllm/models/foo/generic_stub.py" not in reads3
+
+
+def test_registered_arch_with_no_resolved_paths_returns_fetch_failed_not_not_in_vllm():
+    reg = (
+        '_M = {\n'
+        '    "DriftForCausalLM": ("vllm.models.drift", "DriftForCausalLM"),\n'
+        '    "AmdOnlyForCausalLM": ("vllm.models.amd_only", "AmdOnlyForCausalLM"),\n'
+        '}\n'
+    )
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        # Only excluded backend files exist under amd_only; drift has no files at all.
+        "vllm/models/amd_only/amd/model.py": "class AmdOnlyForCausalLM: pass\n",
+    }
+    tree, _ = _make_tree(files)
+    for arch in ("DriftForCausalLM", "AmdOnlyForCausalLM"):
+        result = VllmModelSource.for_config({"architectures": [arch]}, tree)
+        assert isinstance(result, FetchFailed), (arch, result)
+        assert not isinstance(result, NotInVllm)
+        assert result.architectures == (arch,)
+
+
+def test_cross_package_import_uses_same_semantic_closure_resolution():
+    reg = (
+        '_M = {\n'
+        '    "MainForCausalLM": ("vllm.models.main_pkg", "MainForCausalLM"),\n'
+        '    "OtherForCausalLM": ("vllm.models.other_pkg", "OtherForCausalLM"),\n'
+        '}\n'
+    )
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/main_pkg/__init__.py": "from .nvidia.model import MainForCausalLM\n",
+        "vllm/models/main_pkg/nvidia/model.py": (
+            "from vllm.models.other_pkg import OtherForCausalLM\n"
+            "class MainForCausalLM(OtherForCausalLM):\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/other_pkg/__init__.py": "from .nvidia.model import OtherForCausalLM\n",
+        "vllm/models/other_pkg/nvidia/model.py": (
+            "from .ops.core_op import core_op\n"
+            "class OtherForCausalLM:\n"
+            "    def forward(self, x): return core_op(x)\n"
+        ),
+        "vllm/models/other_pkg/nvidia/ops/core_op.py": "def core_op(x): return x\n",
+        "vllm/models/other_pkg/nvidia/unused.py": "pass\n",
+        "vllm/models/other_pkg/amd/model.py": "pass\n",
+    }
+    tree, reads = _make_tree(files)
+    result = VllmModelSource.for_config({"architectures": ["MainForCausalLM"]}, tree)
+    assert isinstance(result, Resolved)
+    assert [f["path"] for f in result.files] == [
+        "vllm/models/main_pkg/__init__.py",
+        "vllm/models/main_pkg/nvidia/model.py",
+        "vllm/models/other_pkg/__init__.py",
+        "vllm/models/other_pkg/nvidia/model.py",
+        "vllm/models/other_pkg/nvidia/ops/core_op.py",
+    ]
+    assert result.imported == (
+        "vllm/models/other_pkg/__init__.py",
+        "vllm/models/other_pkg/nvidia/model.py",
+        "vllm/models/other_pkg/nvidia/ops/core_op.py",
+    )
+    assert "vllm/models/other_pkg/nvidia/unused.py" not in reads
+    assert "vllm/models/other_pkg/amd/model.py" not in reads
+
+
+def test_ast_import_statement_is_followed_in_closure():
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    files = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": "from .nvidia.model import FooForCausalLM\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "import vllm.models.foo.nvidia.ops.attn_res\n"
+            "import vllm.models.foo.nvidia.helper as helper\n"
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/nvidia/ops/attn_res.py": "def attn_res(x): return x\n",
+        "vllm/models/foo/nvidia/helper.py": "def h(x): return x\n",
+        "vllm/models/foo/nvidia/unused.py": "pass\n",
+    }
+    tree, reads = _make_tree(files)
+    result = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree)
+    assert isinstance(result, Resolved)
+    assert [f["path"] for f in result.files] == [
+        "vllm/models/foo/__init__.py",
+        "vllm/models/foo/nvidia/helper.py",
+        "vllm/models/foo/nvidia/model.py",
+        "vllm/models/foo/nvidia/ops/attn_res.py",
+    ]
+    assert "vllm/models/foo/nvidia/unused.py" not in reads
+
+
+def test_vllm_tree_read_many_real_concurrent_path_and_error_propagation(monkeypatch, tmp_path):
+    """Exercises the real `type(self) is VllmTree` ThreadPoolExecutor branch in
+    `VllmTree.read_many` (not an in-memory subclass): verifies concurrent fetches,
+    disk cache writes, and HTTP 500 error propagation to `FetchFailed`."""
+    monkeypatch.setattr(vllm_source, "_CACHE_DIR", tmp_path)
+    monkeypatch.setattr(vllm_source, "_RETRY_BACKOFF", (0.0, 0.0))
+
+    reg = '_M = {"FooForCausalLM": ("vllm.models.foo", "FooForCausalLM")}\n'
+    payloads = {
+        REGISTRY_PATH: reg,
+        SPECULATIVE_PATH: "",
+        "vllm/models/foo/__init__.py": "from .nvidia.model import FooForCausalLM\n",
+        "vllm/models/foo/nvidia/model.py": (
+            "from .a import A\n"
+            "from .b import B\n"
+            "from .c import C\n"
+            "class FooForCausalLM:\n"
+            "    def forward(self, x): return x\n"
+        ),
+        "vllm/models/foo/nvidia/a.py": "A = 1\n",
+        "vllm/models/foo/nvidia/b.py": "B = 2\n",
+        "vllm/models/foo/nvidia/c.py": "C = 3\n",
+    }
+    commit = "112233445566"
+    prefix = f"{vllm_source._RAW}/{commit}/"
+    barrier = threading.Barrier(3, timeout=5.0)
+    tids: set[int] = set()
+    lock = threading.Lock()
+
+    def fake_get(url, **kwargs):
+        req = httpx.Request("GET", url)
+        assert url.startswith(prefix)
+        rel = url[len(prefix):]
+        if rel.endswith(("/a.py", "/b.py", "/c.py")):
+            # Only succeeds without timeout if read_many fetches concurrently.
+            barrier.wait()
+            with lock:
+                tids.add(threading.get_ident())
+        return httpx.Response(200, text=payloads[rel], request=req)
+
+    monkeypatch.setattr(vllm_source.httpx, "get", fake_get)
+    tree = VllmTree(commit=commit, paths=frozenset(payloads))
+    assert type(tree) is VllmTree
+    res = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, tree)
+    assert isinstance(res, Resolved)
+    assert len(tids) >= 2
+    assert [f["path"] for f in res.files] == [
+        "vllm/models/foo/__init__.py",
+        "vllm/models/foo/nvidia/a.py",
+        "vllm/models/foo/nvidia/b.py",
+        "vllm/models/foo/nvidia/c.py",
+        "vllm/models/foo/nvidia/model.py",
+    ]
+    # Cached on disk: subsequent read_many needs zero network calls.
+    monkeypatch.setattr(
+        vllm_source.httpx, "get",
+        lambda url, **kw: (_ for _ in ()).throw(AssertionError(f"unexpected fetch {url}")),
+    )
+    assert tree.read_many(["vllm/models/foo/nvidia/a.py", "vllm/models/foo/nvidia/b.py"]) == {
+        "vllm/models/foo/nvidia/a.py": "A = 1\n",
+        "vllm/models/foo/nvidia/b.py": "B = 2\n",
+    }
+
+    # Uncached commit where one concurrent worker hits HTTP 500 -> FetchFailed.
+    commit_err = "998877665544"
+    prefix_err = f"{vllm_source._RAW}/{commit_err}/"
+
+    def fake_get_500(url, **kwargs):
+        req = httpx.Request("GET", url)
+        rel = url[len(prefix_err):]
+        if rel == "vllm/models/foo/nvidia/b.py":
+            return httpx.Response(500, request=req)
+        return httpx.Response(200, text=payloads[rel], request=req)
+
+    monkeypatch.setattr(vllm_source.httpx, "get", fake_get_500)
+    err_tree = VllmTree(commit=commit_err, paths=frozenset(payloads))
+    err_res = VllmModelSource.for_config({"architectures": ["FooForCausalLM"]}, err_tree)
+    assert isinstance(err_res, FetchFailed)
+    assert "500" in err_res.reason
 
 
 def test_http_500_on_single_file_returns_fetch_failed_not_none():

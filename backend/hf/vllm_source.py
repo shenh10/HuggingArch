@@ -19,10 +19,11 @@ where vLLM keeps one (an override that imports its draft class by name
 names no architecture); its module is taken the same way. Non-semantic
 hardware backend and low-level kernel/DSL subtrees (`NON_SEMANTIC_DIRS`:
 `amd/`, `xpu/`, `cpu/`, `specialized_decode/`, `cutedsl/`, `cute_dsl/`,
-`ops/`, `kernels/`, `third_party/`) are left out, and when a package's
-`__init__.py` statically exports all requested classes we follow its
-intra-package AST import closure within that semantic scope so unreferenced
-subpackages are never fetched. A model
+`kernels/`, `third_party/`) are left out — while semantic `ops/` files
+imported by the model remain in scope (excluding nested `cute_dsl/` and
+`third_party/` subtrees). When a package's `__init__.py` statically exports
+all requested classes we follow its intra-package AST import closure within
+that semantic scope so unreferenced subpackages are never fetched. A model
 module that builds on another registered model module (a subclass of its
 model, a layer it reuses) brings that module too, one import deep.
 
@@ -40,6 +41,7 @@ from concurrent.futures import ThreadPoolExecutor
 import json
 import logging
 import os
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -67,9 +69,32 @@ NON_SEMANTIC_DIRS: frozenset[str] = frozenset({
     "specialized_decode",
     "cutedsl",
     "cute_dsl",
-    "ops",
     "kernels",
     "third_party",
+})
+#: `current_platform` predicates known to evaluate false on the target
+#: (CUDA/NVIDIA) platform — branches guarded by these are pruned during AST
+#: import closure analysis so XPU/CPU/ROCm/TPU stubs cannot pollute the closure.
+_NON_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
+    "is_rocm",
+    "is_xpu",
+    "is_cpu",
+    "is_tpu",
+    "is_hpu",
+    "is_neuron",
+    "is_out_of_tree",
+})
+_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
+    "is_cuda",
+    "is_cuda_alike",
+})
+_NON_TARGET_DEVICE_TYPES: frozenset[str] = frozenset({
+    "rocm",
+    "xpu",
+    "cpu",
+    "tpu",
+    "hpu",
+    "neuron",
 })
 #: transient HTTP status codes retried by `_get`
 _RETRYABLE_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
@@ -112,13 +137,18 @@ class VllmTree:
         unique = list(dict.fromkeys(paths))
         if not unique:
             return {}
+        out: Dict[str, str] = {}
         if type(self) is VllmTree and len(unique) > 1:
             uncached = [p for p in unique if not _cache_path(self.commit, p).is_file()]
             if len(uncached) > 1:
                 workers = min(_FETCH_WORKERS, len(uncached))
                 with ThreadPoolExecutor(max_workers=workers) as pool:
-                    list(pool.map(self.read, uncached))
-        return {p: self.read(p) for p in unique}
+                    texts = list(pool.map(self.read, uncached))
+                out.update(zip(uncached, texts, strict=True))
+        for p in unique:
+            if p not in out:
+                out[p] = self.read(p)
+        return out
 
     def module_files(self, module: str) -> List[str]:
         """The repo paths of a registry module: `hy_v3` is
@@ -190,26 +220,38 @@ class VllmModelSource:
             wanted_by_mod: Dict[str, List[str]] = {}
             for arch in wanted:
                 mod, cls_name = entries[arch]
-                wanted_by_mod.setdefault(mod, [])
-                if cls_name and cls_name not in wanted_by_mod[mod]:
-                    wanted_by_mod[mod].append(cls_name)
+                names = wanted_by_mod.setdefault(mod, [])
+                if cls_name not in names:
+                    names.append(cls_name)
             for mod, cls_names in wanted_by_mod.items():
                 mod_paths = _resolve_module_paths(tree, mod, cls_names, cache)
                 paths += [p for p in mod_paths if p not in paths]
             if not paths:
-                return NotInVllm(architectures=tuple(archs))
+                mods = ", ".join(wanted_by_mod)
+                return FetchFailed(
+                    reason=(f"registered architectures {wanted} resolved no "
+                            f"semantic source files (modules: {mods})"),
+                    architectures=tuple(archs),
+                )
             own_paths = list(paths)
             own_mods = set(wanted_by_mod)
             model_files = {f for m in set(registry.values()) for f in tree.module_files(m)}
             missing_own = [p for p in own_paths if p not in cache]
             if missing_own:
                 cache.update(tree.read_many(missing_own))
+            imported_by_mod: Dict[str, List[str]] = {}
             for path in own_paths:
-                for module in _imported_modules(cache[path]):
-                    if any(module == m or module.startswith(m + ".") for m in own_mods):
+                for mod, sym in _imported_modules(cache[path], tree.paths):
+                    if any(mod == m or mod.startswith(m + ".") for m in own_mods):
                         continue
-                    paths += [f for f in tree.module_files(module)
-                              if f in model_files and f not in paths]
+                    syms = imported_by_mod.setdefault(mod, [])
+                    if sym not in syms:
+                        syms.append(sym)
+            for mod, syms in imported_by_mod.items():
+                if not (set(tree.module_files(mod)) & model_files):
+                    continue
+                mod_paths = _resolve_module_paths(tree, mod, syms, cache)
+                paths += [f for f in mod_paths if f in model_files and f not in paths]
             missing = [p for p in paths if p not in cache]
             if missing:
                 cache.update(tree.read_many(missing))
@@ -248,6 +290,7 @@ def _resolve_module_paths(tree: VllmTree, module: str, wanted_classes: Sequence[
     init_tree = ast.parse(cache[init_path])
     if not _init_covers_classes(init_tree, init_path, package, wanted_classes, allowed_set):
         return allowed
+    trees: Dict[str, ast.Module] = {init_path: init_tree}
     visited: Set[str] = {init_path}
     frontier: List[str] = [init_path]
     while frontier:
@@ -256,44 +299,318 @@ def _resolve_module_paths(tree: VllmTree, module: str, wanted_classes: Sequence[
             cache.update(tree.read_many(missing))
         next_frontier: List[str] = []
         for cur in frontier:
-            cur_tree = init_tree if cur == init_path else ast.parse(cache[cur])
+            cur_tree = trees.get(cur)
+            if cur_tree is None:
+                cur_tree = ast.parse(cache[cur])
+                trees[cur] = cur_tree
+            if (cur != init_path and cur.endswith("/__init__.py")
+                    and _has_dynamic_export(cur_tree)):
+                return allowed
             for target in _intra_package_imports(cur_tree, cur, package, allowed_set):
                 if target not in visited:
                     visited.add(target)
                     next_frontier.append(target)
         frontier = next_frontier
+    if not _closure_resolves_classes(trees, init_path, package, wanted_classes, allowed_set):
+        return allowed
     return sorted(visited)
+
+
+def _is_current_platform(node: ast.AST) -> bool:
+    return ((isinstance(node, ast.Name) and node.id == "current_platform")
+            or (isinstance(node, ast.Attribute) and node.attr == "current_platform"))
+
+
+def _is_device_type_attr(node: ast.AST) -> bool:
+    return (isinstance(node, ast.Attribute) and node.attr == "device_type"
+            and _is_current_platform(node.value))
+
+
+def _str_collection(node: ast.AST) -> Optional[Set[str]]:
+    if isinstance(node, (ast.Tuple, ast.List, ast.Set)):
+        vals: Set[str] = set()
+        for elt in node.elts:
+            if not (isinstance(elt, ast.Constant) and isinstance(elt.value, str)):
+                return None
+            vals.add(elt.value)
+        return vals
+    return None
+
+
+def _platform_test_truth(test: ast.AST) -> Optional[bool]:
+    """Evaluate `current_platform` guards on the target (CUDA/NVIDIA) platform.
+    Returns `True` / `False` when statically known, or `None` otherwise."""
+    if (isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute)
+            and _is_current_platform(test.func.value)
+            and not test.args and not test.keywords):
+        if test.func.attr in _NON_TARGET_PLATFORM_METHODS:
+            return False
+        if test.func.attr in _TARGET_PLATFORM_METHODS:
+            return True
+    if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
+        inner = _platform_test_truth(test.operand)
+        return None if inner is None else (not inner)
+    if isinstance(test, ast.BoolOp):
+        vals = [_platform_test_truth(v) for v in test.values]
+        if isinstance(test.op, ast.And):
+            if False in vals:
+                return False
+            if all(v is True for v in vals):
+                return True
+            return None
+        if isinstance(test.op, ast.Or):
+            if True in vals:
+                return True
+            if all(v is False for v in vals):
+                return False
+            return None
+    if isinstance(test, ast.Compare) and len(test.ops) == 1 and len(test.comparators) == 1:
+        op = test.ops[0]
+        left, right = test.left, test.comparators[0]
+        if isinstance(op, (ast.Eq, ast.NotEq)):
+            if _is_device_type_attr(left) and isinstance(right, ast.Constant) and isinstance(right.value, str):
+                dev = right.value
+            elif _is_device_type_attr(right) and isinstance(left, ast.Constant) and isinstance(left.value, str):
+                dev = left.value
+            else:
+                dev = None
+            if dev is not None:
+                if dev == "cuda":
+                    return isinstance(op, ast.Eq)
+                if dev in _NON_TARGET_DEVICE_TYPES:
+                    return isinstance(op, ast.NotEq)
+        elif isinstance(op, (ast.In, ast.NotIn)) and _is_device_type_attr(left):
+            devs = _str_collection(right)
+            if devs:
+                if "cuda" in devs:
+                    return isinstance(op, ast.In)
+                if devs <= _NON_TARGET_DEVICE_TYPES:
+                    return isinstance(op, ast.NotIn)
+    return None
+
+
+def _walk_semantic_ast(root: ast.AST):
+    """Yield AST nodes reachable on the target (CUDA/NVIDIA) platform, pruning
+    branches guarded by non-target `current_platform` checks."""
+    stack: List[ast.AST] = [root]
+    while stack:
+        node = stack.pop()
+        yield node
+        if isinstance(node, ast.If):
+            truth = _platform_test_truth(node.test)
+            if truth is True:
+                children: Sequence[ast.AST] = [node.test, *node.body]
+            elif truth is False:
+                children = [node.test, *node.orelse]
+            else:
+                children = [node.test, *node.body, *node.orelse]
+        else:
+            children = list(ast.iter_child_nodes(node))
+        stack.extend(reversed(children))
+
+
+_TRY_NODES = (ast.Try, ast.TryStar) if hasattr(ast, "TryStar") else (ast.Try,)
+
+
+def _semantic_module_stmts(stmts: Sequence[ast.stmt]):
+    """Yield module-scope statements reachable on the target platform,
+    descending into `If`/`Try`/`With` blocks without entering `def`/`class`."""
+    for stmt in stmts:
+        if isinstance(stmt, ast.If):
+            truth = _platform_test_truth(stmt.test)
+            if truth is True:
+                yield from _semantic_module_stmts(stmt.body)
+            elif truth is False:
+                yield from _semantic_module_stmts(stmt.orelse)
+            else:
+                yield from _semantic_module_stmts(stmt.body)
+                yield from _semantic_module_stmts(stmt.orelse)
+        elif isinstance(stmt, _TRY_NODES):
+            yield from _semantic_module_stmts(stmt.body)
+            for handler in stmt.handlers:
+                yield from _semantic_module_stmts(handler.body)
+            yield from _semantic_module_stmts(stmt.orelse)
+            yield from _semantic_module_stmts(stmt.finalbody)
+        elif isinstance(stmt, (ast.With, ast.AsyncWith)):
+            yield from _semantic_module_stmts(stmt.body)
+        else:
+            yield stmt
+
+
+def _has_dynamic_export(tree: ast.Module) -> bool:
+    """Whether a module defines module-level `__getattr__` or invokes dynamic
+    import (`import_module` / `__import__`) on the target platform."""
+    for stmt in _semantic_module_stmts(tree.body):
+        if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)) and stmt.name == "__getattr__":
+            return True
+    dynamic_names: Set[str] = {"import_module", "__import__"}
+    for node in _walk_semantic_ast(tree):
+        if isinstance(node, ast.ImportFrom) and node.module == "importlib":
+            for alias in node.names:
+                if alias.name == "import_module":
+                    dynamic_names.add(alias.asname or alias.name)
+    for node in _walk_semantic_ast(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        func = node.func
+        if isinstance(func, ast.Name) and func.id in dynamic_names:
+            return True
+        if isinstance(func, ast.Attribute) and func.attr == "import_module":
+            return True
+    return False
+
+
+def _import_from_base_parts(node: ast.ImportFrom, cur_path: str) -> Optional[List[str]]:
+    cur_pkg = cur_path[:-3].split("/")[:-1]
+    if node.level > 0:
+        up = node.level - 1
+        if up > len(cur_pkg):
+            return None
+        base_parts = cur_pkg[:len(cur_pkg) - up]
+        return base_parts + (node.module.split(".") if node.module else [])
+    if not node.module:
+        return None
+    return node.module.split(".")
+
+
+def _allowed_module_paths(parts: Sequence[str], package: str,
+                          allowed_set: Set[str]) -> List[str]:
+    if not parts:
+        return []
+    prefix = package + "/"
+    stem = "/".join(parts)
+    out: List[str] = []
+    for path in (f"{stem}.py", f"{stem}/__init__.py"):
+        if path.startswith(prefix) and path in allowed_set and path not in out:
+            out.append(path)
+    return out
+
+
+def _module_bindings(
+    tree: ast.AST, cur_path: str, package: str, allowed_set: Set[str],
+) -> Tuple[Set[str], Dict[str, Set[str]], Dict[str, List[Tuple[str, Optional[str]]]]]:
+    """Module-level static bindings on the target platform:
+    `(local_defs, name_aliases, intra_package_reexports)`.
+
+    Wildcard imports (`from .x import *`) never bind any requested class name."""
+    local_defs: Set[str] = set()
+    aliases: Dict[str, Set[str]] = {}
+    reexports: Dict[str, List[Tuple[str, Optional[str]]]] = {}
+    stmts = tree.body if isinstance(tree, ast.Module) else []
+    for stmt in _semantic_module_stmts(stmts):
+        if isinstance(stmt, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            local_defs.add(stmt.name)
+        elif isinstance(stmt, ast.Assign) and isinstance(stmt.value, ast.Name):
+            for target in stmt.targets:
+                if isinstance(target, ast.Name):
+                    aliases.setdefault(target.id, set()).add(stmt.value.id)
+        elif (isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name)
+              and isinstance(stmt.value, ast.Name)):
+            aliases.setdefault(stmt.target.id, set()).add(stmt.value.id)
+        elif isinstance(stmt, ast.ImportFrom):
+            mod_parts = _import_from_base_parts(stmt, cur_path)
+            if mod_parts is None:
+                continue
+            base_targets = _allowed_module_paths(mod_parts, package, allowed_set)
+            for alias in stmt.names:
+                if alias.name == "*":
+                    continue
+                bound_name = alias.asname or alias.name
+                sub_targets = _allowed_module_paths(
+                    [*mod_parts, alias.name], package, allowed_set)
+                entries = reexports.setdefault(bound_name, [])
+                for path in sub_targets:
+                    item = (path, None)
+                    if item not in entries:
+                        entries.append(item)
+                for path in base_targets:
+                    item = (path, alias.name)
+                    if item not in entries:
+                        entries.append(item)
+                if not entries:
+                    reexports.pop(bound_name, None)
+    return local_defs, aliases, reexports
 
 
 def _init_covers_classes(tree: ast.AST, init_path: str, package: str,
                          wanted_classes: Sequence[str], allowed_set: Set[str]) -> bool:
-    """Whether `__init__.py` statically binds every requested class name
-    (defined locally or imported from an allowed intra-package module)."""
-    needed = {c for c in wanted_classes if c}
-    if not needed:
-        return True
-    bound: Set[str] = set()
-    has_wildcard = False
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
-            bound.add(node.name)
-        elif isinstance(node, ast.ImportFrom):
-            targets = _resolve_import_from(node, init_path, package, allowed_set)
-            if not targets:
+    """Whether `__init__.py` statically binds every requested class name on the
+    target platform (defined locally or explicitly imported from an allowed
+    intra-package module). Empty class names and wildcard imports never prove
+    static coverage."""
+    if not wanted_classes or any(not c for c in wanted_classes):
+        return False
+    needed = set(wanted_classes)
+    local_defs, aliases, reexports = _module_bindings(tree, init_path, package, allowed_set)
+    bound = set(local_defs) | set(reexports)
+    changed = True
+    while changed:
+        changed = False
+        for name, targets in aliases.items():
+            if name not in bound and (targets & bound):
+                bound.add(name)
+                changed = True
+    return needed.issubset(bound)
+
+
+def _closure_resolves_classes(
+    trees: Dict[str, ast.Module], init_path: str, package: str,
+    wanted_classes: Sequence[str], allowed_set: Set[str],
+) -> bool:
+    """Verify every requested class in `wanted_classes` resolves through the
+    BFS closure to a local static definition or a concrete non-dynamic module
+    (never stopping at a subpackage `__init__.py` without a static re-export)."""
+    bindings_cache: Dict[
+        str,
+        Tuple[Set[str], Dict[str, Set[str]], Dict[str, List[Tuple[str, Optional[str]]]]],
+    ] = {}
+    dynamic_cache: Dict[str, bool] = {}
+
+    def _bindings(path: str):
+        if path not in bindings_cache:
+            bindings_cache[path] = _module_bindings(trees[path], path, package, allowed_set)
+        return bindings_cache[path]
+
+    def _is_dynamic(path: str) -> bool:
+        if path not in dynamic_cache:
+            dynamic_cache[path] = _has_dynamic_export(trees[path])
+        return dynamic_cache[path]
+
+    def _resolves(path: str, sym: str, seen: Set[Tuple[str, str]]) -> bool:
+        if (path, sym) in seen or path not in trees:
+            return False
+        seen = seen | {(path, sym)}
+        local_defs, aliases, reexports = _bindings(path)
+        if sym in local_defs:
+            return True
+        for alias_target in aliases.get(sym, ()):
+            if _resolves(path, alias_target, seen):
+                return True
+        for target_path, orig_name in reexports.get(sym, ()):
+            if target_path not in trees:
                 continue
-            for alias in node.names:
-                if alias.name == "*":
-                    has_wildcard = True
-                else:
-                    bound.add(alias.asname or alias.name)
-    return has_wildcard or needed.issubset(bound)
+            if orig_name is None:
+                if target_path.endswith("/__init__.py") and _is_dynamic(target_path):
+                    continue
+                return True
+            if target_path.endswith("/__init__.py"):
+                if _is_dynamic(target_path):
+                    continue
+                if _resolves(target_path, orig_name, seen):
+                    return True
+            else:
+                if not _is_dynamic(target_path) or _resolves(target_path, orig_name, seen):
+                    return True
+        return False
+
+    return all(_resolves(init_path, cls_name, set()) for cls_name in wanted_classes)
 
 
 def _intra_package_imports(tree: ast.AST, cur_path: str, package: str,
                            allowed_set: Set[str]) -> List[str]:
     """Allowed repo paths within `package` imported by `cur_path`."""
     out: List[str] = []
-    for node in ast.walk(tree):
+    for node in _walk_semantic_ast(tree):
         if isinstance(node, ast.ImportFrom):
             targets = _resolve_import_from(node, cur_path, package, allowed_set)
         elif isinstance(node, ast.Import):
@@ -308,29 +625,16 @@ def _intra_package_imports(tree: ast.AST, cur_path: str, package: str,
 
 def _resolve_import_from(node: ast.ImportFrom, cur_path: str, package: str,
                          allowed_set: Set[str]) -> List[str]:
-    cur_pkg = cur_path[:-3].split("/")[:-1]
-    if node.level > 0:
-        up = node.level - 1
-        if up > len(cur_pkg):
-            return []
-        base_parts = cur_pkg[:len(cur_pkg) - up]
-        mod_parts = base_parts + (node.module.split(".") if node.module else [])
-    else:
-        if not node.module:
-            return []
-        mod_parts = node.module.split(".")
-    prefix = package + "/"
+    mod_parts = _import_from_base_parts(node, cur_path)
+    if mod_parts is None:
+        return []
     candidates: List[str] = []
     extras: List[List[str]] = [[]] + [
         [a.name] for a in node.names if a.name != "*"
     ]
     for extra in extras:
-        parts = mod_parts + extra
-        if not parts:
-            continue
-        stem = "/".join(parts)
-        for path in (f"{stem}.py", f"{stem}/__init__.py"):
-            if path.startswith(prefix) and path in allowed_set and path not in candidates:
+        for path in _allowed_module_paths(mod_parts + extra, package, allowed_set):
+            if path not in candidates:
                 candidates.append(path)
     return candidates
 
@@ -346,17 +650,39 @@ def _resolve_import(node: ast.Import, package: str, allowed_set: Set[str]) -> Li
     return candidates
 
 
-def _imported_modules(source: str) -> List[str]:
-    """The vLLM model modules a file imports from (`vllm.model_executor.models.x`,
-    `vllm.models.x...`), as registry-style module names."""
-    out = []
+def _imported_modules(source: str,
+                      tree_paths: frozenset[str] = frozenset()) -> List[Tuple[str, str]]:
+    """The `(module, symbol)` pairs a file imports from another vLLM model
+    module (`vllm.model_executor.models.x` or `vllm.models.x...`), as
+    registry-style module names plus imported symbol (`""` for wildcards or
+    bare module imports so `_resolve_module_paths` falls back conservatively)."""
+    out: List[Tuple[str, str]] = []
     prefix = "vllm.model_executor.models."
-    for node in ast.walk(ast.parse(source)):
+    for node in _walk_semantic_ast(ast.parse(source)):
         if isinstance(node, ast.ImportFrom) and node.module:
             if node.module.startswith(prefix):
-                out.append(node.module[len(prefix):])
+                mod = node.module[len(prefix):]
+                out.extend((mod, "" if alias.name == "*" else alias.name)
+                           for alias in node.names)
+            elif node.module == "vllm.model_executor.models":
+                out.extend((alias.name, "")
+                           for alias in node.names if alias.name != "*")
             elif node.module.startswith("vllm.models."):
-                out.append(node.module)
+                base_dir = node.module.replace(".", "/")
+                for alias in node.names:
+                    if alias.name == "*":
+                        out.append((node.module, ""))
+                    elif (f"{base_dir}/{alias.name}.py" in tree_paths
+                          or f"{base_dir}/{alias.name}/__init__.py" in tree_paths):
+                        out.append((f"{node.module}.{alias.name}", ""))
+                    else:
+                        out.append((node.module, alias.name))
+        elif isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.startswith(prefix):
+                    out.append((alias.name[len(prefix):], ""))
+                elif alias.name.startswith("vllm.models."):
+                    out.append((alias.name, ""))
     return out
 
 
@@ -471,6 +797,6 @@ def _cache_path(commit: str, path: str) -> Path:
 
 def _write(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp = path.with_suffix(f"{path.suffix}.{threading.get_ident()}.tmp")
     tmp.write_text(text, encoding="utf-8")
     tmp.replace(path)

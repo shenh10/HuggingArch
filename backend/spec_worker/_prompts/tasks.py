@@ -934,6 +934,7 @@ def prepare_generate_prompt(model_id: str, *, target: DescribeTarget,
         "prefetch_logs": build_prefetch_logs(meta),
         "snapshot_data": meta.get("_snapshot_data"),
         "target_root": target_root,
+        "vllm_source_status": meta.get("_vllm_source_result"),
     }
 
 
@@ -983,6 +984,7 @@ def prepare_refine_prompt(
         "prefetch_logs": build_prefetch_logs(meta),
         "snapshot_data": meta.get("_snapshot_data"),
         "target_root": target_root,
+        "vllm_source_status": meta.get("_vllm_source_result"),
         # Formal proposals live outside the serving view. Carrying the seed
         # bundle through publish lets a no-edit refine round-trip them.
         "seed_bundle": seed_bundle,

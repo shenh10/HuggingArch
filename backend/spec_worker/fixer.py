@@ -109,7 +109,9 @@ def prepare_fix(model_id: str, *, record_id: str, fixer_id: str,
         validate_result = validate_report(model_id, None, target_root)
     except Exception as e:  # deterministic validator is best-effort evidence
         logger.warning(f"fix: validate CLI failed for {model_id}: {e}")
-    facts = SnapshotFacts.from_run(meta.get("_snapshot_data"), source_files)
+    vllm_status = meta.get("_vllm_source_result")
+    facts = SnapshotFacts.from_run(
+        meta.get("_snapshot_data"), source_files, vllm_status=vllm_status)
     order = order.plus_refusals(
         bundle.errors if isinstance(bundle, BlockedBundle) else ())
     if not order:
@@ -134,6 +136,7 @@ def prepare_fix(model_id: str, *, record_id: str, fixer_id: str,
         "target": target,
         "snapshot_data": meta.get("_snapshot_data"),
         "target_root": target_root,
+        "vllm_source_status": vllm_status,
         # The overlay is seeded, so a correct no-edit run judges the existing
         # spec rather than reporting "nothing produced" (see _verify_spec_output).
         "seeded_spec": True,

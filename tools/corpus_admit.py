@@ -539,12 +539,22 @@ def carry_main(argv: Sequence[str]) -> int:
     return 1 if problems else 0
 
 
+class VllmStageError(RuntimeError):
+    """Fetching vLLM's source failed; abort staging rather than silently
+    omitting vLLM and letting `Oracle` degrade to `ReferenceSplit`."""
+
+    def __init__(self, message: str, failure: Any) -> None:
+        super().__init__(message)
+        self.failure = failure
+
+
 def stage_sources(argv: Sequence[str]) -> List[Path]:
     """Stage every framework source that can decide the split for the model
     the arguments name, under the cache dir, each with the manifest
-    `FrameworkSplit.read` reads. Empty when the model has no snapshot; a
-    source that cannot be read is simply absent, and a stack no staged source
-    settles waits on a person."""
+    `FrameworkSplit.read` reads. Empty when the model has no snapshot; raises
+    `VllmStageError` when vLLM returns `FetchFailed` so a transient fetch
+    error is never silently treated as `NotInVllm`."""
+    from backend.hf.vllm_source import FetchFailed
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("model_id")
     parser.add_argument("--cache-dir", type=Path, required=True)
@@ -552,21 +562,28 @@ def stage_sources(argv: Sequence[str]) -> List[Path]:
     model = CorpusModel(args.model_id.replace("/", "__", 1))
     if not model.path.exists():
         return []
-    staged = {VllmSplit.kind: stage_vllm(model, args.cache_dir),
+    vllm = stage_vllm(model, args.cache_dir)
+    if isinstance(vllm, FetchFailed):
+        raise VllmStageError(
+            f"vLLM source fetch failed for {model.model_id}: {vllm.reason}",
+            failure=vllm,
+        )
+    staged = {VllmSplit.kind: vllm if isinstance(vllm, Path) else None,
               ReferenceSplit.kind: stage_reference(model, args.cache_dir)}
     return [staged[kind] for kind in SOURCE_KINDS if staged.get(kind) is not None]
 
 
-def stage_vllm(model: CorpusModel, cache_dir: Path) -> Optional[Path]:
-    """vLLM's files for the model, at their path in the vLLM repo; None when
-    vLLM has none of the model's architectures or cannot be read."""
-    from backend.hf.vllm_source import FetchFailed, VllmModelSource
+def stage_vllm(model: CorpusModel, cache_dir: Path) -> Any:
+    """vLLM's files for the model, at their path in the vLLM repo; preserves
+    `NotInVllm` and `FetchFailed` explicitly instead of folding them to `None`."""
+    from backend.hf.vllm_source import FetchFailed, NotInVllm, VllmModelSource
     source = VllmModelSource.for_config(model.config)
-    if not isinstance(source, VllmModelSource):
-        if isinstance(source, FetchFailed):
-            print(f"[stage_vllm] warning: {model.model_id}: {source.reason}",
-                  file=sys.stderr)
-        return None
+    if isinstance(source, FetchFailed):
+        print(f"[stage_vllm] error: {model.model_id}: {source.reason}",
+              file=sys.stderr)
+        return source
+    if isinstance(source, NotInVllm):
+        return source
     return stage_files(
         cache_dir / VllmSplit.kind / source.commit / model.stem,
         [(f["path"], f["text"]) for f in source.files],
@@ -618,8 +635,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         if "--framework-source" not in argv and argv[:1] not in (["verify"], ["carry"]):
             # A framework's files may be read over the network, which the
             # pinned run does not have; staged here, read there.
-            for staged in stage_sources(argv):
-                argv += ["--framework-source", str(staged)]
+            try:
+                for staged in stage_sources(argv):
+                    argv += ["--framework-source", str(staged)]
+            except VllmStageError as exc:
+                print(f"[corpus_admit] {exc}", file=sys.stderr)
+                return 1
         return subprocess.run([sys.executable, "-m", "tools.corpus_admit", *argv],
                               cwd=ROOT, env=pinned_environment(), check=False).returncode
     if argv[:1] == ["verify"]:
