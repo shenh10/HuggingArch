@@ -200,3 +200,21 @@ def collective_schedule(name: str) -> str:
     `"point_to_point"` (one hop between two members) or `""` (also `""`
     for a name that is not a primitive)."""
     return OP_REGISTRY[name].collective_schedule if name in OP_REGISTRY else ""
+
+
+def reduces_to_every_rank(name: str) -> bool:
+    """Whether this collective both REDUCES what its members hold and leaves
+    the result on every one of them.
+
+    `reduction` and `output_is_replicated` together, which today is the
+    all-reduce and is exactly why it costs two phases — a reduce-scatter
+    then an all-gather (Rabenseifner) — in bandwidth coefficient and in
+    latency hops alike. Asked of the declarations rather than matched
+    against `"all_reduce"`: a second collective declaring both (a
+    hierarchical all-reduce registered as its own op) would silently take
+    one phase's price, and that is the same narrowing `op == "concat"`
+    made when `kv_stream_concat` was registered beside it.
+    """
+    spec = OP_REGISTRY.get(name)
+    return (spec is not None and spec.is_comm_op and bool(spec.reduction)
+            and spec.output_is_replicated)

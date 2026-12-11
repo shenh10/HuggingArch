@@ -31,7 +31,8 @@ from dataclasses import dataclass
 from fractions import Fraction
 from typing import Any, Callable, Dict, Mapping, Optional, Tuple
 
-from backend.arch.ops import OP_REGISTRY, collective_schedule
+from backend.arch.ops import (OP_REGISTRY, collective_schedule,
+                              reduces_to_every_rank)
 
 #: The collectives, read off the registry's `is_comm_op` flag rather than
 #: spelled out again here: the registration is where an op says what it is.
@@ -238,7 +239,7 @@ def ring_factor(op: str, world: int,
     if fanout is not None:
         return float(fanout.remote_factor(n))
     factor = (n - 1) / n
-    if op == "all_reduce":
+    if reduces_to_every_rank(op):
         factor *= 2.0
     return factor
 
@@ -260,7 +261,7 @@ def latency_hops(op: str, world: int) -> int:
     if collective_schedule(op) == "point_to_point":
         return 1
     rounds = math.ceil(math.log2(n))
-    return 2 * rounds if op == "all_reduce" else rounds
+    return 2 * rounds if reduces_to_every_rank(op) else rounds
 
 
 #: What one stage of a collective algorithm is, as a reader draws it: a
@@ -426,7 +427,7 @@ def ring_factor_symbolic(op: str, world: Optional[int] = None, *,
     all-reduce)."""
     if collective_schedule(op) == "point_to_point":
         return "1"
-    doubled = op == "all_reduce"
+    doubled = reduces_to_every_rank(op)
     if world is None:
         return f"2*({symbol}-1)/{symbol}" if doubled else f"({symbol}-1)/{symbol}"
     n = int(world)
