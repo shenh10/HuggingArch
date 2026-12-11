@@ -499,11 +499,13 @@ _CANONICAL_DIMS: Dict[str, Any] = {
         # Hyper-Connections (V4-Pro): n_hidden_copies is the parallel-copy
         # count (hc_mult); d_hc_mix = (2+n_hidden_copies)·n_hidden_copies.
         "n_hidden_copies", "d_hc_mix",
-        # Speculative-draft row counts: the rows a draft step's index builder
-        # reads from the target step's snapshot, and the rows it emits —
-        # one per draft query. Both are the op's own slot names; the call
-        # site binds the model's symbols to them.
-        "target_rows", "draft_rows",
+        # Row counts an op names itself, where the call site binds the
+        # model's symbol to the slot: `rows` is the rows a scatter's second
+        # operand carries (as many as the placeholders it fills), and the
+        # speculative-draft pair is the rows a draft step's index builder
+        # reads from the target step's snapshot and the rows it emits, one
+        # per draft query.
+        "rows", "target_rows", "draft_rows",
         # Misc
         "rope_inv_freq_len", "flash_kv_shards", "n_zero_experts",
     )

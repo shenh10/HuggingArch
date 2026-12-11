@@ -34,6 +34,7 @@ from backend.arch.eval.flops import (
 )
 from backend.arch.axis_propagation import compute_shape_out
 from backend.arch.ops import OP_REGISTRY
+from backend.arch.ops_base import _derive_display
 
 
 @dataclass(frozen=True)
@@ -430,11 +431,20 @@ class TestEveryOpFormulaNamesRegisteredSlots(unittest.TestCase):
     `combine`, `conv2d`, and the two added for Inkling-2 / Hy4). It raises
     now; this asks the whole registry at once, which is the reading the table
     itself gets.
+
+    Asked of the LAMBDA, not of `spec.flops_expr`: that property returns a
+    declared override without ever deriving, so a formula naming an
+    unregistered slot stayed invisible behind one — `scatter_rows_add` read
+    `d["rows"]` with `rows` unregistered and the override `B*rows*dim` in
+    front of it. An override is a display choice (`parameter_tensor` prints
+    `∏ shape` where the derivation says `1`), and this invariant is about the
+    lambda's names, so it has to reach past the choice.
     """
 
     def test_no_registered_op_has_an_empty_derived_formula(self):
         for name, spec in sorted(OP_REGISTRY.items()):
-            if spec.flops_fn is not None:
-                self.assertTrue(spec.flops_expr, f"{name}: flops")
-            if spec.params_fn is not None:
-                self.assertTrue(spec.params_expr, f"{name}: params")
+            for which, fn in (("flops", spec.flops_fn),
+                              ("params", spec.params_fn)):
+                if fn is None:
+                    continue
+                self.assertTrue(_derive_display(fn), f"{name}: {which}")

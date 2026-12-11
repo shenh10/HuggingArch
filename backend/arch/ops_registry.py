@@ -1392,7 +1392,7 @@ _SCATTER_ROWS_LAYOUT = (
     "placement is refused.")
 
 
-def _scatter_rows_op(name: str, flops_fn, flops_expr: str, formula: str,
+def _scatter_rows_op(name: str, flops_fn, formula: str,
                      description: str) -> None:
     register_op(OpSpec(name,
         # Where v's row n lands depends on where the n-th placeholder falls in
@@ -1402,9 +1402,6 @@ def _scatter_rows_op(name: str, flops_fn, flops_expr: str, formula: str,
         # handler settles them (see `_SCATTER_ROWS_LAYOUT`).
         couples_on=(),
         flops_fn=flops_fn,
-        # `rows` is the op's own slot, bound by the arriving `v`; the
-        # canonical display symbols do not carry it.
-        flops_expr_override=flops_expr,
         params_fn=_zero,
         shape_in=(("B", "s_ctx", "dim"), ("B", "rows", "dim")),
         shape_out=("B", "s_ctx", "dim"),
@@ -1420,14 +1417,14 @@ def _scatter_rows_op(name: str, flops_fn, flops_expr: str, formula: str,
 
 
 _scatter_rows_op(
-    "scatter_rows_replace", _zero, "0",
+    "scatter_rows_replace", _zero,
     "y = x;  y[b, p_n] = v[b, n]   (p_n: n-th placeholder of x[b])",
     "Overwrite the placeholder rows of x with the rows of v "
     "(HF `masked_scatter`). Zero FLOPs; bytes read x, read v, write y.")
 
 _scatter_rows_op(
     "scatter_rows_add",
-    lambda d: d["B"] * d["rows"] * d["dim"], "B*rows*dim",
+    lambda d: d["B"] * d["rows"] * d["dim"],
     "y = x;  y[b, p_n] += v[b, n]   (p_n: n-th placeholder of x[b])",
     "Add the rows of v onto the placeholder rows of x "
     "(Qwen3-VL DeepStack). B·N·D FLOPs; bytes read x, read v, write y.")
