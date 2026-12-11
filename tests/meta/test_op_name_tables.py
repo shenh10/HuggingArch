@@ -130,26 +130,59 @@ class TestOpNameTablesRegister(unittest.TestCase):
 
     def test_the_scan_finds_a_table_that_hides_itself(self):
         """The check's own judgement, on source it is handed rather than on
-        the tree: a bare dict of op names is found, a dict of anything else
-        is not, and a registered one is not."""
+        the tree: a bare dict of op names is caught, a dict of anything else
+        is not, and a registered one is let through.
+
+        The last case is the one worth writing down: the gate's green run
+        over the repo exercises only the ALLOW path (every shipped table is
+        registered), so without a case here nothing would notice if
+        `declared()` started returning True for everything — the gate would
+        read green for the same reason a deleted gate does.
+        """
         found = {}
 
         def scan(source: str) -> List[List[str]]:
+            """The scan body, with the same allow path the repo walk uses."""
             tree = ast.parse(source)
+            parent = {}
+
+            def link(node: ast.AST) -> None:
+                for child in ast.iter_child_nodes(node):
+                    parent[child] = node
+                    link(child)
+
+            link(tree)
+
+            def declared(node: ast.AST) -> bool:
+                here = parent.get(node)
+                while here is not None:
+                    if isinstance(here, ast.Call) \
+                            and ast.unparse(here.func) in REGISTRARS:
+                        return True
+                    here = parent.get(here)
+                return False
+
             out = []
             for node in ast.walk(tree):
                 names = _literal_strings(node)
                 if names and len(names) >= 2 \
-                        and all(n in OP_REGISTRY for n in names):
+                        and all(n in OP_REGISTRY for n in names) \
+                        and not declared(node):
                     out.append(sorted(names))
             return out
 
         found["bare"] = scan('X = {"linear": 1, "rmsnorm": 2}')
         found["not ops"] = scan('X = {"alpha": 1, "beta": 2}')
         found["mixed"] = scan('X = {"linear": 1, key: 2}')
+        found["registered"] = scan(
+            'X = op_keyed({"linear": 1, "rmsnorm": 2}, covers=RULE)')
+        found["spread in a registered one"] = scan(
+            'X = op_keyed({**{"linear": 1, "rmsnorm": 2}}, covers=RULE)')
         self.assertEqual(found["bare"], [["linear", "rmsnorm"]])
         self.assertEqual(found["not ops"], [])
         self.assertEqual(found["mixed"], [])
+        self.assertEqual(found["registered"], [])
+        self.assertEqual(found["spread in a registered one"], [])
 
 
 if __name__ == "__main__":

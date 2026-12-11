@@ -146,8 +146,22 @@ def _dm_view_split(node, r_in0, rout) -> List[DimSource]:
     # the split axis; a ragged tail is the call site's explicit `slice`,
     # never rounding here.
     factors = [k for k in node.dims_raw if k != "in"]
-    if len(factors) < 2:
+    if not factors:
+        # No `dims:` at all is the shape PROBE's call (`ShapeProbe.probe()`
+        # asks what this op does to a rank, not to a node), and the attention
+        # split is the answer that makes the probe's rank come out right.
         factors = ["n_heads", "d_head"]
+    elif len(factors) != 2:
+        # One name or three is a call site that MEANT to name the factors and
+        # named them wrong; reading it as "none given" would hand it the
+        # attention default and a wrong axis name downstream. The op's
+        # `call_site_dims_contract` refuses this when the spec is loaded, so
+        # reaching here means a node was built past that door.
+        raise ValueError(
+            f"view_split names {len(factors)} factor(s) "
+            f"({', '.join(repr(k) for k in factors)}); it cuts one axis into "
+            f"exactly two and takes both names from its `dims:`, in authored "
+            f"order")
     if node.axis is None:
         raise ValueError("view_split declares no `axis:`")
     ax = _norm(node.axis, r_in0)

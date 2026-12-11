@@ -96,7 +96,8 @@ class TestDeclaredOpNames(unittest.TestCase):
         probe = Declared(
             module="test", label="PROBE", names=frozenset({"linear"}),
             rule=membership_is("ops with a weight",
-                               lambda name, spec: bool(spec.has_weight())))
+                               lambda name, spec: bool(spec.has_weight())),
+            source=(__file__, 0))
         declared.append(probe)
         try:
             complaints = verify_all().get("test.PROBE", [])
@@ -124,12 +125,22 @@ class TestDeclaredOpNames(unittest.TestCase):
         self.assertIn("backend.arch.layout.propagation._HANDLERS", both)
         self.assertIn("backend.arch.layout.axis_use.AXIS_USE", both)
 
-    def test_a_rule_that_binds_in_neither_direction_is_refused(self):
-        """The escape hatch, closed at the door."""
-        from backend.arch.op_names import Rule, op_names
+    def test_a_rule_that_binds_in_neither_direction_cannot_be_written(self):
+        """The escape hatch, gone rather than guarded.
 
-        with self.assertRaisesRegex(TypeError, "at least one direction"):
-            op_names("linear", covers=Rule("absence is fine, trust me"))
+        A `Rule` is one predicate plus a `Bound`, both required, so "a rule
+        that binds nowhere" is not a value this module can hold — the
+        refusal is the language's, which is one fewer check to keep.
+        """
+        from backend.arch.op_names import Bound, Rule
+
+        with self.assertRaises(TypeError):
+            Rule("absence is fine, trust me")
+        self.assertEqual(
+            [b for b in Bound if Rule("why", lambda n, s: True, b).must_name
+             is None and Rule("why", lambda n, s: True, b).only_names is None],
+            [], "a Bound member that binds in neither direction is the "
+                "escape hatch wearing an enum")
 
     def test_a_rule_that_selects_no_op_is_reported(self):
         """The escape hatch's second form: a predicate that cannot select
@@ -142,7 +153,8 @@ class TestDeclaredOpNames(unittest.TestCase):
         probe = Declared(
             module="test", label="VACUOUS", names=frozenset({"linear"}),
             rule=must_cover("no op is ever this",
-                            lambda name, spec: False))
+                            lambda name, spec: False),
+            source=(__file__, 0))
         declared.append(probe)
         try:
             complaints = verify_all().get("test.VACUOUS", [])

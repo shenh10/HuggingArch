@@ -32,9 +32,19 @@ and a sentence nothing evaluates cannot be wrong. The one that was wrong —
 `_CALL_SITE_DIMS`'s "an op not named here puts no requirement on a call site's
 `dims:`" — stayed wrong for as long as it was only a sentence, while
 `view_split`'s DimMap read those very `dims:` and a stray `out:` there became
-the name of its outer axis. So a rule with neither bound is refused at
-registration, and a `must_name` that selects no registered op is reported: a
-claim about nothing is the same escape hatch wearing a predicate.
+the name of its outer axis. So a `Rule` is ONE predicate plus a direction
+(`Bound`), which leaves no way to write a rule that binds nowhere — not a
+refusal at registration but an unrepresentable state — and a `must_name`
+that selects no registered op is reported: a claim about nothing is the same
+escape hatch wearing a predicate.
+
+One thing the check cannot do is judge a set whose MEMBERS the rule already
+generated: `_TENSOR_MATH_OPS` is spelled as a comprehension over the very
+predicate it is checked against, so it agrees by construction and the check
+is only asserting that a comprehension ran. That is the right form — nothing
+to drift — but it is not evidence, so `inventory()` marks those sets
+`derived` by reading the registration's own source, and a reviewer counting
+checked sets does not count them as checks.
 
 Verification is deferred rather than done at construction because the universe
 is not fully known at import time: primitives come from `ops.OP_REGISTRY`,
@@ -45,7 +55,9 @@ from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
 from backend.code_trace.memo import memoize
+import ast
 import dataclasses
+import enum
 import inspect
 import linecache
 from pathlib import Path
@@ -55,16 +67,43 @@ from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 Covers = Callable[[str, Any], bool]
 
 
+class Bound(enum.Enum):
+    """Which way a rule can be contradicted — one predicate, three readings.
+
+    `EXACTLY` both ways; `AT_LEAST` only "an op the rule covers is missing";
+    `AT_MOST` only "a name the rule does not cover is here".
+    """
+    EXACTLY = "must_name+only_names"
+    AT_LEAST = "must_name"
+    AT_MOST = "only_names"
+
+
 @dataclasses.dataclass(frozen=True)
 class Rule:
     """What a set of op names claims about the registry.
 
-    `why` is the sentence a reviewer reads. `must_name` and `only_names` are
-    the two directions it can be contradicted in; a rule states at least one.
+    `why` is the sentence a reviewer reads, `covers` the predicate over the
+    registry, `bound` which direction(s) it is checked in. ONE predicate and
+    one direction, rather than two optional predicate slots, so that "a rule
+    binding in no direction" — the escape hatch this module exists to
+    remove — cannot be written down: both fields are required, and the
+    direction is an enum with no empty member.
     """
     why: str
-    must_name: Optional[Covers] = None
-    only_names: Optional[Covers] = None
+    covers: Covers
+    bound: Bound
+
+    @property
+    def must_name(self) -> Optional[Covers]:
+        """The lower bound, or None if this rule does not claim one."""
+        return (self.covers if self.bound in (Bound.EXACTLY, Bound.AT_LEAST)
+                else None)
+
+    @property
+    def only_names(self) -> Optional[Covers]:
+        """The upper bound, or None if this rule does not claim one."""
+        return (self.covers if self.bound in (Bound.EXACTLY, Bound.AT_MOST)
+                else None)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -74,10 +113,23 @@ class Declared:
     label: str
     names: FrozenSet[str]
     rule: Rule
+    #: The file and line the registration was written at, kept so
+    #: `inventory()` can read HOW the names were spelled.
+    source: Tuple[str, int]
 
     @property
     def where(self) -> str:
         return f"{self.module}.{self.label}"
+
+    @property
+    def derived(self) -> bool:
+        """Whether the registration COMPUTES its names rather than typing
+        them, so the rule generated them and cannot contradict them.
+
+        Read off the source rather than declared, because a flag saying "I
+        am derived" is one more thing to keep true.
+        """
+        return _names_are_computed(*self.source)
 
 
 #: Every set declared through `op_names` / `op_keyed`, in import order.
@@ -92,7 +144,7 @@ def membership_is(why: str, rule: Covers) -> Rule:
     (`not never_authored`), the ops `AXIS_USE` must tag are the ops that
     declare a coupled axis and hand the HOW to nobody else.
     """
-    return Rule(why, must_name=rule, only_names=rule)
+    return Rule(why, rule, Bound.EXACTLY)
 
 
 def must_cover(why: str, rule: Covers) -> Rule:
@@ -106,7 +158,7 @@ def must_cover(why: str, rule: Covers) -> Rule:
     because the templates can be right about the axes and wrong about where
     they come from.
     """
-    return Rule(why, must_name=rule)
+    return Rule(why, rule, Bound.AT_LEAST)
 
 
 def may_only_cover(why: str, rule: Covers) -> Rule:
@@ -119,24 +171,58 @@ def may_only_cover(why: str, rule: Covers) -> Rule:
     ops that declare `is_view_op`, while eleven other view ops got no row at
     all) is a patch the fallback should be making.
     """
-    return Rule(why, only_names=rule)
+    return Rule(why, rule, Bound.AT_MOST)
 
 
-def _caller(depth: int = 2) -> Tuple[str, str]:
-    """`(module, label)` of the assignment this was called from.
+def _caller(depth: int = 2) -> Tuple[str, str, Tuple[str, int]]:
+    """`(module, label, (file, line))` of the assignment this was called
+    from.
 
     The label is read off the caller's own source line so a complaint names
-    the constant a reader greps for, rather than only its module.
+    the constant a reader greps for, rather than only its module; the file
+    and line let `Declared.derived` read how the names were spelled.
     """
     frame = inspect.currentframe()
     for _ in range(depth):
         frame = frame.f_back if frame is not None else None
     if frame is None:
-        return "?", "?"
+        return "?", "?", ("?", 0)
     module = frame.f_globals.get("__name__", "?")
-    line = linecache.getline(frame.f_code.co_filename, frame.f_lineno)
+    path, lineno = frame.f_code.co_filename, frame.f_lineno
+    line = linecache.getline(path, lineno)
     label = line.split("=")[0].strip().split(":")[0].strip() if "=" in line else ""
-    return module, (label or "<unnamed>")
+    return module, (label or "<unnamed>"), (path, lineno)
+
+
+@memoize(maxsize=None)
+def _names_are_computed(path: str, lineno: int) -> bool:
+    """Whether the registration at `path:lineno` COMPUTES its names instead
+    of typing them out.
+
+    The second route to "is this set its own rule restated": not what the
+    author says about the set, but what the file says. A comprehension over
+    the registry (`_TENSOR_MATH_OPS`) or a registry reader (`op_labels()`)
+    produces exactly what the rule selects, so the check can only confirm
+    that the comprehension ran — the right form, and not evidence. A typed
+    literal is the case the check has something to say about.
+    """
+    try:
+        tree = ast.parse(Path(path).read_text(encoding="utf-8"))
+    except (OSError, SyntaxError):
+        return False
+    typed = (ast.Dict, ast.Set, ast.List, ast.Tuple)
+    for node in ast.walk(tree):
+        if (not isinstance(node, ast.Call) or node.end_lineno is None
+                or not node.lineno <= lineno <= node.end_lineno
+                or not isinstance(node.func, ast.Name)
+                or node.func.id not in ("op_names", "op_keyed")
+                or not node.args):
+            continue
+        first = node.args[0]
+        if isinstance(first, ast.Starred):
+            first = first.value
+        return not isinstance(first, typed)
+    return False
 
 
 def _register(names: FrozenSet[str], rule: Rule, depth: int) -> None:
@@ -145,16 +231,10 @@ def _register(names: FrozenSet[str], rule: Rule, depth: int) -> None:
             "a set of op names states a Rule — `membership_is(why, rule)`, "
             "`must_cover(why, rule)` or `may_only_cover(why, rule)`, each "
             "rule being `(name, spec) -> bool` over the registry")
-    if rule.must_name is None and rule.only_names is None:
-        raise TypeError(
-            "a Rule binds in at least one direction: `must_name` so an op "
-            "the law misses can go red, `only_names` so a row the "
-            "declarations already generate can. A rule that binds in "
-            "neither is a sentence nothing evaluates")
     if not rule.why or not rule.why.strip():
         raise ValueError("a Rule carries the sentence a reviewer reads")
-    module, label = _caller(depth + 1)
-    _DECLARED.append(Declared(module, label, names, rule))
+    module, label, source = _caller(depth + 1)
+    _DECLARED.append(Declared(module, label, names, rule, source))
 
 
 def op_names(*names: str, covers: Rule) -> FrozenSet[str]:
@@ -332,12 +412,15 @@ def verify_all() -> Dict[str, List[str]]:
 def inventory() -> List[Tuple[str, int, str, str]]:
     """`(where, size, bounds, why)` for every declared set — what a reviewer
     reads to see which laws key themselves by op name, in which directions
-    each one can be contradicted, and on what claim."""
+    each one can be contradicted, and on what claim.
+
+    A set whose names the rule itself generated reads `derived`, not a pair
+    of bounds: its agreement is a tautology, and counting it as a checked
+    set overstates what is checked.
+    """
     return [
         (entry.where, len(entry.names),
-         "+".join(filter(None, (
-             "must_name" if entry.rule.must_name is not None else "",
-             "only_names" if entry.rule.only_names is not None else ""))),
+         "derived" if entry.derived else entry.rule.bound.value,
          entry.rule.why)
         for entry in _DECLARED
     ]
