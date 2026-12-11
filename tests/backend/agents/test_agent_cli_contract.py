@@ -4,6 +4,12 @@ Workspace is Popen cwd (and HOME/TMPDIR/HA_SPEC_OVERLAY_DIR). Resume argv
 must only use flags the installed CLI's `--help` actually lists.
 Dockerfile pins (`CODEX_VERSION`, `KIMI_VERSION`) are the production
 target; the live `--help` check runs against whatever binary is on PATH.
+
+Every live call here asks the CLI's own help or argument validation, so it
+answers from the installed binary without sending a prompt. The one check
+that needs the prompt path is marked `regression` and says why where it
+stands: its subject moves only when the version pin moves, and it is slow
+enough that machine load decided whether it passed.
 """
 from __future__ import annotations
 
@@ -159,13 +165,55 @@ def test_installed_kimi_help_matches_spawn_resume_argv():
     assert "--work-dir" not in flags
     assert "-r" not in flags
 
+    # `--session` names a session to RESUME rather than one to create, which
+    # is what `spawn_resume` leans on. Asked of the CLI's own argument
+    # validation, which refuses to combine the resume selector with the
+    # new-session options: it answers before any prompt is sent, so this
+    # costs one startup and no model call.
+    combined = _run_cli([
+        "kimi", "--agent", "ha-contract-no-such-agent",
+        "--session", "ha-contract-missing-session",
+        "-p", "hi", "--output-format", "text",
+    ])
+    combined_text = combined.stdout + combined.stderr
+    assert combined.returncode != 0, (
+        f"kimi combined --agent with --session ({version_text}; pin {pin}): "
+        f"{combined_text[-500:]}"
+    )
+    assert "--session" in combined_text and "--agent" in combined_text, (
+        f"--session is not the resume selector `--agent` excludes "
+        f"({version_text}; pin {pin}): {combined_text[-500:]}"
+    )
+
+
+@pytest.mark.regression
+@pytest.mark.skipif(shutil.which("kimi") is None, reason="kimi CLI not installed")
+def test_installed_kimi_refuses_an_unknown_session() -> None:
+    """A session id the CLI does not know is refused, not quietly created.
+
+    This is the half of the resume contract that only the prompt path can
+    answer, and the prompt path costs a full CLI startup — 22 s unloaded,
+    82 s on a box running a parallel suite, against a 60 s timeout. In the
+    push gate that made every push depend on how busy the machine was, while
+    the fact under test changes only when `KIMI_VERSION` moves. So it lives
+    with the version pin instead: run it with `-m regression` when the pin
+    changes. The flag-level half above stays in the push set, where it is
+    local, deterministic and quick.
+    """
+    pin = _dockerfile_pin("KIMI_VERSION")
+    version = _run_cli(["kimi", "--version"])
+    version_text = (version.stdout + version.stderr).strip().splitlines()[-1]
+
     missing = _run_cli([
         "kimi", "-p", "hi", "--output-format", "text",
         "--session", "ha-contract-missing-session",
-    ], timeout=60)
+    ], timeout=180)
     missing_text = missing.stdout + missing.stderr
-    assert missing.returncode != 0
-    assert "not found" in missing_text.lower() or "session" in missing_text.lower(), (
-        f"--session was not treated as resume ({version_text}; pin {pin}): "
+    assert missing.returncode != 0, (
+        f"an unknown session id was accepted ({version_text}; pin {pin}): "
         f"{missing_text[-500:]}"
+    )
+    assert "not found" in missing_text.lower(), (
+        f"an unknown session id was not refused as missing ({version_text}; "
+        f"pin {pin}): {missing_text[-500:]}"
     )
