@@ -20,7 +20,7 @@ import logging
 from backend.agents.base import AGENT_PYTHON
 from backend.custom_id import is_custom_id, model_path as _custom_path, strip_prefix
 from backend.hf.metadata import format_header
-from backend.hf.vllm_source import VllmModelSource
+from backend.hf.vllm_source import FetchFailed, VllmModelSource
 
 from .system import build_system_prompt, forward_alignment_doc, source_files_section
 from ..overlay import _safe, overlay_models_dir, stage_forward_source, stage_vllm_source
@@ -89,10 +89,13 @@ def _stage_source(target_root: str | None, model_id: str, meta: dict) -> list[st
     # files do not run (an MTP head transformers drops on load). Optional:
     # a run without it still has its modeling source.
     vllm = VllmModelSource.for_config(snap.get("config") or {})
-    if vllm is not None:
+    meta["_vllm_source_result"] = vllm
+    if isinstance(vllm, VllmModelSource):
         logger.info("staged vLLM %s source for %s: %s", vllm.commit[:12], model_id,
                     ", ".join(vllm.architectures))
         staged += stage_vllm_source(target_root, vllm.files)
+    elif isinstance(vllm, FetchFailed):
+        logger.warning("vLLM source fetch failed for %s: %s", model_id, vllm.reason)
     return staged
 
 

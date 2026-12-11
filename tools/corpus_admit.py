@@ -560,9 +560,12 @@ def stage_sources(argv: Sequence[str]) -> List[Path]:
 def stage_vllm(model: CorpusModel, cache_dir: Path) -> Optional[Path]:
     """vLLM's files for the model, at their path in the vLLM repo; None when
     vLLM has none of the model's architectures or cannot be read."""
-    from backend.hf.vllm_source import VllmModelSource
+    from backend.hf.vllm_source import FetchFailed, VllmModelSource
     source = VllmModelSource.for_config(model.config)
-    if source is None:
+    if not isinstance(source, VllmModelSource):
+        if isinstance(source, FetchFailed):
+            print(f"[stage_vllm] warning: {model.model_id}: {source.reason}",
+                  file=sys.stderr)
         return None
     return stage_files(
         cache_dir / VllmSplit.kind / source.commit / model.stem,
