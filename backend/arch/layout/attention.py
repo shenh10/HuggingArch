@@ -17,7 +17,7 @@ from backend.arch.eval.dim import names_of, require_equal, value_of
 from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.eval.transition import InputRequirements, KernelGeometry
 
-from .axis_use import AXIS_USE, hold_coupled_whole
+from .axis_use import ATTENTION_KERNEL, AXIS_USE, hold_coupled_whole, plan_seam
 from .edge import EdgeState
 from .groups import same
 from .layout import (
@@ -29,6 +29,17 @@ from .layout import (
 )
 from .transfer_table import CONTRACT, transfer
 from .value import ONLINE_ATTENTION
+
+#: The head-repartition seam's interior geometry, which belongs to the PLAN
+#: and to no op: on a `[B, H, rows, D]` operand the resident sequence cut
+#: leaves `INTERIOR_ROWS_AXIS` and joins `INTERIOR_HEAD_AXIS` in one
+#: all_to_all. `AttentionPlan.interior` produces that placement,
+#: `is_ulysses_entry` prices it and `head_repartition_constraints` solves for
+#: the degrees it accepts; the two positions are stated here once instead of
+#: spelled at each of them.
+INTERIOR_HEAD_AXIS = 1
+INTERIOR_ROWS_AXIS = 2
+
 
 class AttentionForm(str, Enum):
     """What the attention kernel does when a sequence world is live."""
@@ -111,6 +122,33 @@ def head_extents(node: Any, in_shapes: Sequence[Any],
             "shapes")
     return (int(value_of(in_shapes[0][1])),
             int(value_of(in_shapes[1][1])))
+
+def enter_kernel_interior(rule: LayoutPropagation, node: Any,
+                          input_index: int, state: EdgeState,
+                          in_shapes: Sequence[Any], what: str) -> EdgeState:
+    """Place one operand in the attention kernel's interior form.
+
+    The seam has one reader. The op declares that this operand's rows are the
+    kernel plan's, and the same declaration says whether rows too few to
+    repartition may be gathered instead of dividing (`axis_use.plan_seam`:
+    the keys a query attends may be replicated, the queries themselves may
+    not, because that would duplicate the work). A law that called `interior`
+    with a gather flag of its own would be restating the half of that
+    declaration nothing checks.
+    """
+    gather = plan_seam(node, input_index, ATTENTION_KERNEL,
+                       head_axis=INTERIOR_HEAD_AXIS,
+                       rows_axis=INTERIOR_ROWS_AXIS)
+    if gather is None:
+        raise ValueError(
+            f"{node.display_path}: input {input_index} is placed in the "
+            f"attention kernel's interior, but {node.op} declares no "
+            "plan-owned axis at the rows the plan repartitions")
+    return rule.attention.interior(
+        node, state,
+        int(value_of(in_shapes[input_index][INTERIOR_HEAD_AXIS])),
+        what, gather_if_too_few=gather)
+
 
 def normalized_attention_scores(rule: LayoutPropagation, node: Any, state: EdgeState) -> EdgeState:
     """Apply the active attention plan's softmax-axis requirement."""
@@ -204,17 +242,24 @@ def relative_distance_bias(rule: LayoutPropagation, node: Any,
     repartition (Ulysses) the plan moves the score matrix's cut off the query
     rows and onto the heads at the kernel's entry, and a bias that passed its
     query cut through would be added to a matrix cut on a different axis —
-    which is not a wrong number, it is two layouts that do not tile, and it
-    is why this law asks the plan instead of passing through. Measured on
-    Inkling-2-Small's windowed layer under cp=2 (`ulysses`, prefill): the
-    score arrived cut on heads, the bias on queries.
+    which is not a wrong number, it is two layouts that do not tile.
+    Measured on Inkling-2-Small's windowed layer at tp=2 and tp=8 with cp=2
+    (`ulysses`, prefill): the score arrived cut `Product(tp, cp)` on heads,
+    the operand `Block(tp)`, and the `add` refused the model.
 
-    What it owes on that seam is what the OTHER non-Q/K operand of the same
-    kernel owes — the top-k index list, which `_under_selection` gathers on
-    its query rows (`gather_resident_axis`): a rank serving its head subset
-    needs every query's bias, exactly as it needs every query's indices.
-    Every other form keeps the operand's own batch, head and query
-    placement. Either way the key axis it builds is a new index.
+    So this operand enters the kernel's interior exactly as the kernel's own
+    non-score operands do (`AttentionPlan.interior`): its rows become whole
+    and its heads take the sequence family as an inner cut, one all_to_all —
+    a rank serving a head subset needs every query's bias. Gathering those
+    rows instead (what the top-k index list does, `_under_selection`) does
+    NOT answer the seam: it leaves the head axis the operand's, which is the
+    axis the plan just moved the cut onto. Every other form keeps the
+    operand's own batch, head and query placement. Either way the key axis
+    it builds is a new index.
+
+    Which axes the plan places here is not written down twice: the op
+    declares its rows axis plan-owned and the plan reads that declaration
+    (`axis_use.plan_seam`), the same read that prices the exchange.
     """
     index, state = rule.sole(node, states)
     if state.workload is not None:
@@ -224,8 +269,9 @@ def relative_distance_bias(rule: LayoutPropagation, node: Any,
     state = hold_coupled_whole(rule, node, state, "indexed over",
                                tuple(len(shape) for shape in in_shapes))
     if rule.attention.form == AttentionForm.HEAD_REPARTITION:
-        state = rule.attention.gather_resident_axis(
-            node, state, 2, "the relative-distance bias's query rows")
+        state = enter_kernel_interior(
+            rule, node, index, state, in_shapes,
+            "the relative-distance bias's score rows")
     required = list(states)
     required[index] = state
     return required, EdgeState(
@@ -273,11 +319,19 @@ def token_sink_softmax(rule: LayoutPropagation, node: Any,
             "contract")
     if rule.attention.form == AttentionForm.HEAD_REPARTITION:
         # The plan has moved the matrix's cut off the query rows and onto the
-        # heads, so a rank needs every query's sink for the heads it serves —
-        # and the interior head cut is the kernel's, not this operand's. It
-        # takes the whole per-token sink and slices its own heads out of it:
-        # one gather of the row cut it arrived with, the same row gather the
-        # kernel's index list owes on this seam (`_under_selection`).
+        # heads, so a rank needs every query's sink for the heads it serves.
+        # It takes the whole per-token sink and slices its own heads out of
+        # it, the same row gather the kernel's index list owes on this seam
+        # (`_under_selection`).
+        #
+        # This replicates the HEAD cut as well, which is one all_gather more
+        # than the seam exchange would cost — a rank only needs the heads it
+        # serves. Entering the interior instead is the better form, and it is
+        # not reachable from here yet: this operand is `[B, s_query,
+        # n_heads]`, heads and rows transposed against the `[B, H, rows, D]`
+        # geometry `AttentionPlan.interior` and `is_ulysses_entry` are written
+        # in. The cost it leaves is pessimistic on a `[B, s_query, n_heads]`
+        # tensor, and stated rather than silent.
         sink_need = EdgeState(
             tuple(rule.replicated() for _ in sig.ins[1]), None)
     else:
@@ -538,11 +592,10 @@ def _score_pair(rule: LayoutPropagation, node: Any,
         # The entry exchanges: Q and K are required in their interior
         # forms; each edge's difference is one all_to_all.
         required = [
-            rule.attention.interior(node, query, query_heads, "the query"),
-            rule.attention.interior(
-                node, key, kv_heads, "the key",
-                gather_if_too_few=True,
-            )]
+            enter_kernel_interior(rule, node, 0, query, in_shapes,
+                                  "the query"),
+            enter_kernel_interior(rule, node, 1, key, in_shapes, "the key"),
+        ]
         axes = (query.layout[0], required[0].layout[1],
                 rule.replicated(), rule.replicated())
         return required, EdgeState(
@@ -614,11 +667,11 @@ def attention_apply(rule: LayoutPropagation, node: Any,
         heads(node, exit_head, value_head, query_heads,
                     kv_heads)
         rule.attention.pairing_whole(node, scores.layout[2], "s_query")
-        required = [scores,
-                    rule.attention.interior(
-                        node, value, kv_heads, "the value",
-                        gather_if_too_few=True,
-                    )]
+        required = [
+            scores,
+            enter_kernel_interior(rule, node, 1, value, in_shapes,
+                                  "the value"),
+        ]
         rule.align(node, scores.layout[3], required[1].layout[2],
                       "s_kv")
         axes = (scores.layout[0], exit_head, exit_rows,

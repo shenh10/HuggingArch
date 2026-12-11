@@ -124,7 +124,7 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
                                   'attention_kernel'),
                          's_query': ('separable', '', 'attention_kernel')},
  'swa_attention_score': {'d_head': ('contract', 'sum', ''),
-                         's_kv': ('window', 's_window', ''),
+                         's_kv': ('window', 's_window', 'attention_kernel'),
                          's_query': ('separable', '', 'attention_kernel')},
  'swa_softmax': {'s_attend': ('normalize', 'softmax', 'attention_kernel')},
  'swa_softmax_key0_bias': {'s_attend': ('normalize',
@@ -140,7 +140,7 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
                             's_attend': ('separable', '', 'attention_kernel'),
                             's_query': ('separable', '', 'attention_kernel')},
  'reuse_target_topk_indices': {'in': ('route', '', ''),
-                               'target_rows': ('recurrent', 'state', '')},
+                               'target_rows': ('recurrent', '', '')},
  'topk': {'in': ('normalize', 'topk', '')}}
 
 #: Same pin for the spec-scoped custom ops.
@@ -313,7 +313,7 @@ class TestHoldCoupledWhole(unittest.TestCase):
     def test_index_builder_holds_both_of_its_coupled_axes(self):
         rule = _RecordingRule()
         node = self._node("reuse_target_topk_indices", 3)
-        au.hold_coupled_whole(rule, node, _State(3), "indexed over")
+        au.hold_coupled_whole(rule, node, _State(3), "indexed over", (3,))
         # labels ('B', 'target_rows', 'in'): neither is a plan's, so both the
         # streamed state axis and the arithmetic index axis arrive whole.
         self.assertEqual(rule.held, [1, 2])
@@ -325,6 +325,66 @@ class TestHoldCoupledWhole(unittest.TestCase):
             au.hold_coupled_whole(rule, node, _State(3), "indexed over",
                                   (3,))
         self.assertEqual(rule.held, [])
+
+
+class TestPlanSeam(unittest.TestCase):
+    """Which operands the attention kernel plan places, read off the ops.
+
+    Measured on Inkling-2-Small at tp=2 and tp=8 with cp=2 (`ulysses`,
+    prefill): the bias arrived cut `Block(tp)` on heads against a score cut
+    `Product(tp, cp)`, and the `add` refused the model — "alignment law
+    violated on broadcast output axis 1". Naming the kernel's own score/apply
+    ports here, as a roster, is what left a second producer of the same score
+    matrix outside the seam law.
+    """
+
+    def _node(self, op, rank, ports=1):
+        return _OpNode(
+            op=op, display_path=f"<test>.{op}",
+            out_shape=tuple(range(rank)),
+            inputs_obj=tuple(
+                _ShapeRef(src=ShapeProbe(out_shape=tuple(range(rank))))
+                for _ in range(ports)))
+
+    def _seam(self, op, index, rank=4, ports=1):
+        return au.plan_seam(
+            self._node(op, rank, ports), index, au.ATTENTION_KERNEL,
+            head_axis=1, rows_axis=2)
+
+    def test_a_second_producer_of_the_score_crosses_the_same_seam(self):
+        # `[B, n_heads, s_query, in]`: free heads, plan-owned query rows.
+        # False = those rows are a query length, so they must DIVIDE the
+        # sequence degree rather than gather.
+        self.assertIs(self._seam("relative_distance_bias", 0), False)
+
+    def test_the_kernels_own_operands_answer_as_they_always_did(self):
+        self.assertIs(self._seam("attention_score", 0, ports=2), False)
+        self.assertIs(self._seam("attention_score", 1, ports=2), True)
+        self.assertIs(self._seam("attention_apply", 1, ports=2), True)
+        # A windowed score's keys are the plan's too: the window says WHICH
+        # keys a query attends, not who holds them.
+        self.assertIs(self._seam("swa_attention_score", 1, ports=2), True)
+
+    def test_the_plans_own_joint_output_crosses_nothing(self):
+        # An apply's score matrix carries BOTH pairing axes, so it arrives
+        # already interior — asking it to enter would price an exchange that
+        # does not happen.
+        self.assertIsNone(self._seam("attention_apply", 0, ports=2))
+
+    def test_an_op_that_contracts_its_heads_has_none_to_repartition(self):
+        # The DSA indexer weights its heads together. Reading its rows alone
+        # would make its 64 indexer heads a divisibility constraint on the
+        # sequence degree, which cut DeepSeek-V3.2's legal ulysses degrees
+        # from 128 to 64 while the walk never repartitions that node at all.
+        self.assertIsNone(self._seam("indexer_logits", 0, ports=3))
+
+    def test_a_softmax_passes_its_rows_through(self):
+        # `token_sink_softmax` couples only the axis it normalises, so its
+        # query rows are nobody's plan and the handler leaves them alone.
+        self.assertIsNone(self._seam("token_sink_softmax", 0, ports=2))
+
+    def test_an_op_outside_the_plan_has_no_seam(self):
+        self.assertIsNone(self._seam("rmsnorm", 0))
 
 
 class TestRoutedZoneCorpus(unittest.TestCase):

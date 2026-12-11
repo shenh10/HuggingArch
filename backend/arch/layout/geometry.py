@@ -355,7 +355,8 @@ def index_gather(rule: LayoutPropagation, node: Any,
         raise ValueError(
             f"{node.display_path}: a routed tensor cannot be re-indexed "
             "inside the dispatch/combine zone")
-    state = hold_coupled_whole(rule, node, state, "indexed over")
+    state = hold_coupled_whole(rule, node, state, "indexed over",
+                               tuple(len(shape) for shape in in_shapes))
     states = list(states)
     states[index] = state
     return geometry_from_dim_map(rule, node, states, in_shapes)

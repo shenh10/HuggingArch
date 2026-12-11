@@ -31,6 +31,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, Optional, Tuple
 
+from backend.arch import dims
 from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map,
@@ -54,6 +55,12 @@ RECURRENT = AXIS_USE_RECURRENT
 ROUTE = "route"
 CATEGORIES = (SEPARABLE, CONTRACT, NORMALIZE, WINDOW, RECURRENT, ROUTE)
 assert CATEGORIES == AXIS_USE_CATEGORIES, "one vocabulary, declared in schema"
+
+#: The plan family the attention kernel's axes belong to, spelled once: a tag
+#: writes it to hand an axis over, and `plan_seam` reads it to find the
+#: operands that plan places. A misspelling on either side would read as
+#: "no plan owns this", which is the silent half of the answer.
+ATTENTION_KERNEL = "attention_kernel"
 
 
 #: Contract statistics whose mergeable-summary schema is REGISTERED in the
@@ -122,7 +129,7 @@ _R = AxisUse(ROUTE)
 
 def _w(param, note=""):
     return AxisUse(WINDOW, param, note=note)
-_PAIR = AxisUse(SEPARABLE, plan="attention_kernel",
+_PAIR = AxisUse(SEPARABLE, plan=ATTENTION_KERNEL,
                 note="pairing axis of a joint attention output; sharding "
                      "it is the attention kernel plan's business "
                      "(online/pcp/ulysses), not a dataflow dependence of "
@@ -198,7 +205,7 @@ AXIS_USE = {
                         "s_kv": _PAIR},
     "attention_apply": {
         "s_kv": AxisUse(CONTRACT, "online_attention",
-                        plan="attention_kernel",
+                        plan=ATTENTION_KERNEL,
                         note="consumed by the online chain; sharded s_kv "
                              "is legal exactly when the kernel plan "
                              "declares the online form"),
@@ -207,7 +214,7 @@ AXIS_USE = {
     "dsa_attention_score": {"d_head": _c("sum"), "s_query": _PAIR,
                             "s_kv": _PAIR},
     "dsa_attention_apply": {"s_kv": AxisUse(CONTRACT, "online_attention",
-                                            plan="attention_kernel"),
+                                            plan=ATTENTION_KERNEL),
                             "s_query": _PAIR},
     # ---- normalize family -------------------------------------------------
     # The cast's scale is an amax, and the strongest case is one per TOKEN:
@@ -224,16 +231,16 @@ AXIS_USE = {
     "hadamard_transform": {"dim": _n("hadamard", "every output channel is a signed sum over the whole axis")},
     "layernorm": {"dim": _n("mean_var")},
     "softmax": {"s_kv": AxisUse(NORMALIZE, "softmax",
-                                plan="attention_kernel",
+                                plan=ATTENTION_KERNEL,
                                 note="the online form is the attention "
                                      "plan's LSE stream — without the plan "
                                      "this axis must arrive whole")},
     "softmax_with_sink": {"s_kv": AxisUse(NORMALIZE, "softmax",
-                                          plan="attention_kernel",
+                                          plan=ATTENTION_KERNEL,
                                           note="same LSE stream plus a "
                                                "per-head sink")},
     "dsa_softmax": {"s_kv": AxisUse(NORMALIZE, "softmax",
-                                    plan="attention_kernel")},
+                                    plan=ATTENTION_KERNEL)},
     "softmax_act": {"dim": _n("softmax", "the normalized axis — node.axis, "
                                          "default last (a router's n_experts)")},
     "normalize_sum_one": {"in": _n("sum")},
@@ -244,7 +251,7 @@ AXIS_USE = {
                               "axis is n_experts, never sharded "
                               "(decision 6)")},
     "dsa_topk_mask": {"s_kv": AxisUse(NORMALIZE, "topk",
-                                      plan="attention_kernel",
+                                      plan=ATTENTION_KERNEL,
                                       note="decision 6: under dcp the "
                                            "top-k-of-top-k merge is "
                                            "plan-internal communication, "
@@ -253,29 +260,39 @@ AXIS_USE = {
     # ---- window family ----------------------------------------------------
     "conv1d": {"C_in": _c("sum"), "s_ctx": _w("kernel_size-1 halo")},
     "conv2d": {"C_in": _c("sum"), "s_ctx": _w("kernel window halo")},
-    "swa_attention_score": {"d_head": _c("sum"), "s_kv": _w("s_window"),
-                            "s_query": _PAIR},
+    "swa_attention_score": {
+        "d_head": _c("sum"),
+        # The window says WHICH keys a query attends; who places that axis
+        # across ranks is still the kernel plan's, exactly as on the dense
+        # score (`_PAIR`) and on this score's own apply. The reach and the
+        # placement are two facts about one axis, so the tag carries both:
+        # dropping the plan here would read as "this operand never crosses
+        # the kernel's seam", which is how the windowed K edge stayed
+        # outside the seam law while `_score_pair` placed it through it.
+        "s_kv": AxisUse(WINDOW, "s_window", plan=ATTENTION_KERNEL),
+        "s_query": _PAIR,
+    },
     "swa_attention_apply": {
         "s_kv": AxisUse(CONTRACT, "online_attention",
-                        plan="attention_kernel",
+                        plan=ATTENTION_KERNEL,
                         note="contract WITHIN the sliding window (phase-0: "
                              "window + contract composite); the window "
                              "reach s_window is the plan's fact"),
         "s_attend": AxisUse(CONTRACT, "online_attention",
-                            plan="attention_kernel",
+                            plan=ATTENTION_KERNEL,
                             note="the probabilities' side of the same "
                                  "banded contraction: one query's window"),
         "s_query": _PAIR,
     },
     "swa_softmax": {"s_attend": AxisUse(NORMALIZE, "softmax",
-                                    plan="attention_kernel",
+                                    plan=ATTENTION_KERNEL,
                                     note="window-bounded")},
     "swa_softmax_with_sink": {"s_attend": AxisUse(NORMALIZE, "softmax",
-                                              plan="attention_kernel",
+                                              plan=ATTENTION_KERNEL,
                                               note="window-bounded + "
                                                    "per-head sink")},
     "swa_softmax_key0_bias": {"s_attend": AxisUse(NORMALIZE, "softmax",
-                                              plan="attention_kernel",
+                                              plan=ATTENTION_KERNEL,
                                               note="window-bounded + "
                                                    "per-head key-0 bias")},
     # One sink logit per (request, query, head) joins the same denominator,
@@ -283,7 +300,7 @@ AXIS_USE = {
     # on `s_attend` — the keys one query attends — because the op serves a
     # dense layer and a windowed one, and that is the label both bind.
     "token_sink_softmax": {"s_attend": AxisUse(NORMALIZE, "softmax",
-                                              plan="attention_kernel",
+                                              plan=ATTENTION_KERNEL,
                                               note="per-token, per-head "
                                                    "sink in the denominator")},
     # The window as a property of the TENSOR, not of whoever scores it:
@@ -330,7 +347,7 @@ AXIS_USE = {
     "relative_distance_bias": {"in": _R, "s_query": _PAIR,
                                "s_attend": _PAIR},
     "reuse_target_topk_indices": {
-        "target_rows": AxisUse(RECURRENT, "state",
+        "target_rows": AxisUse(RECURRENT,
                                note="the index buffer the builder streams "
                                     "across decode steps runs along the "
                                     "target's rows, and every draft row is "
@@ -373,6 +390,67 @@ def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
         return None
     return tuple((i, lbl) for i, lbl in enumerate(labels)
                  if lbl in spec.couples_on)
+
+
+def plan_seam(node: Any, input_index: int, plan: str, *,
+              head_axis: int, rows_axis: int) -> Optional[bool]:
+    """Whether operand `input_index` crosses `plan`'s head/rows seam — and if
+    it does, whether rows too few to repartition may be gathered instead.
+    None when this operand has no seam with `plan`.
+
+    The seam's GEOMETRY is the plan's: which axis of the kernel's operands
+    counts heads and which counts rows is a property of the kernel, so the
+    caller states the two positions. Which OPERANDS cross it is the op's, and
+    it is read off two declarations the op already makes rather than from a
+    list of op names: `axis_use` hands an axis to a plan through the tag's
+    `plan` field, and the operand template says which label sits where. So an
+    op joins this law by declaring a plan-owned axis where the plan's rows
+    are — which is how a score's Q/K, an apply's V and a SECOND producer of
+    the same score matrix arrive at one answer instead of three.
+
+    Whether rows too few to repartition may be gathered instead is the dim
+    registry's statement, not a per-edge flag: gathering the keys a query
+    attends replicates data, while gathering the queries themselves would
+    duplicate the WORK, so an operand whose rows are a query length
+    (`dims.query_axes`) must divide and any other may gather.
+
+    Two other things disqualify an operand, and both are declarations as
+    well. The heads the plan moves the cut onto must be ones this op leaves
+    FREE: an op that couples along its own head axis contracts it — the DSA
+    indexer's score weights its heads together — and has no per-head
+    partition to repartition, whatever its rows say. And an operand carrying
+    TWO of the plan's axes is the plan's own joint output (that is what a
+    pairing axis is), so it arrives already interior and crosses no seam —
+    which is why an apply is asked about its V and not about the score matrix
+    the softmax handed it.
+
+    The question is about the op's DECLARED shape — the plan reads it before
+    the walk, where no operand has arrived yet — so `signature_for` is told
+    there are no arriving ranks to prefer a form by. What that costs is one
+    declaration in the registry, a score op's selection, which comes at two
+    ranks under one output rank and spells the heads and the rows identically
+    in both.
+    """
+    uses = AXIS_USE.get(node.op or "")
+    if not uses or not any(use.plan == plan for use in uses.values()):
+        return None
+    spec = OP_REGISTRY.get(node.op)
+    if spec is None or not spec.shape_out:
+        return None
+    sig = signature_for(spec, node, len(spec.shape_out), None)
+    if sig is None or not 0 <= input_index < len(sig.ins):
+        return None
+    labels = sig.ins[input_index]
+    if max(head_axis, rows_axis) >= len(labels):
+        return None
+    head = dims.get(labels[head_axis])
+    if head is None or head.kind != "head_count" or labels[head_axis] in uses:
+        return None
+    owned = [label for label in labels
+             if label in uses and uses[label].plan == plan]
+    if owned != [labels[rows_axis]]:
+        return None
+    return labels[rows_axis] not in dims.query_axes()
 
 
 def hold_coupled_whole(rule: Any, node: Any, state: Any, what: str,

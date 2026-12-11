@@ -30,9 +30,12 @@ from .layout import (
 from .attention import (
     ATTENTION_APPLY_OPS,
     ATTENTION_SCORE_OPS,
+    INTERIOR_HEAD_AXIS,
+    INTERIOR_ROWS_AXIS,
     AttentionForm,
     indexer_heads,
 )
+from .axis_use import ATTENTION_KERNEL, plan_seam
 from .resolver import layout_for_symbol
 
 #: What the attention kernel does when sequence parallelism is live.
@@ -169,31 +172,37 @@ def head_repartition_constraints(analysis: Any, parallel: Any
                                  ) -> Tuple[Tuple[int, bool], ...]:
     """`(per_shard, gather_if_too_few)` for every Ulysses interior edge.
 
-    Read off a prefill walk of the model (`analysis`): each attention
-    score/apply node that takes the head-repartition plan (not encoder
-    stacks, not indexer scores, as the node's walked frame binds its head
-    axes), the head extent each operand arrives with, and that axis's
-    identity — the symbol the walked extent carries — placed on one
-    tensor-parallel rank of `parallel`. Query edges require divisibility;
-    K/V edges keep `gather_if_too_few`. Head extents are global and the
-    same at any workload, so any prefill walk of the program answers.
+    Read off a prefill walk of the model (`analysis`): every operand that
+    crosses the kernel's head/rows seam (`axis_use.plan_seam` — the op's own
+    declaration, not a roster of op names here), excluding encoder stacks and
+    indexer scores, as the node's walked frame binds its head axes; the head
+    extent that operand arrives with, and that axis's identity — the symbol
+    the walked extent carries — placed on one tensor-parallel rank of
+    `parallel`. Whether an edge may gather instead of divide is the seam's
+    answer too. Head extents are global and the same at any workload, so any
+    prefill walk of the program answers.
     """
     program = analysis.program
     encoder = program.encoder_uids
     out: List[Tuple[int, bool]] = []
     for node in program.nodes():
-        op = node.op
-        if op not in ATTENTION_SCORE_OPS and op not in ATTENTION_APPLY_OPS:
-            continue
         shape = analysis.shapes.values.get(node.uid)
-        if node.uid in encoder or shape is None or indexer_heads(
+        if node.uid in encoder or shape is None:
+            continue
+        seams = [
+            (index, gather)
+            for index in range(len(shape.ins))
+            if (gather := plan_seam(
+                node, index, ATTENTION_KERNEL,
+                head_axis=INTERIOR_HEAD_AXIS,
+                rows_axis=INTERIOR_ROWS_AXIS)) is not None
+        ]
+        if not seams or indexer_heads(
                 node, analysis.node_dims.values.get(node.uid) or {}):
             continue
-        edges = (((0, False), (1, True)) if op in ATTENTION_SCORE_OPS
-                 else ((1, True),))
-        for index, gather in edges:
+        for index, gather in seams:
             out.append((_heads_on_one_tp_shard(
-                shape.ins[index][1], parallel), gather))
+                shape.ins[index][INTERIOR_HEAD_AXIS], parallel), gather))
     return tuple(out)
 
 
@@ -593,7 +602,8 @@ class AttentionPlan:
                  ) -> Any:
         """Ulysses interior: head axis gains the sequence family as an inner cut."""
         family = self.resident
-        head, sequence = state.layout[1], state.layout[2]
+        head, sequence = (state.layout[INTERIOR_HEAD_AXIS],
+                          state.layout[INTERIOR_ROWS_AXIS])
         per_shard = physical_local_extent(head, head_extent)
         if per_shard % family.group_size:
             if gather_if_too_few and per_shard < family.group_size:
@@ -609,7 +619,7 @@ class AttentionPlan:
                         f"{node.display_path}: {what} cannot gather a "
                         f"non-resident sequence layout {sequence!r}")
                 layout = list(state.layout)
-                layout[2] = self.replicated()
+                layout[INTERIOR_ROWS_AXIS] = self.replicated()
                 return EdgeState(
                     tuple(layout), state.value, state.workload,
                     state.provenance,
@@ -652,7 +662,8 @@ class AttentionPlan:
         )
 
     def gather_context(self, node: Any, state: Any, what: str) -> Any:
-        return self.gather_resident_axis(node, state, 2, what)
+        return self.gather_resident_axis(
+            node, state, INTERIOR_ROWS_AXIS, what)
 
     def exit(self, node: Any, interior_head: AxisLayout
              ) -> Tuple[AxisLayout, AxisLayout]:
@@ -671,7 +682,7 @@ class AttentionPlan:
 
     def kv_side_context(self, node: Any, state: Any,
                         in_shapes: Sequence[Any], what: str) -> AxisLayout:
-        context = state.layout[2]
+        context = state.layout[INTERIOR_ROWS_AXIS]
         if self.form == AttentionForm.CACHE_SHARD:
             if not isinstance(context, Replicated):
                 raise ValueError(
@@ -693,7 +704,7 @@ class AttentionPlan:
                          in_shapes: Sequence[Any], what: str) -> Any:
         context = self.kv_side_context(node, state, in_shapes, what)
         layout = list(state.layout)
-        layout[2] = context
+        layout[INTERIOR_ROWS_AXIS] = context
         return EdgeState(
             tuple(layout), state.value, state.workload, state.provenance
         )
@@ -856,14 +867,29 @@ class AttentionPlan:
             self, gained: Block, lost: Block,
             gained_axis: int, lost_axis: int,
             node: Any, input_index: Optional[int]) -> bool:
+        """Whether this edge's cut migration IS this plan's entry exchange.
+
+        The geometry is this plan's (`INTERIOR_*_AXIS`, an identical resident
+        cut moving between them). WHICH operands may make that move is the
+        op's declaration — every operand whose rows the kernel plan owns
+        (`axis_use.plan_seam`), which is the same question `interior` answers
+        when it places one. Asking the declaration rather than naming the
+        kernel's own score/apply ports is what lets a second producer of the
+        score matrix owe the seam the same exchange: its operand is per-query
+        and per-head, so a rank serving a head subset needs every query's
+        values, and that is this all_to_all and nothing else.
+        """
         return (
             self.form == AttentionForm.HEAD_REPARTITION
             and self.resident is not None
             and same(gained.group, self.resident)
-            and (gained_axis, lost_axis) == (1, 2)
+            and (gained_axis, lost_axis) == (INTERIOR_HEAD_AXIS,
+                                             INTERIOR_ROWS_AXIS)
             and gained == lost
-            and ((node.op in ATTENTION_SCORE_OPS and input_index in (0, 1))
-                 or (node.op in ATTENTION_APPLY_OPS and input_index == 1)))
+            and input_index is not None
+            and plan_seam(node, input_index, ATTENTION_KERNEL,
+                          head_axis=gained_axis,
+                          rows_axis=lost_axis) is not None)
 
     def ulysses_exit(
             self, required: Sequence[Any], produced: Any, node: Any,
@@ -886,6 +912,7 @@ class AttentionPlan:
         gained_axis, gained, lost_axis, lost = swap
         if gained != lost or self.resident is None \
                 or not same(gained.group, self.resident) \
-                or (gained_axis, lost_axis) != (2, 1):
+                or (gained_axis, lost_axis) != (INTERIOR_ROWS_AXIS,
+                                                INTERIOR_HEAD_AXIS):
             return []
         return [("out", entered, ((gained.group.id, "all_to_all"),))]
