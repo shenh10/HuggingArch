@@ -429,16 +429,18 @@ class OpRef:
         stored_fn = self._spec.kv_storage_positions_per_query_fn
         if read_fn is None and stored_fn is None:
             return None
-        read_extent = self._call(read_fn, dims)
+        read_extent = self._call(read_fn, dims, "kv_positions_per_query")
         read = _law(read_extent)
         step_fn = self._spec.kv_positions_per_step_fn
-        step_extent = (self._call(step_fn, dims) if step_fn is not None
-                       else read_extent)
+        step_extent = (self._call(step_fn, dims, "kv_positions_per_step")
+                       if step_fn is not None else read_extent)
         step = _law(step_extent) if step_fn is not None else read
-        pairs = self._call(self._spec.kv_pairs_per_step_fn, dims)
+        pairs = self._call(self._spec.kv_pairs_per_step_fn, dims,
+                           "kv_pairs_per_step")
         return KVPositions(
             read=read,
-            stored=_law(self._call(stored_fn, dims)),
+            stored=_law(self._call(stored_fn, dims,
+                                   "kv_storage_positions_per_query")),
             is_block_anchor=bool(self._spec.kv_block_anchor),
             step=step,
             pairs=_law(pairs),
@@ -455,12 +457,21 @@ class OpRef:
         if self._custom or self._spec.cost_pairs_fn is None:
             return None
         return Definition.of_extent(
-            self._call(self._spec.cost_pairs_fn, dims), dims)
+            self._call(self._spec.cost_pairs_fn, dims, "cost_pairs"), dims)
 
-    def _call(self, fn: Optional[Callable], dims: Mapping[str, Any]) -> Optional[Any]:
-        """One position law, evaluated. An op that declares no such law has
+    def _call(self, fn: Optional[Callable], dims: Mapping[str, Any],
+              law: str) -> Optional[Any]:
+        """One declared law, evaluated. An op that declares no such law has
         `fn is None`; a declared law that fails to evaluate is a refusal — it
-        is not the op saying it has no law."""
+        is not the op saying it has no law.
+
+        `law` is the field the lambda came from, and the caller names it
+        because the reader has to know WHICH declaration to go edit. This
+        helper serves five of them — four about cache positions and one about
+        the pairs a node's own matrix costs — and while it called them all
+        "its kv_positions law", the sink softmax's refusal read as a cache
+        law on an op that declares no cache law at all, and was written up
+        that way."""
         if fn is None:
             return None
         try:
@@ -469,7 +480,7 @@ class OpRef:
             raise           # a binding the caller lacks, named by its own type
         except (TypeError, ValueError, KeyError) as exc:
             raise ValueError(
-                f"{self.name}: its kv_positions law failed to evaluate: "
+                f"{self.name}: its {law} law failed to evaluate: "
                 f"{type(exc).__name__}: {exc}. The law reads a dim this call "
                 f"site does not bind — bind it in the component's dims, or use "
                 f"an op whose law does not read it.") from exc
