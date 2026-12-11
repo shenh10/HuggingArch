@@ -78,6 +78,40 @@ vis_clamp_limit }` and the model binds `vis_clamp_limit` to
 `config.vision_config.swiglu_limit`. A config that publishes none leaves the
 constant unbound: absent, never a default.
 
+### A number comes in through `dims:`; a choice of op names its own field
+
+Two shapes exist and they are not interchangeable, so pick by what the config
+states, not by taste:
+
+- **A number** (a clamp bound, a beta) comes in **indirectly**: the component
+  names a dims.yaml symbol and the model's `dims:` binds that symbol to a
+  config path. Another scope is just another binding (the GLM-5.3 vision
+  clamp above). The component never names the field.
+- **A choice of op** (which activation an MLP applies, which nonlinearity a
+  norm gate uses) comes in **directly**: the component declares a `params:`
+  slot and the slot names the config field(s) that state it
+  (`ParamSpec.config`), because the value is an op name and `dims:` carries
+  numbers. A dotted entry is a path from the config root, which is how a slot
+  outside the language model reads its own scope
+  (`vision_config.hidden_act`); a bare entry is a field of the language
+  model's config. The publish gate then compares the bound op with what the
+  checkpoint says (validate's param-config check), so declaring the field is
+  what makes the binding checkable at all.
+
+Give the slot **no default** when every caller knows its own answer: an
+unbound slot is refused at load time (`BlockGraph.open_slots`), whereas a
+default answers the question silently and no gate fires on a config that
+stays quiet. Give it a default only where the default is itself the fact —
+a value the frameworks themselves fall back to when a config omits the
+field — and cite that fallback.
+
+Scope boundary for shared components: do **not** hardcode a single domain's
+`config:` path on a generic component reused across distinct activation domains
+inside the same model (for example, an MLP shared between a vision encoder and
+a projector whose config fields differ). When a component spans multiple
+domains, either keep separate domain-bound components or move the `config:`
+pairing to the call site / enclosing scope.
+
 ### Encapsulation parity rule (hard invariant)
 
 > **Spec components must be at least as encapsulated as the source
