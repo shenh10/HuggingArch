@@ -38,8 +38,10 @@ cd "$(dirname "$0")/.."
 # Both cgroup generations are read, because a box that reports neither gets
 # `auto` — and `auto` on a limited box is the overshoot this exists to
 # avoid, so "I could not find the quota" must not look like "there is no
-# quota". v2 states quota and period on one line in `cpu.max` (`max` when
-# unlimited); v1 states them in two files, with `-1` for unlimited.
+# quota". The two answers leave by different exits: 1 says the box told us
+# it has no limit, 2 says it would not tell us, and the second one says so
+# on stderr. v2 states quota and period on one line in `cpu.max` (`max`
+# when unlimited); v1 states them in two files, with `-1` for unlimited.
 cpu_quota() {
   local quota period
   if [ -r /sys/fs/cgroup/cpu.max ]; then
@@ -50,15 +52,25 @@ cpu_quota() {
     read -r period < /sys/fs/cgroup/cpu/cpu.cfs_period_us
     [ "$quota" = -1 ] && quota=max
   else
-    return 1
+    return 2
   fi
   [ "$quota" = max ] && return 1
   echo $(( quota / period ))
 }
 
 default_jobs() {
-  local allowed
-  if [ -n "${CI:-}" ] || ! allowed="$(cpu_quota)"; then
+  local allowed status=0
+  if [ -n "${CI:-}" ]; then
+    echo auto
+    return
+  fi
+  allowed="$(cpu_quota)" || status=$?
+  if [ "$status" = 2 ]; then
+    echo "ci_gates: no cgroup cpu quota readable, so workers fall back to" \
+      "-n auto, which counts every visible CPU. On a limited box that" \
+      "overshoots; set GATE_JOBS to what this machine can spare." >&2
+  fi
+  if [ "$status" != 0 ]; then
     echo auto
     return
   fi

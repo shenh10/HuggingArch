@@ -72,7 +72,10 @@ def test_every_script_golden_is_compared_by_a_test():
     main without a pull request going red."""
     texts = [PROJECT_ROOT / "scripts" / "gate.sh",
              PROJECT_ROOT / "scripts" / "ci_gates.sh",
-             *sorted((PROJECT_ROOT / ".github" / "workflows").glob("*.yml"))]
+             # GitHub reads both spellings of the suffix, so both are read
+             # here: a golden compared from a `.yaml` workflow is as loose.
+             *sorted(p for p in (PROJECT_ROOT / ".github" / "workflows")
+                     .iterdir() if p.suffix in (".yml", ".yaml"))]
     referenced = {m for path in texts
                   for m in re.findall(r"tests/golden/[\w./-]+", path.read_text())}
     by_artifact = {a: pin for pin in REGISTRY.pins for a in pin.artifacts()}
