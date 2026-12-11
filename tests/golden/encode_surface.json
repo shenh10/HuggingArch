@@ -2056,7 +2056,7 @@
             "act_peak_bytes_per_rank": 484556800,
             "act_read_bytes": 715478400,
             "act_write_bytes": 697069568,
-            "flops": 11674806667264,
+            "flops": 11672529250304,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2086,7 +2086,7 @@
             "act_peak_bytes_per_rank": 969113600,
             "act_read_bytes": 2340925696,
             "act_write_bytes": 2268815360,
-            "flops": 43596899987456,
+            "flops": 43587978981376,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2118,7 +2118,7 @@
             "act_peak_bytes_per_rank": 67837952,
             "act_read_bytes": 715478400,
             "act_write_bytes": 697069568,
-            "flops": 11674806667264,
+            "flops": 11672529250304,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2148,7 +2148,7 @@
             "act_peak_bytes_per_rank": 135675904,
             "act_read_bytes": 2340925696,
             "act_write_bytes": 2268815360,
-            "flops": 43596899987456,
+            "flops": 43587978981376,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2180,8 +2180,8 @@
         "stacks": {
           "vision": {
             "act_peak_bytes_per_rank": 484556800,
-            "act_read_bytes": 877458816,
-            "act_write_bytes": 810594304,
+            "act_read_bytes": 732091776,
+            "act_write_bytes": 713682944,
             "flops": 11673700493312,
             "handoff_rows": {
               "vision.rows": [
@@ -2210,8 +2210,8 @@
         "stacks": {
           "vision": {
             "act_peak_bytes_per_rank": 969113600,
-            "act_read_bytes": 2975428864,
-            "act_write_bytes": 2713509888,
+            "act_read_bytes": 2406002944,
+            "act_write_bytes": 2333892608,
             "flops": 43592566927360,
             "handoff_rows": {
               "vision.rows": [
@@ -2242,8 +2242,8 @@
         "stacks": {
           "vision": {
             "act_peak_bytes_per_rank": 67837952,
-            "act_read_bytes": 877458816,
-            "act_write_bytes": 810594304,
+            "act_read_bytes": 732091776,
+            "act_write_bytes": 713682944,
             "flops": 11673700493312,
             "handoff_rows": {
               "vision.rows": [
@@ -2272,8 +2272,8 @@
         "stacks": {
           "vision": {
             "act_peak_bytes_per_rank": 135675904,
-            "act_read_bytes": 2975428864,
-            "act_write_bytes": 2713509888,
+            "act_read_bytes": 2406002944,
+            "act_write_bytes": 2333892608,
             "flops": 43592566927360,
             "handoff_rows": {
               "vision.rows": [
