@@ -13,7 +13,7 @@ from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
 from backend.arch.ops import COMBINE_OP, DISPATCH_OP, is_identity_source
 from backend.arch.schema import (CheckpointAddress, HISTORY_AXIS, OWN_NAME,
-                                 resolve_config_bool)
+                                 resolve_config_bool, resolve_op_declaration)
 from backend.arch import dims as dims_registry
 from backend.arch.block_label import (derive_block_label, differing_slots,
                                       distinct_block_labels)
@@ -2576,9 +2576,14 @@ class SpecTreeWalker:
             where = f"{component_name}/{name}" if component_name else name
             raise ValueError(f"{where}: {exc}") from exc
 
-        cop = self.custom_ops.get(op_name)
-        from_custom = cop is not None and cop.out_key is not None
-        declaration = None if is_comp else self._declaration_for(op_name)
+        resolved_op = (None if is_comp
+                       else resolve_op_declaration(op_name, self.custom_ops))
+        declaration = None if resolved_op is None else resolved_op.spec
+        from_custom = bool(
+            resolved_op is not None
+            and resolved_op.is_custom
+            and declaration.out_key is not None
+        )
         if not is_comp and declaration is None:
             raise ValueError(
                 f"{name}: op {op_name!r} is neither a registered primitive, a "
@@ -2705,15 +2710,11 @@ class SpecTreeWalker:
         return node_role
 
     def _declaration_for(self, op_name):
-        """The op declaration a leaf carries: the spec's custom op, else the
-        registered primitive — the loader refuses a custom op that collides
-        with a primitive's name (`_check_custom_op_collisions`), so the two
-        lookups never overlap; None when the name is neither (a component
-        or a block)."""
-        cop = self.custom_ops.get(op_name)
-        if cop is not None:
-            return cop
-        return OP_REGISTRY.get(op_name)
+        """The op declaration a leaf carries: the registered primitive first
+        (`OP_REGISTRY` is the unique authority), else the spec's custom op;
+        None when the name is neither (a component or a block)."""
+        resolved = resolve_op_declaration(op_name, self.custom_ops)
+        return None if resolved is None else resolved.spec
 
     def _node_spec_id(self, name, op_name, wrapper_id, component_name):
         """(spec_id, component_scope, is_compute_only) for this node."""

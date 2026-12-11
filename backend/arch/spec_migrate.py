@@ -93,7 +93,7 @@ from backend.arch.authored_yaml import AuthoredYaml
 from backend.arch.loader import SpecLoadError, merge_base_documents
 from backend.arch.ops import OP_REGISTRY, lookup_of
 from backend.arch.ops_base import ShapeKind
-from backend.arch.schema.custom_ops import CustomOpSpec
+from backend.arch.schema.custom_ops import CustomOpSpec, resolve_op_declaration
 from backend.arch.schema.spec import ValidationExemptions
 from backend.arch.spec_parsing import (
     _DEFAULT_INPUTS,
@@ -2024,8 +2024,12 @@ def _thread_omitted_inputs(layers: list, custom_ops: dict,
     threaded predecessor would validate and be wrong.
     """
     def declaration(op: str):
-        custom = custom_ops.get(op)
-        return custom if isinstance(custom, dict) else OP_REGISTRY.get(op)
+        resolved = resolve_op_declaration(op, custom_ops)
+        if resolved is None:
+            return None
+        if resolved.is_custom and not isinstance(resolved.spec, dict):
+            return None
+        return resolved.spec
 
     def shape_kind(op: str):
         decl = declaration(op)
@@ -2044,8 +2048,9 @@ def _thread_omitted_inputs(layers: list, custom_ops: dict,
             bool(op) and shape_kind(str(op)) == ShapeKind.SOURCE)
 
     def is_buffer(layer: dict) -> bool:
-        decl = declaration(str(layer.get("op") or ""))
-        return decl is not None and not isinstance(decl, dict) and decl.is_buffer
+        resolved = resolve_op_declaration(str(layer.get("op") or ""), custom_ops)
+        return (resolved is not None and not resolved.is_custom
+                and resolved.spec.is_buffer)
 
     def walk(entries: list, stack: dict) -> None:
         for layer in entries:

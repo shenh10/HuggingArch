@@ -1,7 +1,8 @@
 """An IR leaf carries its op declaration; consumers read it, not the registry.
 
 `SpecIRNode.declaration` is resolved once when the tree is built — the
-spec's custom op first, else the registered primitive. Rendering
+registered primitive first (`OP_REGISTRY` is the unique authority), else
+the spec's custom op. Rendering
 (`_node_build`, `_shapes`) and phases read the field; a leaf whose name is
 neither is refused at build, not rendered by a lookup that returned None.
 """

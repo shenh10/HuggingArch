@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional
 
 from pydantic import ValidationError
 
@@ -26,10 +26,11 @@ from backend.arch.schema import (
     BlockGraph,
     CacheSpec,
     ComponentClaims,
+    CustomOpSpec,
     GraphNode,
     ModelLayer,
     ParamSpec,
-    check_custom_op_collisions,
+    parse_custom_ops,
     reject_retired_graph_node_naming,
 )
 
@@ -99,20 +100,46 @@ _DEFAULT_INPUTS = BlockGraph.model_fields["inputs"].default
 #: it is silence, and the fact the author wrote simply does not exist. The set
 #: has to be the READ set exactly: list a key nothing reads and the gate
 #: promises a channel that isn't there; omit a key that IS read and a valid
-#: component stops loading. `custom_ops` is here because it travels in the
-#: same document, consumed by the caller (SpecLoader) rather than by this
-#: function.
+#: block stops loading. Inline `blocks:` do NOT carry `custom_ops`; only
+#: standalone component documents do (`_COMPONENT_SOURCE_KEYS`).
 _BLOCK_GRAPH_SOURCE_KEYS = frozenset({
-    "attn_variant", "cache", "custom_ops",
+    "attn_variant", "cache",
     "decode_variant",
     "description", "formula", "graph", "inputs", "outputs", "params",
     "reads", "role", "secondary_outputs", "stream_out", "variant_phases",
 })
 
+#: Keys valid in a standalone component YAML file (`library/`, `adapters/`,
+#: `drafts/`). Adds `custom_ops` to `_BLOCK_GRAPH_SOURCE_KEYS`; parsed by
+#: `parse_component_source` before the block graph body is parsed.
+_COMPONENT_SOURCE_KEYS = _BLOCK_GRAPH_SOURCE_KEYS | frozenset({"custom_ops"})
 
-def _parse_block_graph(raw: Dict[str, Any],
-                       identity: Optional[str] = None) -> BlockGraph:
-    """Parse a BlockGraph from raw YAML dict."""
+
+class ComponentDocument(NamedTuple):
+    """Parsed standalone component YAML: identity, graph, and its own custom_ops."""
+
+    name: str
+    graph: BlockGraph
+    custom_ops: Dict[str, CustomOpSpec]
+
+
+def _validate_block_graph_shell(
+    raw: Any,
+    *,
+    identity: Optional[str] = None,
+    allow_custom_ops: bool = False,
+) -> None:
+    """Validate document shape, retired keys, and allowed source keys before
+    parsing `custom_ops` or graph nodes."""
+    if not isinstance(raw, dict):
+        what = (
+            f"component document {identity or '<component>'!r}"
+            if allow_custom_ops
+            else f"block {identity or '<inline>'!r}"
+        )
+        raise ValueError(
+            f"{what} must be a YAML mapping, got {type(raw).__name__}"
+        )
     # The loader reads keys explicitly rather than `**raw`, so a retired key
     # would otherwise be silently dropped and the stream it declares would
     # quietly stop existing. Same treatment as the removed `assignments:`.
@@ -161,11 +188,32 @@ def _parse_block_graph(raw: Dict[str, Any],
             f"is stated in the graph (`sliding_window_kv` over the cached "
             f"stream) and needs no claim. Delete the `axioms:` block."
         )
-    unknown = sorted(set(raw) - _BLOCK_GRAPH_SOURCE_KEYS)
+    if not allow_custom_ops and "custom_ops" in raw:
+        raise ValueError(
+            f"Block {identity or '<inline>'} cannot declare `custom_ops:`. "
+            "Inline `blocks:` do not carry their own custom_ops table; "
+            "declare `custom_ops:` at the model document top level (or in "
+            "a standalone component YAML)."
+        )
+    allowed_keys = (
+        _COMPONENT_SOURCE_KEYS if allow_custom_ops else _BLOCK_GRAPH_SOURCE_KEYS
+    )
+    unknown = sorted(set(raw) - allowed_keys)
     if unknown:
         raise ValueError(
             f"Unknown component/block field(s): {unknown}. "
-            f"Allowed fields: {sorted(_BLOCK_GRAPH_SOURCE_KEYS)}"
+            f"Allowed fields: {sorted(allowed_keys)}"
+        )
+
+
+def _parse_block_graph(raw: Dict[str, Any],
+                       identity: Optional[str] = None,
+                       *,
+                       _shell_checked: bool = False) -> BlockGraph:
+    """Parse a BlockGraph from raw YAML dict (inline block or pre-checked component)."""
+    if not _shell_checked:
+        _validate_block_graph_shell(
+            raw, identity=identity, allow_custom_ops=False
         )
     inputs = raw.get("inputs", list(_DEFAULT_INPUTS))
     outputs = raw.get("outputs", [])
@@ -176,7 +224,7 @@ def _parse_block_graph(raw: Dict[str, Any],
         # compared), and none should have to know that `.items()` on a list
         # would surface as an AttributeError instead.
         raise ValueError(
-            f"Component/block graph must be a mapping of node name → node, "
+            f"component graph must be a mapping of node name → node, "
             f"got {type(raw_graph).__name__}")
 
     graph = {}
@@ -310,12 +358,45 @@ def _attach_claims(graph: BlockGraph, name: str, root: Path) -> BlockGraph:
     return graph
 
 
-def _parse_component_document(raw: Dict[str, Any], path: str) -> Tuple[str, BlockGraph]:
-    """Parse one standalone component source into a BlockGraph."""
-    check_custom_op_collisions(raw.get("custom_ops"))
-    name = Path(path).stem
-    graph = _parse_block_graph(raw, identity=name)
-    return name, _attach_claims(graph, name, Path(path).resolve().parents[2])
+def parse_component_source(
+    raw: Any,
+    *,
+    identity: str,
+    claims_root: Optional[Path] = None,
+) -> ComponentDocument:
+    """Single canonical parser for standalone component YAML mappings.
+
+    Enforces the three-stage order shared across loader, structure signatures,
+    and reuse checks:
+      1. Mapping shape, retired keys, and allowed standalone-component keys.
+      2. `custom_ops` table parsing (`Mapping[str, CustomOpSpec]`) and
+         `OP_REGISTRY` ownership / collision rejection.
+      3. BlockGraph parsing (and optional sidecar claims attachment).
+    """
+    _validate_block_graph_shell(raw, identity=identity, allow_custom_ops=True)
+    custom_ops = parse_custom_ops(raw.get("custom_ops"))
+    block_raw = (
+        {k: v for k, v in raw.items() if k != "custom_ops"}
+        if "custom_ops" in raw
+        else raw
+    )
+    graph = _parse_block_graph(block_raw, identity=identity, _shell_checked=True)
+    if claims_root is not None:
+        graph = _attach_claims(graph, identity, claims_root)
+    return ComponentDocument(name=identity, graph=graph, custom_ops=custom_ops)
+
+
+def _parse_component_document(raw: Any, path: str) -> ComponentDocument:
+    """Parse one standalone component YAML file into a ComponentDocument."""
+    resolved_path = Path(path).resolve()
+    claims_root = (
+        resolved_path.parents[2]
+        if len(resolved_path.parents) > 2
+        else resolved_path.parent
+    )
+    return parse_component_source(
+        raw, identity=Path(path).stem, claims_root=claims_root,
+    )
 
 
 class LayerCall:
@@ -606,18 +687,34 @@ def parse_document(raw: Dict[str, Any], path: str) -> SpecDocument:
     """
     if not isinstance(raw, dict):
         raise ValueError(f"Expected YAML dict, got {type(raw)} in {path}")
-    check_custom_op_collisions(raw.get("custom_ops"))
+    unknown = sorted(set(raw) - set(SpecDocument.model_fields))
+    if unknown:
+        raise ValueError(
+            f"{path}: unknown top-level spec field(s) {unknown}. "
+            f"Allowed fields: {sorted(SpecDocument.model_fields)}"
+        )
     parsed: Dict[str, Any] = dict(raw)
+    if "custom_ops" in parsed:
+        try:
+            parsed["custom_ops"] = parse_custom_ops(parsed["custom_ops"])
+        except (ValidationError, ValueError) as e:
+            raise ValueError(f"{path}: {e}") from e
     if "model" in parsed:
         parsed["model"] = [_parse_model_layer(ml) for ml in
                            LayerCall.written_out(parsed["model"] or [])]
     if "blocks" in parsed:
+        raw_blocks = parsed["blocks"]
+        if raw_blocks is not None and not isinstance(raw_blocks, dict):
+            raise ValueError(
+                f"{path}: blocks must be a mapping of block name -> block, "
+                f"got {type(raw_blocks).__name__}"
+            )
         root = Path(path).resolve().parents[1]
         parsed["blocks"] = {
             name: _attach_claims(
                 _parse_block_graph(bg, identity=name),
                 name, root)
-            for name, bg in (parsed["blocks"] or {}).items()}
+            for name, bg in (raw_blocks or {}).items()}
     try:
         return SpecDocument(**parsed)
     except ValidationError as e:

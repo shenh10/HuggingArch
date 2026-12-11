@@ -21,7 +21,7 @@ assembly product's fields.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Mapping, Optional
+from typing import Any, Dict, List, Optional
 
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
                       model_validator)
@@ -31,12 +31,11 @@ from backend.arch.schema import (
     StreamLayerSet,
     BlockGraph,
     CheckpointAddress,
-    CustomOpSpec,
+    CustomOpsTable,
     ModelInputSpec,
     ModelLayer,
     QuantContext,
     ValidationExemptions,
-    check_custom_op_collisions,
 )
 
 
@@ -403,6 +402,11 @@ class SpecDocument(BaseModel):
     #: Slot names are roles, and `roles.yaml` classifies them.
     components: Dict[str, str] = Field(default_factory=dict)
 
+    #: Compute primitives no composition of registered ops can express.
+    #: Declared before `blocks` so `CustomOpsTable` validates `CustomOpSpec`
+    #: entries and rejects `OP_REGISTRY` collisions before block validation.
+    custom_ops: CustomOpsTable = Field(default_factory=dict)
+
     #: Block graphs written out in full, for topologies the `pre_norm` /
     #: `post_norm` patterns cannot express (vision towers, MTP heads).
     blocks: Dict[str, BlockGraph] = Field(default_factory=dict)
@@ -411,22 +415,12 @@ class SpecDocument(BaseModel):
     #: to every other spec, and only for the duration of this one's assembly.
     drafts: List[str] = Field(default_factory=list)
 
-    #: Compute primitives no composition of registered ops can express.
-    custom_ops: Dict[str, CustomOpSpec] = Field(default_factory=dict)
-
     #: Per-role quantization — see docs/mechanisms/quantization.md.
     quant_context: Optional[QuantContext] = None
 
     #: Narrow validation opt-outs. Every exemption carries a human reason.
     validation_exemptions: ValidationExemptions = Field(
         default_factory=ValidationExemptions)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_custom_op_collisions_before_fields(cls, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            check_custom_op_collisions(data.get("custom_ops"))
-        return data
 
     @field_validator("dims", mode="before")
     @classmethod

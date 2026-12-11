@@ -507,8 +507,8 @@ def test_a_buffer_is_drawn_on_the_node_that_declares_it():
     raw["graph"]["rotary_emb"] = {
         "op": "rotary_inv_freq_buffer", "dim": "d_head // 2",
         "weight_axes": [{"replicated": True}]}
-    _name, graph = _parse_component_document(raw, "gqa_attention_inv_freq.yaml")
-    own._component_lib["gqa_attention_inv_freq"] = graph
+    doc = _parse_component_document(raw, "gqa_attention_inv_freq.yaml")
+    own._component_lib["gqa_attention_inv_freq"] = doc.graph
     base = resolve_snapshot("meta-llama/Llama-2-7b-hf", own)
     r = mb.bench_component(base, "gqa_attention_inv_freq", site=_site(base, "gqa_attention_inv_freq", own), batch=1,
                            input_tokens=512, dim_overrides={}, loader=own,

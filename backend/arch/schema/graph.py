@@ -14,7 +14,7 @@ from pydantic import (BaseModel, ConfigDict, Field, field_validator,
 
 from .cache import CacheEntry, CacheSpec
 from .claims import AxiomSet
-from .custom_ops import CustomOpSpec
+from .custom_ops import CustomOpSpec, resolve_op_declaration
 from .guards import (_check_quant_suffix_in_arch_spec,
                      _check_weight_dim_geometry)
 from .model import BoundaryRole, CheckpointAddress
@@ -558,23 +558,20 @@ def parse_input_ref(
     have it — e.g. component-level validation, where custom ops are
     spec-scoped and not yet bound). Returns `(node_name, port)`.
     """
-    from backend.arch.ops import OP_REGISTRY
-
     if "." not in ref:
         return (ref, "out")
     head, _, tail = ref.rpartition(".")
     parent = graph.get(head)
     if parent is None:
         return (ref, "out")
-    # Check registered primitives first.
-    op = OP_REGISTRY.get(parent.op)
-    if op is not None and tail in op.secondary_outputs:
-        return (head, tail)
-    # Then spec-scoped custom_ops (multi-output via CustomOpSpec).
-    if custom_ops is not None:
-        cop = custom_ops.get(parent.op)
-        if cop is not None and tail in cop.secondary_outputs:
+    # Resolve through the single authoritative lookup (`OP_REGISTRY` first,
+    # then spec-scoped `custom_ops`). Once an op resolves, never fall through
+    # to another table for ports it does not declare.
+    resolved = resolve_op_declaration(parent.op, custom_ops)
+    if resolved is not None:
+        if tail in (resolved.spec.secondary_outputs or ()):
             return (head, tail)
+        return (ref, "out")
     # Then library/inline compounds (multi-output via BlockGraph).
     if components is not None:
         comp = components.get(parent.op)

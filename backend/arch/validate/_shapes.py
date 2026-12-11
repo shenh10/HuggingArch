@@ -44,16 +44,18 @@ def _shape_kind_of(resolved, op_name):
     """The op's ShapeKind from the registered primitives, else the spec's
     `custom_ops` table — both compile to the same DimMap, so they share the
     same cross-input consistency rules here. None when the op has none."""
-    from backend.arch.ops import OP_REGISTRY, ShapeKind
+    from backend.arch.ops import ShapeKind
+    from backend.arch.schema.custom_ops import resolve_op_declaration
 
-    op_spec = OP_REGISTRY.get(op_name)
-    if op_spec is not None:
-        return op_spec.shape_kind
-    custom = (resolved.spec.custom_ops or {}).get(op_name)
-    if custom is None or not custom.shape_kind:
+    decl = resolve_op_declaration(op_name, resolved.spec.custom_ops)
+    if decl is None:
+        return None
+    if not decl.is_custom:
+        return decl.spec.shape_kind
+    if not decl.spec.shape_kind:
         return None
     # `CustomOpSpec._validate_shape_kind` rejected anything else at load.
-    return ShapeKind(custom.shape_kind)
+    return ShapeKind(decl.spec.shape_kind)
 
 
 def _check_axis_concat(nr, shapes) -> list:

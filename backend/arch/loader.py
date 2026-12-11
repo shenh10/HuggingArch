@@ -984,20 +984,14 @@ class SpecLoader:
                     try:
                         with open(path, "r", encoding="utf-8") as f:
                             raw = load_yaml(f)
-                        name, component = _parse_component_document(raw, path)
-                        self._component_lib[name] = component
-                        # Component-scoped custom_ops (e.g. GLA's
-                        # `gla_simple_recurrence` recurrence kernel) live
-                        # at the component YAML's top level. Without
-                        # capturing them here they're silently dropped —
-                        # the engine and the tooltip formula
-                        # renderer both read from a single dict
-                        # so collect them by source component for later
-                        # merge into the assembled ArchSpec.custom_ops.
-                        for cop_name, cop_raw in (raw.get("custom_ops") or {}).items():
-                            self._component_custom_ops.setdefault(name, {})[cop_name] = (
-                                CustomOpSpec(**cop_raw) if isinstance(cop_raw, dict) else cop_raw
-                            )
+                        doc = _parse_component_document(raw, path)
+                        # Commit both graph and custom_ops together only after
+                        # the unified component parser validates both, so a
+                        # bad custom_ops table never leaves a partial entry in
+                        # `_component_lib`.
+                        self._component_lib[doc.name] = doc.graph
+                        if doc.custom_ops:
+                            self._component_custom_ops[doc.name] = dict(doc.custom_ops)
                     except (OSError, yaml.YAMLError, ValueError) as e:
                         logger.warning(f"Failed to load component {path}: {e}")
 
@@ -1164,7 +1158,7 @@ class SpecLoader:
                 with open(path, "r", encoding="utf-8") as f:
                     body = f.read()
                 raw = load_yaml(body)
-                _, component = _parse_component_document(raw, path)
+                doc = _parse_component_document(raw, path)
                 signature = component_structure_signature(body, path=path)
             except (OSError, yaml.YAMLError, ValueError) as e:
                 if previous_source is not None or formal_collision:
@@ -1214,13 +1208,11 @@ class SpecLoader:
                     stem, path, existing_source)
                 continue
 
-            self._draft_lib[stem] = component
+            self._draft_lib[stem] = doc.graph
             self._draft_signatures[stem] = signature
             self._draft_sources[stem] = path
-            for cop_name, cop_raw in (raw.get("custom_ops") or {}).items():
-                self._draft_custom_ops.setdefault(stem, {})[cop_name] = (
-                    CustomOpSpec(**cop_raw) if isinstance(cop_raw, dict) else cop_raw
-                )
+            if doc.custom_ops:
+                self._draft_custom_ops[stem] = dict(doc.custom_ops)
 
     def _find_formal_component_file(self, stem: str) -> Optional[Path]:
         for tier in ("library", "adapters"):

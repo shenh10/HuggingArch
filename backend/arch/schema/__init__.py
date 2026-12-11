@@ -14,7 +14,10 @@ from .guards import (
 )
 from .custom_ops import (
     CustomOpSpec,
+    CustomOpsTable,
+    OpDeclaration,
     check_custom_op_collisions,
+    parse_custom_ops,
     resolve_op_declaration,
 )
 from .fusion import (
@@ -99,6 +102,7 @@ __all__ = [
     "CheckpointIndexAfter",
     "ComponentClaims",
     "CustomOpSpec",
+    "CustomOpsTable",
     "ExpertWeight",
     "FusionOpSpec",
     "GraphNode",
@@ -108,6 +112,7 @@ __all__ = [
     "ModelLayer",
     "NaivePattern",
     "NearestLayer",
+    "OpDeclaration",
     "OverrideEntry",
     "OverrideSelector",
     "ParallelPatternForm",
@@ -126,6 +131,7 @@ __all__ = [
     "_all_graphs",
     "_is_quant_metadata_suffix",
     "check_custom_op_collisions",
+    "parse_custom_ops",
     "parse_input_ref",
     "reject_retired_graph_node_naming",
     "resolve_block_input_ports",

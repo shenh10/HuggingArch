@@ -48,7 +48,7 @@ import yaml
 
 from backend.arch.loader import SpecLoader, overlay_kwargs
 from backend.arch.snapshots import default_overlay_dir
-from backend.arch.spec_parsing import _parse_block_graph
+from backend.arch.spec_parsing import parse_component_source
 from backend.arch.yaml_load import load_yaml
 
 #: The share of a graph's edges found in another that reads as a copy.
@@ -137,9 +137,8 @@ def read_candidate(source: str) -> Tuple[str, Any]:
     else:
         name, text = Path(source).stem, Path(source).read_text(encoding="utf-8")
     raw = load_yaml(text)
-    if not isinstance(raw, dict):
-        raise ValueError(f"{source}: a component document is a YAML mapping")
-    return name, _parse_block_graph(raw, identity=name)
+    doc = parse_component_source(raw, identity=name)
+    return doc.name, doc.graph
 
 
 def reusable_components(loader: Any) -> Dict[str, Any]:

@@ -1,9 +1,11 @@
 """CustomOpSpec — agent-authored novel primitive ops declared in spec YAML."""
 from __future__ import annotations
 
-from typing import (Any, Dict, List, Mapping, Optional, Tuple)
+from typing import (Annotated, Any, Callable, Dict, List, Mapping, NamedTuple,
+                    Optional, Tuple, Union)
 
-from pydantic import (BaseModel, Field, model_validator)
+from pydantic import (AfterValidator, BaseModel, Field, TypeAdapter,
+                      model_validator)
 
 from backend.arch.ops_base import (INPUT_ROLE_VOCABULARY,
                                    recurrent_declaration_gap,
@@ -13,6 +15,12 @@ from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
 from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
 
 
+class OpDeclaration(NamedTuple):
+    """Authoritative op lookup result: `spec` plus whether it came from
+    `custom_ops` (`False` for registered primitives in `OP_REGISTRY`)."""
+
+    spec: Any
+    is_custom: bool
 
 
 def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
@@ -24,7 +32,14 @@ def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
     downstream `BlockGraph` error (such as missing required `dim:` bindings
     on the registered primitive).
     """
-    if not isinstance(custom_ops, Mapping) or not custom_ops:
+    if custom_ops is None:
+        return
+    if not isinstance(custom_ops, Mapping):
+        raise ValueError(
+            "custom_ops must be a mapping of op name -> CustomOpSpec, "
+            f"got {type(custom_ops).__name__}"
+        )
+    if not custom_ops:
         return
     from backend.arch.ops import OP_REGISTRY
     collisions = sorted(set(custom_ops).intersection(OP_REGISTRY))
@@ -32,32 +47,48 @@ def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
         raise ValueError(
             f"custom_ops shadows registered primitive(s) {collisions}. "
             "Registered op names are global language keywords and cannot "
-            "be overridden by one spec; remove the YAML custom_ops entry "
-            "and bind the registered primitive's signature (including any "
-            "required dims:) instead.")
+            "be overridden by one spec; either remove the YAML custom_ops "
+            "entry and use the registered primitive (binding its required "
+            "dims:) or choose a novel custom-op name that is not in "
+            "OP_REGISTRY.")
 
 
 def resolve_op_declaration(
     op: Optional[str],
-    custom_ops: Optional[Mapping[str, Any]] = None,
-) -> Any:
+    custom_ops: Union[Mapping[str, Any], Callable[[str], Any], None] = None,
+) -> Optional[OpDeclaration]:
     """Return the authoritative declaration for `op`: `OP_REGISTRY` first,
-    then `custom_ops`, or `None` if unknown."""
+    then `custom_ops`, or `None` if unknown.
+
+    Returns `OpDeclaration(spec, is_custom)` so every caller gets both the
+    declaration object and whether it resolved to a registered primitive
+    (`is_custom=False`) or a spec-scoped custom op (`is_custom=True`) from
+    one single lookup.
+    """
     if not op:
         return None
     from backend.arch.ops import OP_REGISTRY
-    return OP_REGISTRY.get(op) or (custom_ops or {}).get(op)
+    primitive = OP_REGISTRY.get(op)
+    if primitive is not None:
+        return OpDeclaration(primitive, False)
+    if custom_ops is not None:
+        custom = custom_ops(op) if callable(custom_ops) else custom_ops.get(op)
+        if custom is not None:
+            return OpDeclaration(custom, True)
+    return None
 
 
 class CustomOpSpec(BaseModel):
     """Agent-authored novel primitive op, declared in spec YAML.
 
-    Scoped to the enclosing ArchSpec: any node whose `op` matches a key in
-    `ArchSpec.custom_ops` is evaluated against this definition (not against
-    `backend.arch.ops.OP_REGISTRY`). Use this when a model introduces a
-    compute primitive not representable by existing registered ops — declare
-    it here rather than touching Python. Once reviewed, it can be promoted
-    to `ops.py::register_op` for library-wide reuse.
+    Scoped to the enclosing ArchSpec or standalone component: `OP_REGISTRY` is
+    the sole authority for registered primitive names, so `custom_ops` may only
+    declare novel op names not present in `backend.arch.ops.OP_REGISTRY`
+    (colliding names are rejected at parse/validation time). Use this when a
+    model introduces a compute primitive not representable by existing
+    registered ops — declare it here rather than touching Python. Once
+    reviewed, it can be promoted to `ops.py::register_op` for library-wide
+    reuse.
 
     This declares exactly what `ops.build_custom_op_spec()` needs to
     CONSTRUCT an `ops.OpSpec` — not a field-level copy of one. An op's
@@ -380,3 +411,43 @@ class CustomOpSpec(BaseModel):
         Used by ArchSpec validation to check call-site `in:` length.
         """
         return len(self.signature)
+
+
+def _validate_custom_ops_ownership(
+    custom_ops: Dict[str, CustomOpSpec],
+) -> Dict[str, CustomOpSpec]:
+    check_custom_op_collisions(custom_ops)
+    return custom_ops
+
+
+#: Single Pydantic field type for `custom_ops:` declaration tables.
+#: Validates `Dict[str, CustomOpSpec]` first, then rejects any key that
+#: shadows a registered primitive in `OP_REGISTRY`.
+CustomOpsTable = Annotated[
+    Dict[str, CustomOpSpec],
+    AfterValidator(_validate_custom_ops_ownership),
+]
+_CUSTOM_OPS_DICT_ADAPTER: TypeAdapter[Dict[str, CustomOpSpec]] = TypeAdapter(
+    Dict[str, CustomOpSpec]
+)
+
+
+def parse_custom_ops(raw: Any) -> Dict[str, CustomOpSpec]:
+    """Parse and validate a raw `custom_ops:` table through the single
+    schema + `OP_REGISTRY` ownership gate.
+
+    `None` (absent or empty YAML key) yields `{}`. Non-mappings raise
+    `ValueError`. Each entry is validated as a `CustomOpSpec` before
+    `OP_REGISTRY` collision checking runs, so malformed entries report
+    schema/type errors instead of being masked as collisions.
+    """
+    if raw is None:
+        return {}
+    if not isinstance(raw, Mapping):
+        raise ValueError(
+            "custom_ops must be a mapping of op name -> CustomOpSpec, "
+            f"got {type(raw).__name__}"
+        )
+    parsed = _CUSTOM_OPS_DICT_ADAPTER.validate_python(raw)
+    check_custom_op_collisions(parsed)
+    return parsed

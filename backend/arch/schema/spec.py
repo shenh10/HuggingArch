@@ -15,7 +15,7 @@ import backend.arch.dims as dim_registry
 from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.ops_base import ProcessorStep, ShapeKind
 from backend.arch.quant_schemes import QUANT_SCHEMES
-from .custom_ops import (CustomOpSpec, check_custom_op_collisions,
+from .custom_ops import (CustomOpSpec, CustomOpsTable,
                           resolve_op_declaration)
 from .guards import (_check_quant_suffix_in_arch_spec,
                      _check_weight_dim_geometry)
@@ -90,8 +90,8 @@ def _streams_recurrent_state(
     declaration rather than matching `mamba2_scan` and its neighbours by
     name — the set of recurrences is open, and a name list would be a
     second, staler copy of it."""
-    declaration = resolve_op_declaration(op, custom_ops)
-    return declaration is not None and declaration.carries_recurrent_state
+    resolved = resolve_op_declaration(op, custom_ops)
+    return resolved is not None and resolved.spec.carries_recurrent_state
 
 
 
@@ -180,6 +180,12 @@ class ArchSpec(BaseModel):
     # Display bindings: VIEW_KEYS member → config path(s). See VIEW_KEYS.
     view: Dict[str, str] = {}
 
+    # Spec-scoped custom primitive ops — for novel compute primitives that
+    # cannot be expressed by composing existing OP_REGISTRY entries. Names must
+    # be disjoint from OP_REGISTRY (`CustomOpsTable` enforces this before
+    # `blocks` / `components` validation). See CustomOpSpec for fields/usage.
+    custom_ops: CustomOpsTable = Field(default_factory=dict)
+
     # Block computation graphs, by template name. The name is the author's:
     # `blocks["block"]` is what a `template: block` layer resolves to, and it
     # is a graph like any other. There used to be a second field holding that
@@ -208,12 +214,6 @@ class ArchSpec(BaseModel):
     # Populated during loading from the YAML components section.
     component_roles: Dict[str, str] = {}
 
-    # Spec-scoped custom primitive ops — for novel compute primitives that
-    # can't be expressed by composing existing OP_REGISTRY entries. Each entry
-    # is a full CustomOpSpec; node.op names matching a key here are evaluated
-    # via the custom definition. See CustomOpSpec for fields and usage.
-    custom_ops: Dict[str, CustomOpSpec] = {}
-
     # Populated by the loader from `# UNRESOLVED:` comment blocks at the
     # top of the spec YAML — the agent's escape-hatch marker when it gave
     # up before reaching diff=0. The UI surfaces this as a warning banner
@@ -231,17 +231,9 @@ class ArchSpec(BaseModel):
     # (HF safetensors header dtype is canonical at load time).
     quant_context: Optional[QuantContext] = None
 
-    @model_validator(mode="before")
-    @classmethod
-    def _reject_custom_op_collisions_before_fields(cls, data: Any) -> Any:
-        if isinstance(data, Mapping):
-            check_custom_op_collisions(data.get("custom_ops"))
-        return data
-
     @model_validator(mode="after")
     def validate_block_definitions(self) -> "ArchSpec":
         """Ensure either block or blocks is defined, and model references are valid."""
-        self._check_custom_op_collisions()
         dim_registry.refuse_written_derived(
             self.dims, "the model's `dims:`", local=self.dim_symbols)
         if self.blocks is None and not self.components:
@@ -761,7 +753,8 @@ class ArchSpec(BaseModel):
         """The declaration of op `op`: the registered primitive first
         (`OP_REGISTRY` is the unique authority), else the spec's custom op of
         that name; None for no op or an unknown one."""
-        return resolve_op_declaration(op, self.custom_ops)
+        resolved = resolve_op_declaration(op, self.custom_ops)
+        return None if resolved is None else resolved.spec
 
     def _processor_step(self, layer: ModelLayer) -> Optional[str]:
         """The step of a media processor's work `layer`'s op declares
@@ -1071,9 +1064,10 @@ class ArchSpec(BaseModel):
                 graphs.extend(self.components.items())
             for graph_name, bg in graphs:
                 for node_name, node in bg.graph.items():
-                    cop = self.custom_ops.get(node.op)
-                    if cop is None:
+                    resolved = resolve_op_declaration(node.op, self.custom_ops)
+                    if resolved is None or not resolved.is_custom:
                         continue
+                    cop = resolved.spec
                     expected = cop.arity()
                     actual = len(node.inputs)
                     if expected != actual:
@@ -1105,9 +1099,11 @@ class ArchSpec(BaseModel):
                         head_node = bg.graph.get(head)
                         if head_node is None:
                             continue
-                        head_cop = self.custom_ops.get(head_node.op)
-                        if head_cop is None:
+                        head_resolved = resolve_op_declaration(
+                            head_node.op, self.custom_ops)
+                        if head_resolved is None or not head_resolved.is_custom:
                             continue   # not a custom_op — primitive port check ran in BlockGraph
+                        head_cop = head_resolved.spec
                         if port not in (head_cop.secondary_outputs or {}):
                             raise ValueError(
                                 f"Node {node_name!r} in {graph_name!r} "
@@ -1260,8 +1256,6 @@ class ArchSpec(BaseModel):
         order and nothing else supplies one, so any other count is a tensor
         the layer names and never reads, or an input nothing feeds.
         """
-        from backend.arch.ops import OP_REGISTRY
-
         components: Dict[str, BlockGraph] = {
             **(self.components or {}), **(self.blocks or {})}
 
@@ -1274,17 +1268,19 @@ class ArchSpec(BaseModel):
                 if layer.op in components:
                     expected = len(components[layer.op].inputs)
                     what = f"component {layer.op!r}'s formals"
-                elif layer.op in (self.custom_ops or {}):
-                    expected = self.custom_ops[layer.op].arity()
-                    what = f"custom op {layer.op!r}'s signature"
-                elif layer.op in OP_REGISTRY:
-                    expected = OP_REGISTRY[layer.op].arity()
-                    what = f"op {layer.op!r}'s inputs"
-                    if (OP_REGISTRY[layer.op].repeats_last_input
-                            and len(layer.inputs or ()) >= expected):
-                        continue
                 else:
-                    continue
+                    resolved = resolve_op_declaration(layer.op, self.custom_ops)
+                    if resolved is None:
+                        continue
+                    decl, is_custom = resolved
+                    expected = decl.arity()
+                    if is_custom:
+                        what = f"custom op {layer.op!r}'s signature"
+                    else:
+                        what = f"op {layer.op!r}'s inputs"
+                        if (decl.repeats_last_input
+                                and len(layer.inputs or ()) >= expected):
+                            continue
                 named = list(layer.inputs or ())
                 if len(named) != expected:
                     raise ValueError(
@@ -1858,10 +1854,6 @@ class ArchSpec(BaseModel):
             errs = _validate_quant_context_methods(self.quant_context)
             if errs:
                 raise ValueError("; ".join(errs))
-
-    def _check_custom_op_collisions(self) -> None:
-        """custom_ops must not shadow registered primitive names."""
-        check_custom_op_collisions(self.custom_ops)
 
     def _resolve_all_input_ports(self) -> None:
         """Pre-resolve every BlockGraph node's input port disambiguation ONCE, with full ArchSpec context."""
