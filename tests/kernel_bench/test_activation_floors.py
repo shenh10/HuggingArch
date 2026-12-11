@@ -389,3 +389,36 @@ def test_quick_gelu_floor_accepts_and_matches_formula():
     qg = ref_spec.reference({"x": probe})
     assert not torch.allclose(qg, torch.nn.functional.gelu(probe), atol=1e-3)
     assert not torch.allclose(qg, torch.nn.functional.silu(probe), atol=1e-2)
+
+
+# Step-3.7-Flash is FIRST (the model where quick_gelu was previously modeled as
+# erf gelu and where a missing quick_gelu signature would silently drop all 47
+# ViT MLP activation launches in encode plans).
+STEP_PE_TOWERS = ("stepfun-ai/Step-3.7-Flash", "stepfun-ai/Step-5-Preview")
+
+
+@pytest.mark.parametrize("model_id", STEP_PE_TOWERS)
+def test_step_encode_plan_emits_quick_gelu_cells(model_id):
+    """Encode planning on both Step perception-encoder towers emits `quick_gelu`
+    cells for non-empty main views and crops, with no `quick_gelu` rows dropped
+    or unplaced."""
+    from kernel_bench.plan import build_jobs_with_unplaced
+    from tests.snapshots import shared_loader, snapshot_config
+
+    config = snapshot_config(model_id)
+    resolved = shared_loader().match(config, model_id=model_id)
+    media = {
+        "pixel_values": {"n_img": 1},
+        "patch_pixel_values": {"n_crops": 2},
+    }
+    jobs, dropped, unplaced = build_jobs_with_unplaced(
+        model_id=model_id, batch_size=1, seq_len=1024, phase="encode",
+        avg_output_tokens=1, resolved=resolved, media=media)
+    qg_jobs = [j for j in jobs if j["signature"] == "quick_gelu"]
+    assert [j["shape_in"] for j in qg_jobs] == [
+        [1, 2704, 8960],
+        [2, 1296, 8960],
+    ], qg_jobs
+    assert [j["count_per_step"] for j in qg_jobs] == [47, 47], qg_jobs
+    assert [d for d in dropped if "quick_gelu" in d] == []
+    assert [u for u in unplaced if u.get("op") == "quick_gelu"] == []

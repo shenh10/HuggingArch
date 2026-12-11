@@ -1,9 +1,20 @@
 # Perception Encoder ViT block (CLIP-style, with LayerScale).
-# Used by: Step-3.7-Flash vision tower (vision_model.transformer.resblocks).
+# Used by: Step-3.7-Flash and Step-5-Preview vision towers
+# (vision_model.transformer.resblocks).
 #
 # Topology — pre-norm with LayerScale on both branches:
 #   x = x + ls_1.gamma * attn(ln_1(x))
 #   x = x + ls_2.gamma * mlp(ln_2(x))
+#
+# Which attention the block runs is the caller's binding, not a second copy of
+# this block: Step-3.7-Flash runs plain fused-QKV MHA
+# (`perception_encoder_attention`), Step-5-Preview the same MHA with 2-D axial
+# RoPE on q/k (`vit_fused_qkv_rope2d_attention`, inference/vision_encoder.py:261-262).
+# Everything else — the two LayerNorms, both LayerScale gains, the MLP and both
+# residuals — is node-for-node the same, which is why there is one block here
+# and not one per attention ("A per-layer variant is a BINDING, not a copy",
+# components/README.md). The bound piece carries its own `cache:` entry; both
+# declare the same ViT family on their own `v_split`.
 #
 # Sub-components are role-tagged so attention/FFN params land in the
 # right bucket of the dashboard view.
@@ -11,17 +22,27 @@
 # Required dims: d_vis_model, n_vis_heads, d_vis_head, d_vis_ffn     (d_vis_model = n_vis_heads * d_vis_head)
 
 role: block
-description: "Perception Encoder ViT block: pre-norm + LayerScale + fused-QKV attn + biased GELU MLP."
+description: "Perception Encoder ViT block: pre-norm + LayerScale + fused-QKV attn (bound) + biased MLP (activation from the config)."
+params:
+  attn: { kind: component }
 
 graph:
   ln_1:           { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
-  attn:           { op: perception_encoder_attention, in: ln_1 }
+  attn:           { op: <attn>, in: ln_1 }
   ls_1.gamma:     { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   pe_scaled_attn: { op: mul, in: [attn, ls_1.gamma], dim: d_vis_model }
   pe_attn_residual:  { op: add, in: [x, pe_scaled_attn], dim: d_vis_model }
 
   ln_2:           { op: layernorm, in: pe_attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
-  mlp:            { op: perception_encoder_mlp, in: ln_2 }
+  # `vision_config.hidden_act` is `quick_gelu` on both Step towers, and both
+  # serving frameworks feed exactly that field to the encoder: vLLM
+  # models/step3p7.py:53-57 `get_act_fn(config.vision_config.hidden_act)`,
+  # sglang models/step3p7.py:58 `ACT2FN[config.vision_config.hidden_act]`
+  # (v0.30.0 / 0.5.21). Step-5-Preview also ships the encoder itself, which
+  # applies it the same way (inference/vision_encoder.py:193, :301);
+  # Step-3.7-Flash's snapshot does not carry that file, so the frameworks are
+  # the evidence on that side.
+  mlp:            { op: perception_encoder_mlp, in: ln_2, params: { act: quick_gelu } }
   ls_2.gamma:     { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   pe_scaled_mlp:  { op: mul, in: [mlp, ls_2.gamma], dim: d_vis_model }
   pe_block_out:   { op: add, in: [pe_attn_residual, pe_scaled_mlp], dim: d_vis_model }

@@ -33,7 +33,7 @@ graph:
     dim: d_vis_model
     formula: "y[b, i, :] = x[b, i, :] + pos_emb[i, :]   (lookup by patch slot)"
   vision_model.ln_pre:                  { op: layernorm, in: vision_model.add_pe, dim: d_vis_model, weight_axes: [{ replicated: true }] }
-  vision_model.transformer.resblocks:   { op: perception_encoder_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block }
+  vision_model.transformer.resblocks:   { op: perception_encoder_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block, params: { attn: perception_encoder_attention } }
   # 3x3 stride-2 overlapping convs downsample the ViT patch grid before the
   # projector; each `conv2d` OWNS its `.weight`/`.bias` (read here, not
   # orphaned) and shrinks the image's square patch grid stride^2-fold

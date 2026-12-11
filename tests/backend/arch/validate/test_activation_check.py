@@ -428,3 +428,90 @@ def test_synthesized_nested_component_keeps_param_config_gate_alive(tmp_path):
     assert f_b2[0].kind == "param_config_mismatch"
     assert f_b2[0].extra["bound"] == ["silu"]
     assert "params: { act: quick_gelu }" in f_b2[0].detail
+
+
+# A vision tower's activation lives in the vision sub-config, which the
+# text-scoped lookup cannot reach — so a slot declaring
+# `vision_config.hidden_act` is read as a path from the config root.
+#
+# The motivating miss: both Step towers publish `hidden_act: quick_gelu` and
+# Step-3.7-Flash was modeled with the exact (erf) GELU, because WHICH GELU a
+# tower applies was expressed by picking one of two MLP components rather than
+# by a declaration anyone could check. The two routes compared here are
+# independent: the spec's `params: { act: … }` binding on one side, the
+# checkpoint's own config field on the other.
+#
+# Step-3.7-Flash is FIRST: it is the model the defect was found on, so it is
+# the case the default suite runs and the one that goes red on a regression.
+PE_TOWERS = ("stepfun-ai/Step-3.7-Flash", "stepfun-ai/Step-5-Preview")
+PE_MLP = "perception_encoder_mlp"
+
+
+def _pe_resolved(model_id, config):
+    from tests.snapshots import shared_loader
+    return shared_loader().match(config, model_id=model_id)
+
+
+def _pe_act_nodes(model_id, config):
+    from backend.arch.eval.program import Program
+    from backend.arch.ops import OP_REGISTRY
+    program = Program.of(_pe_resolved(model_id, config))
+    return [n for n in program.nodes()
+            if n.name == "act" and OP_REGISTRY[n.op].is_activation
+            and n.display_path.endswith(f"__{PE_MLP}")]
+
+
+@pytest.mark.parametrize("model_id", PE_TOWERS)
+def test_the_tower_applies_the_op_its_config_names(model_id):
+    from tests.snapshots import snapshot_config
+    from backend.arch.ops import op_for_config_name
+    config = snapshot_config(model_id)
+    want = op_for_config_name(config["vision_config"]["hidden_act"])
+    assert want == "quick_gelu"            # x·sigmoid(1.702x)
+    nodes = _pe_act_nodes(model_id, config)
+    assert nodes
+    assert {n.op for n in nodes} == {want}
+
+
+@pytest.mark.parametrize("model_id", PE_TOWERS)
+def test_an_unchanged_checkpoint_passes_the_gate(model_id):
+    from tests.snapshots import snapshot_config
+    from backend.arch.validate._activation import run_param_config_check
+    config = snapshot_config(model_id)
+    assert run_param_config_check(_pe_resolved(model_id, config), config) == []
+
+
+def test_a_config_the_binding_contradicts_is_a_publish_gate_error():
+    import copy
+    from tests.snapshots import snapshot_config
+    from backend.arch.validate._activation import run_param_config_check
+    model_id = PE_TOWERS[0]
+    config = copy.deepcopy(snapshot_config(model_id))
+    config["vision_config"]["hidden_act"] = "gelu_pytorch_tanh"
+    findings = run_param_config_check(_pe_resolved(model_id, config), config)
+    assert findings
+    for f in findings:
+        assert f.kind == "param_config_mismatch"
+        assert f.extra["config_field"] == "vision_config.hidden_act"
+        assert f.extra["bound"] == ["quick_gelu"]
+        assert "params: { act: gelu_tanh }" in f.detail
+
+
+def test_an_activation_no_op_computes_warns_and_does_not_gate():
+    """A checkpoint naming an activation this repo has no op for is a gap in
+    OUR vocabulary, not a wrong binding: no binding could clear it, so gating
+    would refuse to publish a faithful spec over something unmodelled. The
+    finding carries the non-gating kind, which is what the orchestrator routes
+    to the Layer 2 warnings (see test_validate_contract)."""
+    import copy
+    from tests.snapshots import snapshot_config
+    from backend.arch.validate._activation import run_param_config_check
+    model_id = PE_TOWERS[0]
+    config = copy.deepcopy(snapshot_config(model_id))
+    config["vision_config"]["hidden_act"] = "xielu"
+    findings = run_param_config_check(_pe_resolved(model_id, config), config)
+    assert findings
+    for f in findings:
+        assert f.kind == "param_config_unmodelled"
+        assert f.extra["config_value"] == "xielu"
+        assert "approximates it with ['quick_gelu']" in f.detail

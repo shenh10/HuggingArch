@@ -49,9 +49,7 @@ drafts:
   - gated_experts_silu_clamped
   - swiglu_ffn_silu_clamped
   - perception_encoder_rope2d_tower
-  - vit_layerscale_rope2d_quickgelu_block
   - vit_fused_qkv_rope2d_attention
-  - vit_quick_gelu_mlp
 
 components:
   attention: gqa_qknorm_partial_rope_gated_region_sparse_attention

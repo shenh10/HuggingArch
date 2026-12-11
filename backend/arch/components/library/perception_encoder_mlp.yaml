@@ -1,12 +1,22 @@
-# Perception Encoder ViT MLP — 2-linear biased GELU.
-# Used by: Step-3.7-Flash vision tower, inside perception_encoder_block.
+# Perception Encoder ViT MLP — 2 biased linears around one activation.
+# Used by: Step-3.7-Flash and Step-5-Preview vision towers.
+#
+# WHICH activation is a declared fact, not a choice of component: the `act`
+# slot names the config field that states it (`vision_config.hidden_act`), so
+# the publish gate compares the bound op against the checkpoint
+# (validate's param-config check) instead of trusting the caller. The slot has
+# NO default: a caller that forgets to bind it is refused at load time
+# (`BlockGraph.open_slots`), which is the whole point — a default would answer
+# the question silently, and no gate fires on a config that stays quiet.
 #
 # Required dims: d_vis_model, d_vis_ffn
 
 role: ffn_dense
-description: "PE-style biased 2-linear GELU MLP (c_fc + c_proj)."
+description: "PE-style biased 2-linear ViT MLP (c_fc + act + c_proj); the activation is a param slot the config names."
+params:
+  act: { kind: component, config: [vision_config.hidden_act] }
 graph:
   c_fc:     { op: linear, in: x, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
-  gelu:     { op: gelu, in: c_fc, dim: d_vis_ffn }
-  c_proj:   { op: linear, in: gelu, dims: { in: d_vis_ffn, out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
+  act:      { op: <act>, in: c_fc, dim: d_vis_ffn }
+  c_proj:   { op: linear, in: act, dims: { in: d_vis_ffn, out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
 outputs: [c_proj]

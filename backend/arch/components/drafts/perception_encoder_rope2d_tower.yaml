@@ -16,10 +16,16 @@
 #   x = vit_downsampler2(vit_downsampler1(x_as_grid))   # 3x3 stride-2, biased
 #   x = vit_large_projector(x.flatten(2).transpose(1, 2))  # -> text d_model
 #
-# Identical in tensors and in shape to `step3p7_perception_encoder_tower`; it
-# differs in the block it stacks (2-D RoPE on q/k, QuickGELU MLP — see
-# `vit_layerscale_rope2d_quickgelu_block`), which is why it is its own
-# component rather than a binding of that one.
+# Identical in tensors and in shape to `step3p7_perception_encoder_tower`, and
+# it now stacks the SAME block (`perception_encoder_block`); the only thing it
+# states differently is which attention that block runs — 2-D RoPE on q/k,
+# bound at the call site below. The `bias: "0"` on the projector is not a
+# difference either: neither checkpoint ships `vit_large_projector.bias`.
+# So this tower is one binding away from being that one, and the same
+# "A per-layer variant is a BINDING, not a copy" rule that collapsed the two
+# blocks applies to the two towers. Collapsing them moves two more goldens
+# keyed on the tower's name (encoder_weight_per_rank, tp_split_decisions), so
+# it is its own change, not a rider on this one.
 #
 # Required dims: d_vis_model, n_vis_pos_slots, n_vis_channels, s_patch,
 #   n_vis_layers, s_vis_ds_kernel, s_vis_ds_stride, d_vis_ds_out1,
@@ -41,7 +47,7 @@ graph:
     dim: d_vis_model
     formula: "y[b, i, :] = conv1(x)[b, i, :] + posemb[i, :]   (i = patch slot in raster order; vision_encoder.py:491-493)"
   vision_model.ln_pre:                 { op: layernorm, in: vision_model.add_pe, dim: d_vis_model, weight_axes: [{ replicated: true }] }
-  vision_model.transformer.resblocks:  { op: vit_layerscale_rope2d_quickgelu_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block }
+  vision_model.transformer.resblocks:  { op: perception_encoder_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block, params: { attn: vit_fused_qkv_rope2d_attention } }
   # Two 3x3 stride-2 convs over the patch grid (vision_encoder.py:464-472,
   # run at model.py:2377-2378): 52x52 -> 26x26 -> 13x13 = the 169 rows an
   # image occupies in the prompt (config.image_token_len).
