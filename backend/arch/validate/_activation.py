@@ -30,8 +30,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List
 import backend.arch.roles as roles
-from backend.arch.dim_resolution import language_config
-from backend.arch.eval.program import Program
+from backend.arch.dim_resolution import config_path_value, language_config
+from backend.arch.eval.program import BlockStage, Program
 from backend.arch.ops import OP_REGISTRY, op_for_config_name
 
 from backend.hf.forward_source import describe_forward_source
@@ -66,6 +66,28 @@ def _config_field(fields: Any, keys) -> Any:
         if v:
             return v
     return None
+
+
+def _declared_field(keys, fields: Any, config) -> tuple:
+    """`(key, value)` for the first of a param slot's declared `config:` keys
+    this checkpoint publishes, or `(None, None)`.
+
+    A key with a dot is a PATH from the config root, read by the one walker
+    `dims:` and `view:` read theirs with (`vision_config.hidden_act`): a
+    vision tower's activation is not a field of the language model's config,
+    and a slot that could only name fields in that one scope could not say
+    where its value comes from at all. A bare key stays what it always was —
+    a field of the language model's own config, top level or text sub-config."""
+    for k in keys:
+        value = (config_path_value(k, config) if "." in k
+                 else fields.get(k))
+        # Only a non-blank string names an op: a path landing on a sub-config,
+        # a list, a number, a bool, or an empty/blank string states no op name,
+        # and comparing `str()` of it against `config_names` would falsely
+        # report an unmodelled activation for a key that carries none.
+        if isinstance(value, str) and value.strip():
+            return k, value
+    return None, None
 
 
 def _config_scoring_func(fields: Any) -> str | None:
@@ -232,6 +254,22 @@ def run_forward_source_completeness_check(model_id, resolved) -> List[Dict[str, 
     return []
 
 
+def _slot_specs(graph) -> List[tuple]:
+    """`(param_name, config_keys, slot_node_names)` for every param slot on
+    `graph` that declares `config:`, whether `graph` is still parameterized
+    (`graph.params`) or already synthesized (`graph.synth_param_configs`)."""
+    out = []
+    for pname, pspec in (graph.params or {}).items():
+        if pspec.config:
+            slots = frozenset(
+                n for n, gn in graph.graph.items() if gn.op == f"<{pname}>")
+            out.append((pname, pspec.config, slots))
+    for pname, (keys, slots) in (graph.synth_param_configs or {}).items():
+        if keys:
+            out.append((pname, keys, frozenset(slots)))
+    return out
+
+
 def run_param_config_check(resolved, config) -> List[Finding]:
     """A component param slot that declares the config fields naming its
     value (`ParamSpec.config`) is bound to the op the config names.
@@ -249,6 +287,52 @@ def run_param_config_check(resolved, config) -> List[Finding]:
     where = f"config.{scope}." if scope else "config."
     out: List[Finding] = []
     seen = set()
+
+    def _check_site(graph, children, *, template, display_path, op):
+        for pname, config_keys, slots in _slot_specs(graph):
+            field, raw = _declared_field(config_keys, fields, config)
+            if raw is None:   # the checkpoint states nothing for this slot
+                continue
+            want = op_for_config_name(raw)
+            bound = sorted({c.op for c in children if c.name in slots})
+            if want is not None and bound == [want]:
+                continue
+            key = (template, display_path, pname)
+            if key in seen:
+                continue
+            seen.add(key)
+            # A dotted key already says which scope it read; a bare one is
+            # read in the language model's scope, so the message names it.
+            shown = f"config.{field}" if "." in field else f"{where}{field}"
+            if want is None:
+                # A vocabulary gap, not a wrong binding: the checkpoint names
+                # an activation this repo has no op for, so there is no op the
+                # slot COULD be bound to and no binding can clear it. Refusing
+                # to publish over it would gate on what we have not modelled
+                # yet, which is why this is the warning kind — the same answer
+                # `run_activation_check` gives the text FFN for an activation
+                # no op declares. The spec still says what it approximates
+                # with, and the finding says what the checkpoint asked for.
+                kind = "param_config_unmodelled"
+                detail = (
+                    f"[{template or 'model'}] {display_path} "
+                    f"({op}): {shown} = {raw!r} names no "
+                    f"registered op (no op declares it in `config_names`), so "
+                    f"`{pname}` approximates it with {bound}. Register the "
+                    f"activation to model it exactly.")
+            else:
+                kind = "param_config_mismatch"
+                detail = (
+                    f"[{template or 'model'}] {display_path} "
+                    f"({op}): {shown} = {raw!r} is op {want!r}, "
+                    f"but `{pname}` is bound to {bound}. Bind it on the call "
+                    f"site: `params: {{ {pname}: {want} }}`.")
+            out.append(Finding(
+                kind=kind, template=template or None,
+                node=display_path, op=op, detail=detail,
+                extra={"param": pname, "config_field": field,
+                       "config_value": raw, "bound": bound}))
+
     for node in program.nodes():
         if not node.is_component:
             continue
@@ -256,39 +340,30 @@ def run_param_config_check(resolved, config) -> List[Finding]:
             graph = program.spec.get_block(node.op)
         except KeyError:
             continue
-        for pname, pspec in (graph.params or {}).items():
-            if not pspec.config:
+        _check_site(
+            graph, node.children,
+            template=node.template or None,
+            display_path=node.display_path,
+            op=node.op,
+        )
+    # A stack's top-level `BlockStage` (backbone, MTP, vision/video/audio
+    # encoder) runs a template directly without an enclosing `is_component`
+    # node, so walk every stack's stages too. Skip `site_call` stages whose
+    # single root is already an `is_component` node visited above.
+    for stack in program.stacks:
+        for stage in stack.stages:
+            if not isinstance(stage, BlockStage):
                 continue
-            raw = _config_field(fields, pspec.config)
-            if not raw:
+            if stage.template.site_call is not None:
                 continue
-            want = op_for_config_name(str(raw))
-            slots = {n for n, gn in graph.graph.items() if gn.op == f"<{pname}>"}
-            bound = sorted({c.op for c in node.children if c.name in slots})
-            if want is not None and bound == [want]:
+            try:
+                graph = program.spec.get_block(stage.template.name)
+            except KeyError:
                 continue
-            key = (node.template, node.display_path, pname)
-            if key in seen:
-                continue
-            seen.add(key)
-            field = next(k for k in pspec.config if _config_field(fields, (k,)))
-            if want is None:
-                detail = (
-                    f"[{node.template or 'model'}] {node.display_path} "
-                    f"({node.op}): {where}{field} = {raw!r} names no "
-                    f"registered op (no op declares it in `config_names`), "
-                    f"so `{pname}` cannot be bound to it. Register the "
-                    f"activation, or bind `{pname}` to the op that computes "
-                    f"{raw!r}.")
-            else:
-                detail = (
-                    f"[{node.template or 'model'}] {node.display_path} "
-                    f"({node.op}): {where}{field} = {raw!r} is op {want!r}, "
-                    f"but `{pname}` is bound to {bound}. Bind it on the call "
-                    f"site: `params: {{ {pname}: {want} }}`.")
-            out.append(Finding(
-                kind="param_config_mismatch", template=node.template or None,
-                node=node.display_path, op=node.op, detail=detail,
-                extra={"param": pname, "config_field": field,
-                       "config_value": raw, "bound": bound}))
+            _check_site(
+                graph, stage.template.shown,
+                template=stage.template.name,
+                display_path=stage.name,
+                op=stage.template.name,
+            )
     return out

@@ -726,3 +726,48 @@ class TestMetadataTensorsJoin(unittest.TestCase):
                 )
                 self.assertEqual(result.get("unmatched_hf_tensors") or [], [])
                 self.assertEqual(result.get("param_mismatches") or [], [])
+
+
+class TestParamConfigFindingsRideTheRightLayer(unittest.TestCase):
+    """A param-slot finding gates only when it is a deterministic conflict.
+
+    The check produces two kinds. `param_config_mismatch` — the config names
+    an op this repo has and the slot is bound to a different one — is a wrong
+    binding and gates. `param_config_unmodelled` — the config names an
+    activation no op computes — is a gap in our vocabulary: no binding could
+    clear it, so refusing to publish over it would gate on what we have not
+    modelled, which is not what the publish gate is for. The routing is the
+    orchestrator's, so it is tested through a real validate run rather than
+    by reading the check's return value.
+    """
+    MODEL = "meta-llama/Llama-3.2-1B"
+
+    def _validate_with(self, findings):
+        from unittest import mock
+        from tests.backend.arch.validate.test_validator_golden import _run_validate
+        snapshot_config(self.MODEL)
+        with mock.patch(
+            "backend.arch.validate._activation.run_param_config_check",
+            return_value=findings,
+        ):
+            return _run_validate(self.MODEL)
+
+    def _finding(self, kind):
+        from backend.arch.validate._finding import Finding
+        return Finding(kind=kind, detail=f"probe {kind}",
+                       extra={"param": "act", "config_field": "x.y",
+                              "config_value": "zz", "bound": ["gelu"]})
+
+    def test_an_unmodelled_activation_warns_and_still_publishes(self):
+        result = self._validate_with([self._finding("param_config_unmodelled")])
+        self.assertTrue(result["valid"], result["errors"])
+        self.assertNotIn("probe param_config_unmodelled",
+                         " ".join(str(e) for e in result["errors"]))
+        kinds = [w.get("kind") for w in result["activation_warnings"]]
+        self.assertIn("param_config_unmodelled", kinds)
+
+    def test_a_contradicted_binding_still_gates(self):
+        result = self._validate_with([self._finding("param_config_mismatch")])
+        self.assertFalse(result["valid"])
+        self.assertIn("probe param_config_mismatch",
+                      " ".join(str(e) for e in result["errors"]))

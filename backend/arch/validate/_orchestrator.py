@@ -335,15 +335,32 @@ class _Checks:
         self.activation_warnings = self._run("activation check", _activation)
 
         # A param slot whose value the config names (`ParamSpec.config`, the
-        # GDN norm gate's `output_gate_type`) is bound to that op. Grounded
-        # in a config value, like the schedule check; gates. See
+        # GDN norm gate's `output_gate_type`) is bound to that op. See
         # _activation.py.
+        #
+        # Only a DETERMINISTIC conflict gates: the config names an op this
+        # repo has, and the slot is bound to a different one. When the config
+        # names an activation no op computes, the spec can only approximate it
+        # and no binding would clear the finding, so gating would refuse to
+        # publish over a gap in OUR vocabulary — that one warns, which is the
+        # same answer `run_activation_check` gives the text FFN in the same
+        # situation. Which kinds gate is decided here, in the summary, not by
+        # the check module.
         def _param_config():
             from ._activation import run_param_config_check
             return run_param_config_check(resolved, config)
 
-        self.param_config_errors = self._run(
-            "param-config check", _param_config)
+        param_config = self._run("param-config check", _param_config)
+        self.param_config_errors = [
+            f for f in param_config
+            if f.kind != "param_config_unmodelled"]
+        # The non-gating half joins the other soft-fidelity activation
+        # findings: same subject, same statement ("the checkpoint names an
+        # activation we cannot model exactly"), so one channel, not a second
+        # list for a consumer to remember.
+        self.activation_warnings = list(self.activation_warnings) + [
+            f for f in param_config
+            if f.kind == "param_config_unmodelled"]
 
         # The text rotation against the section list the config's rope
         # parameters declare (`mrope_section`, `xdrope_section`). Same

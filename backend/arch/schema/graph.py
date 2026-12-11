@@ -42,12 +42,55 @@ class ParamSpec(BaseModel):
     default: Optional[str] = None  # fallback if caller omits the param
     # HF config fields that name this slot's value, when the model's config
     # carries the choice (`output_gate_type` names the GDN norm-gate
-    # activation). Looked up at the config's top level and in its text
-    # sub-config; when present, the bound op must be the one whose
-    # `config_names` contain the value — validate's param-config check.
+    # activation).
+    #
+    # A bare name is read in the LANGUAGE MODEL's own scope, which is what
+    # `dim_resolution.language_config` locates: the config's top level for a
+    # text model, its text sub-config for a multimodal one — one scope, the
+    # one `d_model` binds through, not both. A DOTTED name is a path from the
+    # config root, read by the walker `dims:` and `view:` read theirs with,
+    # which is how a slot outside the language model says where its value
+    # lives (`vision_config.hidden_act` — a vision tower's activation). Note
+    # the asymmetry with `dims:` / `view:`, which spell that path WITH a
+    # leading `config.` and strip it: here the path has no prefix, and one
+    # written with it is rejected below rather than silently reading nothing.
+    #
+    # When the checkpoint publishes one of them, the bound op must be the one
+    # whose `config_names` contain the value — validate's param-config check.
+    # A checkpoint that publishes none states nothing, and the slot's default
+    # (or the call site's binding, with its source cited) stands.
     # Not serialized when empty, so a spec's dump (and the spec-match
     # fingerprint over it) moves only for the components that declare one.
     config: List[str] = Field(default_factory=list, exclude_if=lambda v: not v)
+
+    @field_validator("config")
+    @classmethod
+    def _config_keys_are_unprefixed(cls, value: List[str]) -> List[str]:
+        """Refuse a `config.`-prefixed key at load time.
+
+        `dims:` and `view:` write `config.vision_config.hidden_act` and strip
+        the prefix; this field does not. An entry carrying it reads nothing,
+        the slot publishes no value, and the param-config gate SKIPS the slot
+        silently — a door that looks shut and is not. The misspelling is one
+        character away from the spelling used everywhere else in a spec, so it
+        is refused here rather than diagnosed later."""
+        for key in value:
+            if key.startswith("config."):
+                raise ValueError(
+                    f"params config key {key!r} must not start with "
+                    f"'config.': this field names a path from the config root "
+                    f"already (write {key[len('config.'):]!r}). Unlike "
+                    f"`dims:` and `view:`, nothing strips the prefix here, so "
+                    f"the key would read nothing and the param-config gate "
+                    f"would skip the slot without a word.")
+            if not key.strip():
+                raise ValueError("params config key must not be blank")
+            if key == "quantization_config" or key.startswith("quantization_config."):
+                raise ValueError(
+                    f"params config key {key!r} must not read "
+                    f"'quantization_config': quantization policy belongs to "
+                    f"`quant_context`, not a component param slot.")
+        return value
 
 
 
@@ -725,6 +768,15 @@ class BlockGraph(BaseModel):
         default=None, json_schema_extra=LOADER_DERIVED)
     synth_params: Dict[str, str] = Field(
         default={}, json_schema_extra=LOADER_DERIVED)
+    # For a synthesized block, the template's `ParamSpec.config` slots that
+    # synthesis substituted out of `params`: `{param_name: (config_keys,
+    # slot_node_names)}`. Synthesis clears `params` so `open_slots` stays
+    # empty and replaces `op: <param>` on the nodes, so without this record
+    # `run_param_config_check` could not see synthesized bindings. `exclude=True`
+    # keeps it out of spec dumps (and P1 fingerprints); `LOADER_DERIVED`
+    # refuses it in authored YAML.
+    synth_param_configs: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = Field(
+        default_factory=dict, exclude=True, json_schema_extra=LOADER_DERIVED)
     # Slot type this component fills. Answers "what kind of plug-in slot
     # can a model spec wire me into?", NOT "what kind of compute do I
     # do?" — those are different concepts. A KV-compressor sub-module

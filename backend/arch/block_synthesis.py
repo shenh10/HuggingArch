@@ -215,11 +215,24 @@ class _BlockSynthesis:
         # role, cache, axioms. Binding `<attn>` or `<rope>`
         # changes which op a node runs, not what the component is; an
         # attention bound to `mrope` still caches its K and V.
+        # Keep any `ParamSpec.config` slot declarations (and the node names
+        # that read `<param>`) on the synthesized graph before clearing
+        # `params`, so `run_param_config_check` still sees them whether this
+        # block runs as a top-level stage or as a nested component.
+        synth_param_configs: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = dict(
+            template_graph.synth_param_configs or {})
+        for pname, pspec in (template_graph.params or {}).items():
+            if pspec.config:
+                slot_nodes = tuple(
+                    nname for nname, gn in template_graph.graph.items()
+                    if gn.op == f"<{pname}>")
+                synth_param_configs[pname] = (tuple(pspec.config), slot_nodes)
         self.synthesized[name] = template_graph.model_copy(update={
             "graph": new_nodes,
             "params": {},
             "synth_template": template,
             "synth_params": dict(resolved),
+            "synth_param_configs": synth_param_configs,
         })
         # A call site reads the role off `component_roles`, for a bound
         # component as for a library one: an attention bound to `mrope`

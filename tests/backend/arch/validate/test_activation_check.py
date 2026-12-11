@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+import pytest
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
@@ -36,7 +37,7 @@ class TestActivationClassification(unittest.TestCase):
         self.assertEqual(op_for("gelu_accurate"), "gelu_tanh")  # tanh form
         self.assertEqual(op_for("relu2"), "relu_squared")
         self.assertEqual(op_for("situ"), "situ")
-        self.assertIsNone(op_for("quick_gelu"))
+        self.assertEqual(op_for("quick_gelu"), "quick_gelu")
         self.assertIsNone(op_for("xielu"))
         self.assertIsNone(op_for(None))
 
@@ -150,3 +151,280 @@ class TestGdnGateActFollowsConfig(unittest.TestCase):
             self.assertEqual(f.kind, "param_config_mismatch")
             self.assertEqual(f.extra["bound"], ["silu"])
             self.assertIn("params: { gate_act: sigmoid }", f.detail)
+
+
+def test_a_declared_key_that_lands_on_a_non_op_value_is_ignored():
+    """A path reaching a dict / list / number / bool / blank string states no
+    activation. Reading it as one would compare `str(value)` against
+    `config_names` and falsely report an unmodelled activation."""
+    from backend.arch.validate._activation import _declared_field
+    config = {"vision_config": {"hidden_act": "quick_gelu", "rope": {"a": 1},
+                                "sizes": [1, 2], "eps": 1e-5, "flag": True,
+                                "empty": "", "blank": "   "}}
+    assert _declared_field(["vision_config.hidden_act"], {}, config) == (
+        "vision_config.hidden_act", "quick_gelu")
+    for key in ("vision_config.rope", "vision_config.sizes", "vision_config.eps",
+                "vision_config.flag", "vision_config.empty",
+                "vision_config.blank", "vision_config"):
+        assert _declared_field([key], {}, config) == (None, None), key
+
+
+def test_invalid_param_config_keys_are_refused_at_load_time():
+    """`dims:` and `view:` write `config.x.y` and strip the prefix; this field
+    does not. Blank keys and `quantization_config.*` (owned by `quant_context`)
+    are also refused at load time rather than silently turning off or
+    overreaching the gate."""
+    from backend.arch.schema.graph import ParamSpec
+    assert ParamSpec(config=["vision_config.hidden_act"]).config == [
+        "vision_config.hidden_act"]
+    with pytest.raises(Exception) as caught:
+        ParamSpec(config=["config.vision_config.hidden_act"])
+    assert "must not start with 'config.'" in str(caught.value)
+    with pytest.raises(Exception) as caught:
+        ParamSpec(config=["   "])
+    assert "must not be blank" in str(caught.value)
+    for bad in ("quantization_config", "quantization_config.quant_method"):
+        with pytest.raises(Exception) as caught:
+            ParamSpec(config=[bad])
+        assert "quantization_config" in str(caught.value)
+
+
+class TestEveryDeclaredConfigKeyIsPublishedSomewhere(unittest.TestCase):
+    """A slot's `config:` keys have to name fields checkpoints really carry.
+
+    The param-config gate only fires on a checkpoint that publishes one of the
+    keys a slot declares. So a typo, a vendor spelling that never shipped, or
+    a key that moved leaves the slot looking guarded while no model can ever
+    reach the comparison — a door with nothing behind it. This walks the whole
+    snapshot corpus using production `language_config(spec.dims, config)` and
+    `_declared_field` so a key cannot pass under a test-only lookup that
+    production cannot reach.
+    """
+
+    def _slots_declaring_config(self):
+        from tests.snapshots import shared_loader
+        loader = shared_loader()
+        out = {}
+        for name in sorted(loader.component_names()):
+            graph = loader.component(name)
+            for pname, pspec in (graph.params or {}).items():
+                if pspec.config:
+                    out[(name, pname)] = tuple(pspec.config)
+        return out
+
+    def test_at_least_one_corpus_checkpoint_publishes_each(self):
+        import json
+        from backend.arch.dim_resolution import language_config
+        from backend.arch.validate._activation import _declared_field
+        from tests.snapshots import SNAPSHOT_DIR, shared_loader
+
+        loader = shared_loader()
+        corpus = []
+        for p in sorted(SNAPSHOT_DIR.glob("*.json")):
+            data = json.loads(p.read_text(encoding="utf-8"))
+            model_id = data.get("model_id") or p.stem.replace("__", "/")
+            cfg = data["config"]
+            resolved = loader.match(cfg, model_id=model_id)
+            _, fields = language_config(resolved.spec.dims, cfg)
+            corpus.append((fields, cfg))
+        self.assertTrue(corpus)
+        slots = self._slots_declaring_config()
+        self.assertTrue(slots, "no slot declares config keys — did the field move?")
+
+        unpublished = {}
+        for (component, pname), keys in sorted(slots.items()):
+            publishers = [
+                cfg for fields, cfg in corpus
+                if _declared_field(keys, fields, cfg)[1] is not None]
+            if not publishers:
+                unpublished[f"{component}.{pname}"] = keys
+        self.assertEqual(unpublished, {},
+                         "slots whose declared config keys no corpus checkpoint "
+                         "publishes — the gate can never fire on them")
+
+
+def _load_synthetic_spec(tmp_path: Path, components: dict[str, str],
+                         model_yaml: str):
+    """Load a self-contained spec tree for testing `run_param_config_check`
+    through the real `SpecLoader` + `_BlockSynthesis` + `Program` pipeline."""
+    from backend.arch.loader import SpecLoader
+    (tmp_path / "components" / "library").mkdir(parents=True)
+    (tmp_path / "components" / "adapters").mkdir()
+    (tmp_path / "components" / "drafts").mkdir()
+    (tmp_path / "models").mkdir()
+    for stem, body in components.items():
+        (tmp_path / "components" / "library" / f"{stem}.yaml").write_text(
+            body, encoding="utf-8")
+    (tmp_path / "models" / "probe_model.yaml").write_text(
+        model_yaml, encoding="utf-8")
+    return SpecLoader(base_dir=str(tmp_path))
+
+
+def test_top_level_block_stage_in_encoder_stack_is_gated(tmp_path):
+    """Blind spot A: a block run directly as a stack's `BlockStage` (such as
+    vision encoder blocks without an enclosing wrapper node) has no
+    `is_component=True` node in `Program.nodes()`, and encoder stacks sit
+    outside `program.walk_stacks`. The gate must still inspect it — both when
+    unsynthesized (default binding) and when synthesized via `params:`."""
+    import textwrap
+    from backend.arch.validate._activation import run_param_config_check
+
+    comp_yaml = textwrap.dedent("""\
+        role: aux_block
+        params:
+          act: { kind: component, default: silu, config: [vision_config.hidden_act] }
+        graph:
+          mlp_act: { op: <act>, in: x, dim: d_model }
+        outputs: [mlp_act]
+    """)
+    base_model = textwrap.dedent("""\
+        match: { model_id: [probe/stage] }
+        dims:
+          d_model: config.hidden_size
+          n_vocab: config.vocab_size
+        model_inputs:
+          input_ids: { kind: tokens }
+          images: { kind: image, axes: [n_images, img_h, img_w] }
+        model:
+          - { name: embed, op: embedding, inputs: [input_ids],
+              boundary_role: input_embedding,
+              dims: { n_vocab: n_vocab, d_model: d_model } }
+          - name: vision
+            group: true
+            aux_kind: vision
+            checkpoint: { prefix: vision, index: local }
+            layers:
+              - { name: patchify, op: patchify, inputs: [images],
+                  dims: { patch: "14", temporal: "1", channels: "3", align: "14" },
+                  segment: temporal_patch, source_anchor: "synthetic test" }
+              - { name: blocks, repeat: "2", streams: { hidden: { carries: true } },
+                  template: top_vit_block, __PARAMS__inputs: [patchify] }
+          - name: embed_merge
+            op: scatter_rows_replace
+            inputs: [embed, blocks]
+            prompt_slots:
+              blocks: { domain: images, defines: true, source_anchor: "synthetic test" }
+          - { name: head, op: linear, boundary_role: output_head,
+              dims: { in: d_model, out: n_vocab }, inputs: [embed_merge] }
+    """)
+
+    # 1. Unsynthesized top-level BlockStage (default binding `silu`).
+    loader_def = _load_synthetic_spec(
+        tmp_path / "unsynth", {"top_vit_block": comp_yaml},
+        base_model.replace("__PARAMS__", ""))
+    cfg_ok = {"model_type": "probe_stage", "hidden_size": 16, "vocab_size": 32,
+              "vision_config": {"hidden_act": "silu"}}
+    res_def = loader_def.match(cfg_ok, model_id="probe/stage")
+    assert run_param_config_check(res_def, cfg_ok) == []
+    cfg_bad = {**cfg_ok, "vision_config": {"hidden_act": "quick_gelu"}}
+    findings = run_param_config_check(res_def, cfg_bad)
+    assert len(findings) == 1
+    assert findings[0].kind == "param_config_mismatch"
+    assert findings[0].extra["bound"] == ["silu"]
+    assert "params: { act: quick_gelu }" in findings[0].detail
+
+    # 2. Synthesized top-level BlockStage (`template + params`, which clears
+    # `graph.params` to `{}` and rewrites `<act>` -> `gelu`).
+    loader_syn = _load_synthetic_spec(
+        tmp_path / "synth", {"top_vit_block": comp_yaml},
+        base_model.replace("__PARAMS__", "params: { act: gelu }, "))
+    cfg_gelu = {**cfg_ok, "vision_config": {"hidden_act": "gelu"}}
+    res_syn = loader_syn.match(cfg_gelu, model_id="probe/stage")
+    vision_group = next(l for l in res_syn.spec.model if l.name == "vision")
+    syn_tpl = next(l for l in vision_group.layers if l.name == "blocks").template
+    assert syn_tpl == "top_vit_block__act-gelu"
+    assert res_syn.spec.get_block(syn_tpl).params == {}
+    assert run_param_config_check(res_syn, cfg_gelu) == []
+    findings_syn = run_param_config_check(res_syn, cfg_bad)
+    assert len(findings_syn) == 1
+    assert findings_syn[0].kind == "param_config_mismatch"
+    assert findings_syn[0].extra["bound"] == ["gelu"]
+    assert "params: { act: quick_gelu }" in findings_syn[0].detail
+
+
+def test_synthesized_nested_component_keeps_param_config_gate_alive(tmp_path):
+    """Blind spot B: `_BlockSynthesis.synthesize` clears `params: {}` on
+    synthesized blocks (e.g. nested dict `params` or `BlockAssignment`). The
+    gate must still check `ParamSpec.config` slots both when the config-bound
+    slot was passed explicitly AND when an unrelated slot triggered synthesis
+    while the config-bound slot stayed at its default."""
+    import textwrap
+    from backend.arch.validate._activation import run_param_config_check
+
+    wrapper_yaml = textwrap.dedent("""\
+        role: block
+        params:
+          inner: { kind: component }
+        graph:
+          sub: { op: <inner>, in: x }
+        outputs: [sub]
+    """)
+    inner_yaml = textwrap.dedent("""\
+        role: ffn_dense
+        params:
+          norm: { kind: component, default: rmsnorm }
+          act: { kind: component, default: silu, config: [vision_config.hidden_act] }
+        graph:
+          n: { op: <norm>, in: x, dim: d_model }
+          a: { op: <act>, in: n, dim: d_model }
+        outputs: [a]
+    """)
+    model_tpl = textwrap.dedent("""\
+        match: { model_id: [probe/synth] }
+        dims:
+          d_model: config.hidden_size
+          n_vocab: config.vocab_size
+        model_inputs:
+          input_ids: { kind: tokens }
+        model:
+          - { name: embed, op: embedding, inputs: [input_ids],
+              boundary_role: input_embedding,
+              dims: { n_vocab: n_vocab, d_model: d_model } }
+          - name: layers
+            repeat: "1"
+            streams: { hidden: { carries: true } }
+            template: outer_wrapper
+            params:
+              inner:
+                template: inner_mlp
+                params: __INNER_PARAMS__
+            inputs: [embed]
+          - { name: head, op: linear, boundary_role: output_head,
+              dims: { in: d_model, out: n_vocab }, inputs: [layers] }
+    """)
+
+    # Case B1: nested synthesis explicitly binds `act: gelu`.
+    loader_b1 = _load_synthetic_spec(
+        tmp_path / "b1",
+        {"outer_wrapper": wrapper_yaml, "inner_mlp": inner_yaml},
+        model_tpl.replace("__INNER_PARAMS__", "{ act: gelu }"))
+    cfg_gelu = {"model_type": "probe_synth", "hidden_size": 16, "vocab_size": 32,
+                "vision_config": {"hidden_act": "gelu"}}
+    res_b1 = loader_b1.match(cfg_gelu, model_id="probe/synth")
+    syn_b1 = res_b1.spec.get_block("inner_mlp__act-gelu")
+    assert syn_b1.params == {}
+    assert run_param_config_check(res_b1, cfg_gelu) == []
+    cfg_qg = {**cfg_gelu, "vision_config": {"hidden_act": "quick_gelu"}}
+    f_b1 = run_param_config_check(res_b1, cfg_qg)
+    assert len(f_b1) == 1
+    assert f_b1[0].kind == "param_config_mismatch"
+    assert f_b1[0].extra["bound"] == ["gelu"]
+    assert "params: { act: quick_gelu }" in f_b1[0].detail
+
+    # Case B2: nested synthesis binds an UNRELATED slot (`norm: layernorm`),
+    # leaving `act` at its default `silu` (`act` is absent from `synth_params`).
+    loader_b2 = _load_synthetic_spec(
+        tmp_path / "b2",
+        {"outer_wrapper": wrapper_yaml, "inner_mlp": inner_yaml},
+        model_tpl.replace("__INNER_PARAMS__", "{ norm: layernorm }"))
+    cfg_silu = {**cfg_gelu, "vision_config": {"hidden_act": "silu"}}
+    res_b2 = loader_b2.match(cfg_silu, model_id="probe/synth")
+    syn_b2 = res_b2.spec.get_block("inner_mlp__norm-layernorm")
+    assert syn_b2.params == {}
+    assert "act" not in syn_b2.synth_params
+    assert run_param_config_check(res_b2, cfg_silu) == []
+    f_b2 = run_param_config_check(res_b2, cfg_qg)
+    assert len(f_b2) == 1
+    assert f_b2[0].kind == "param_config_mismatch"
+    assert f_b2[0].extra["bound"] == ["silu"]
+    assert "params: { act: quick_gelu }" in f_b2[0].detail

@@ -2069,10 +2069,19 @@ class SpecTreeWalker:
             at_site = site is not None and meta.template_name == site.block
             try:
                 roots: List[SpecIRNode] = []
+                # A top-level block template run directly without `params:`
+                # was not synthesized, so its declared `ParamSpec.default`
+                # slots still read `op: <param>` and need the same default
+                # frame `_build_frame` pushes for a component call.
+                block_defaults = {
+                    pname: pspec.default
+                    for pname, pspec in (block.params or {}).items()
+                    if pspec.default is not None
+                }
                 self._build_ir_subgraph(
                     block,
                     parent_prefix="",
-                    params_stack=[],
+                    params_stack=[block_defaults] if block_defaults else [],
                     wrapper_id=None,
                     outer_prefix="",
                     template=meta.label,
