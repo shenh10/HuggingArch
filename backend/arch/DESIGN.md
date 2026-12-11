@@ -601,3 +601,70 @@ derived rather than carried — lives in
 [`docs/evaluation_model.md`](../../docs/evaluation_model.md). Expression
 mechanics (the `_DotPrinter`, dim parsing and caching, axis identity) live
 with their code in `ops.py` and `eval/dim.py`.
+
+## Which ops a law covers is the ops' own declaration
+
+A law that applies to *some* ops — the layout walk's dispatch, the fold
+laws, the renderer's styles, the structural comparator's "written inline"
+rule — needs to know which ones. Two ways to say it, and only one survives
+the next op anybody registers.
+
+The way that does not: a module-level collection of op names at the law.
+It reads like the rule, it is matched against `node.op`, and it can be
+wrong in two directions that nothing reports. A name **nobody registered**
+matches forever nothing while reading as live (four such sets shipped:
+`_ACT_OPS` named three activations that do not exist, `_RANK_STRICT` a
+`matmul`); and a registered op the set **omits** is silently outside the
+law, which is the worse half — whoever registered the op had no way to
+learn the law existed. `head_repeat` was named in four of the five tables
+that key a layout law by op name, and nothing said which one it was missing
+from.
+
+The way that does: the op declares the property (`OpSpec` field), and the
+law asks. `is_view_op`, `repeats_input`, `kv_stream_marker`,
+`never_authored`, `inline_in_forward`, `call_site_dims_contract` are each
+there because a consumer was keeping a list of names instead. When the
+property genuinely has no field yet, declare the field — do not add the
+name.
+
+Where a table is unavoidable because its VALUES are hand-written (a
+dispatch table of functions, a label, a style), it goes through
+`op_names()` / `op_keyed()` in [`op_names.py`](op_names.py) with a `Rule`:
+one predicate over the registry plus a `Bound` saying which way it can be
+contradicted — `membership_is` (both: the declarations generate the set),
+`must_cover` (an op the rule selects must be named), `may_only_cover` (a
+name must satisfy the rule). `verify_all()` runs them, and the direction is
+a real choice: the fold laws bind upward only, because a MISSING law just
+pays a collective it could have deferred while a WRONG one moves a
+reduction past an op the sum does not commute with. A rule that binds
+nowhere cannot be written — that was the old escape hatch, a sentence
+`verify_all` skipped — and a rule selecting no registered op is reported,
+since a claim about nothing cannot be contradicted either.
+
+What the gate found, as one worked example of why the direction matters.
+The fold laws' view half named `head_repeat`, which was **not** a view op,
+**did** copy its input (`repeat_interleave`), and held a view's passthrough
+law all the same — a law that is mathematically true (the repeat is linear)
+and prices worse, because a reduction carried past the copy reduces k times
+the bytes. It is the same combination the bound now refuses for
+`broadcast`, and it escaped that exclusion only because the op never
+declared `repeats_input`: the field had been added for `broadcast`, for
+`broadcast`'s bug, and `head_repeat`'s `formula` string says
+`repeat_interleave` to no reader that dispatches on anything. A table whose
+membership lives on the LAW's side can grow a member like that with nothing
+to say so; one that asks the ops cannot. (The op itself is gone — nothing
+in the corpus used it — but the declaration was straightened first, so that
+restoring it restores the fact too and the bound refuses the law.)
+
+Two things this does not give you. A set whose names the rule itself
+generated (`_TENSOR_MATH_OPS`, `OP_LABEL`) agrees by construction;
+`inventory()` marks those `derived` by reading the registration's source,
+so a reviewer counting checked sets does not count them as checks. And some
+declarations are PRIORS rather than facts: `inline_in_forward` answers per
+op a question that belongs to the (model, op) pair — of the nine corpus
+models whose spec walks `conv1d` (that is the denominator: models the
+engine actually walks the op for, not models whose modeling source mentions
+it), two write a free function and seven a named submodule — so the field
+doc names the counterexamples and the
+derivation that would retire it. The measurements under those judgements
+are re-runnable: [`tools/op_declaration_probes.py`](../../tools/op_declaration_probes.py).
