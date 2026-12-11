@@ -1518,6 +1518,14 @@ register_op(OpSpec("head_repeat",
     # The head axis changes extent across the op, so an incoming shard of it
     # does not come out the other side describing the same partitioning.
     couples_on=("n_heads",),
+    # `repeat_interleave` hands every consumer k copies of a head it was
+    # given once — the same thing `broadcast`'s stride-0 expand does, and the
+    # reason a law must know: a pending cross-rank sum carried PAST this op
+    # reduces k times the bytes it would have before it. The formula below
+    # said so and nothing read a formula; the laws that ask this question
+    # (`eval/traffic`, `layout/attention`, `eval/fusion`, and the fold laws'
+    # upper bound) ask the field.
+    repeats_input=True,
     flops_fn=_zero,
     params_fn=_zero,
     shape_in=(),
