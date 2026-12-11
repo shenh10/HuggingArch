@@ -292,7 +292,8 @@ class _Checks:
         # kv_cached / kv_window) are internally consistent — the non-weight
         # attributes the bytes diff is blind to.
         self.type_contract_warnings = self._run(
-            "type-contract checks", run_type_contract_checks, model_id, resolved)
+            "type-contract checks", run_type_contract_checks, model_id,
+            resolved, analysis=model_result.analysis)
 
         # A score that reads through a selection (`select` operand) reads a
         # bounded number of positions; every cached tensor its keys come

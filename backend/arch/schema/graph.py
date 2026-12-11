@@ -930,12 +930,6 @@ class BlockGraph(BaseModel):
         return [e for e in self.cache.entries if e.state is not None]
 
     @property
-    def kv_borrowed(self) -> bool:
-        """True when this component explicitly declares it owns no persistent
-        cache of its own and instead reads another layer's cache."""
-        return bool(self.cache is not None and self.cache.borrowed)
-
-    @property
     def attn_display(self) -> Optional[str]:
         """Canonical attention label for DISPLAY — the compute-flavor
         `attn_variant` (e.g. DSA) if set, else the `cache.family` KV-cache

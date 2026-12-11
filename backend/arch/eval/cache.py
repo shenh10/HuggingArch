@@ -525,15 +525,22 @@ def identity(program: Any, node: Any) -> Optional[Cache]:
 def cache_of_component(analysis: Any, name: str) -> Optional[Cache]:
     """This component's `Cache` on an already-isolated analysis, or None.
 
-    Empty when the isolated program has no cache entry for `name`. Does not
-    peek the recipe graph to decide emptiness.
+    Returns the derived `Cache` (with owned tensors) when present; otherwise
+    falls back to `identity(program, call)` so a component with a declared
+    cache family and zero owned slots (such as a cross-layer borrowed
+    attention) keeps its `label`/`variant` identity with empty `tensors=()`.
+    Returns None when the component declares neither owned slots nor cache
+    identity. Does not peek the recipe graph to decide emptiness.
     """
     call = next((node for node in analysis.program.nodes()
                  if node.children
                  and binding_of(analysis.program.spec, node.op, name)), None)
     if call is None:
         return None
-    return derive(analysis).get(call)
+    entry = derive(analysis).get(call)
+    if entry is not None:
+        return entry
+    return identity(analysis.program, call)
 
 
 def of_component(analysis: Any, name: str) -> Tuple[CachedTensor, ...]:
@@ -554,7 +561,7 @@ def of_component(analysis: Any, name: str) -> Tuple[CachedTensor, ...]:
         raise ValueError(
             f"isolating {name!r} produced a program that does not call it; "
             f"its cache cannot be read and must not be counted as empty")
-    if call.kv_borrowed or (not call.kv_cached and not call.kv_states):
+    if not call.kv_cached and not call.kv_states:
         return ()
     entry = derive(analysis).get(call)
     return entry.tensors if entry is not None else ()
@@ -611,7 +618,7 @@ def _producing_uids(program: Any, node: Any) -> set:
     stay in lockstep with `_of_component`'s inner/declared split — the
     identity test in `test_eval_cache.py` is the join.
     """
-    if not node.children or node.kv_borrowed:
+    if not node.children:
         return set()
     declared = list(node.kv_cached)
     if not declared:
@@ -640,8 +647,6 @@ def _of_component(
     positions_over: int,
 ) -> Optional[Cache]:
     program = analysis.program
-    if node.kv_borrowed:
-        return None
     declared = list(node.kv_cached)
     state = state_shapes.get(node)
     if not declared and state is None:
@@ -1760,6 +1765,81 @@ def kv_access(analysis: Any) -> Layer[KVAccess]:
                 or access.key_slots:
             values[uid] = access
     return Layer(program, values)
+
+
+def _subtree_nodes(
+    call: Identified,
+) -> Tuple[FrozenSet[int], Tuple[Identified, ...]]:
+    """`(all uids in subtree, leaf nodes in subtree)` for a component call."""
+    uids: set = set()
+    leaves: List[Identified] = []
+    pending = [call]
+    while pending:
+        cur = pending.pop()
+        uids.add(cur.uid)
+        if cur.children:
+            pending.extend(cur.children)
+        else:
+            leaves.append(cur)
+    return frozenset(uids), tuple(leaves)
+
+
+def borrowed_reads(
+    analysis: Any,
+    call: Identified,
+    *,
+    access: Optional[Layer[KVAccess]] = None,
+    held: Optional[Mapping[CacheRef, Tuple[Any, Cache, CachedTensor]]] = None,
+) -> Dict[CacheRef, CachedTensor]:
+    """External persisting `{CacheRef: CachedTensor}` read by leaves in
+    `call`'s IR subtree.
+
+    First-class cross-layer borrow lineage materialized from the single walk's
+    `kv_access(analysis)` and `resident(analysis)`. A `CacheRef` is borrowed by
+    `call` iff a leaf inside `call`'s subtree reads it, it belongs to a
+    persisting `resident` cache, and its owning component (`ref.component`) is
+    outside `call`'s own subtree. Both validators and views read this one fact
+    instead of rescanning graph syntax.
+    """
+    if not call.children:
+        return {}
+    acc = kv_access(analysis) if access is None else access
+    res = resident(analysis) if held is None else held
+    subtree, leaves = _subtree_nodes(call)
+    found: Dict[CacheRef, CachedTensor] = {}
+    for leaf in leaves:
+        entry = acc.values.get(leaf.uid)
+        if entry is None:
+            continue
+        for ref in entry.reads:
+            if ref.component in subtree:
+                continue
+            item = res.get(ref)
+            if item is not None:
+                found[ref] = item[2]
+    return {
+        ref: found[ref]
+        for ref in sorted(found, key=lambda r: (r.component, r.tensor))
+    }
+
+
+def borrowed_by_call(analysis: Any) -> Layer[Dict[CacheRef, CachedTensor]]:
+    """Every language-model component call's borrowed external persisting
+    cached tensors (`borrowed_reads`), keyed by call uid.
+
+    Computes `kv_access(analysis)` and `resident(analysis)` once for the whole
+    walk. Component calls that read no external persisting cache are absent.
+    """
+    access = kv_access(analysis)
+    held = resident(analysis)
+    values: Dict[int, Dict[CacheRef, CachedTensor]] = {}
+    for node in analysis.program.language_nodes():
+        if not node.children:
+            continue
+        reads = borrowed_reads(analysis, node, access=access, held=held)
+        if reads:
+            values[node.uid] = reads
+    return Layer(analysis.program, values)
 
 
 @dataclass(frozen=True)

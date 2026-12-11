@@ -19,7 +19,7 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 import backend.arch.cache_families as cache_families
 import backend.arch.roles as roles
-from backend.arch.eval.cache import CachedTensor, by_call
+from backend.arch.eval.cache import CachedTensor, borrowed_by_call, by_call
 from backend.arch.eval.values import CACHE_LEN
 from backend.arch.eval.dim import algebra, as_extent, eval_dim_expr
 from backend.arch.eval.program import BlockStage, Program
@@ -90,6 +90,9 @@ class _Call:
     axioms: Optional[AxiomSet]
     tensors: Tuple[CachedTensor, ...]
     dims: Mapping[str, Any]
+    #: External persisting cached tensors this call borrows (reads from
+    #: another component/layer) via `eval.cache.borrowed_by_call`.
+    borrowed_tensors: Tuple[CachedTensor, ...] = ()
     #: Whether the cache outlives the forward pass. An encoder's does not.
     persists: bool = True
     #: Why this call's cache could not be read, if it could not.
@@ -111,6 +114,7 @@ class _Call:
         forms = forms or {}
         spec = analysis.program.spec
         caches = by_call(analysis)
+        borrowed = borrowed_by_call(analysis)
         out: List[_Call] = []
         for node in analysis.program.language_nodes():
             if not node.is_component:
@@ -119,6 +123,7 @@ class _Call:
                 continue
             bg = spec.get_block(node.op)
             cache = caches.get(node)
+            borrowed_map = borrowed.get(node)
             out.append(cls(
                 template=(forms.get(node.op) or bg.synth_template
                           or node.op),
@@ -127,8 +132,11 @@ class _Call:
                 label=node.kv_label,
                 axioms=bg.axioms,
                 tensors=cache.tensors if cache is not None else (),
+                borrowed_tensors=(
+                    tuple(borrowed_map.values()) if borrowed_map else ()
+                ),
                 dims=analysis.node_dims.get(node) or {},
-                persists=cache.persists if cache is not None else True,
+                persists=cache.persists if cache is not None else False,
             ))
         if only_forms:
             return out
@@ -197,10 +205,16 @@ class _Call:
 
     def _window_contract(self) -> List[Finding]:
         """A sliding-window cache family keeps windows: every tensor that
-        grows with the sequence caps, and at least one does."""
+        grows with the sequence caps, and at least one does.
+
+        When a call owns no persistent tensors of its own and borrows external
+        persisting tensors, judge the borrowed tensors' boundedness — so a
+        legitimate borrowed SWA layer passes while an SWA-labeled call
+        borrowing unbounded full KV still fails `swa_cache_unbounded`."""
         if self.label not in cache_families.of_kind("windowed"):
             return []
-        growing = [t for t in self.tensors if t.is_growing]
+        subject = self.tensors if self.tensors else self.borrowed_tensors
+        growing = [t for t in subject if t.is_growing]
         if growing and all(_is_window(t) for t in growing):
             return []
         return [Finding(
@@ -210,7 +224,7 @@ class _Call:
                 f"component {self.template!r} is labeled {self.label!r} "
                 f"(sliding-window KV storage) but at {self.path} its cache "
                 f"does not cap as the sequence grows: "
-                f"{[(t.name, str(t.stored)) for t in self.tensors]}. "
+                f"{[(t.name, str(t.stored)) for t in subject]}. "
                 f"Window every cached stream in the graph — a "
                 f"`sliding_window_kv` over each tensor `cache.entries` "
                 f"names, with `dims: {{ s_window: <the model's window> }}`."),

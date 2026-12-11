@@ -50,9 +50,12 @@ class CachedKVNode:
 class KVCacheTopology:
     """Per-layer KV cache topology for a single attention component.
 
-    `supported=True` iff `eval.cache.Cache.tensors` is non-empty. Callers
-    (e.g. the eval cache layer) treat `supported=False` as a signal to
-    fall back to the legacy config-dim heuristic.
+    `supported=True` iff `eval.cache.cache_of_component` yields either owned
+    tensors or a declared cache family (`label`) — so a pure cross-layer
+    borrowed attention with zero owned slots retains its family label and is
+    not mistaken for an unsupported component that needs a legacy dim
+    heuristic. `supported=False` only when the component declares neither
+    owned slots nor a cache family.
 
     `kv_positions_per_query_expr` / `kv_storage_positions_per_query_expr`
     are the first cached tensor's read / stored laws when the component
@@ -124,7 +127,9 @@ def kv_cache_topology(
         label=entry.label if entry is not None else None,
         cached_nodes=nodes,
         elements_per_token=sum(n.elements_per_token for n in per_token),
-        supported=bool(entry is not None and entry.tensors),
+        supported=bool(
+            entry is not None and (entry.tensors or entry.label is not None)
+        ),
         kv_positions_per_query_expr=(
             first.read_positions_expr if first else None),
         kv_storage_positions_per_query_expr=(

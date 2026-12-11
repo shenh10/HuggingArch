@@ -6,7 +6,9 @@ judgment, not a tool check — there is no source-keyword layer here.
 """
 from __future__ import annotations
 
+import os
 import sys
+import tempfile
 import unittest
 import unittest.mock as mock
 from pathlib import Path
@@ -17,7 +19,7 @@ from pydantic import ValidationError
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.arch.loader import ResolvedSpec
+from backend.arch.loader import ResolvedSpec, SpecLoader
 from backend.arch.schema import (
     ArchSpec,
     BlockGraph,
@@ -166,56 +168,484 @@ class TestFieldContracts(unittest.TestCase):
         # ffn_moe isn't an attention component — no kv_* contracts apply.
         self.assertEqual(check_field_contracts(_make_resolved(comps)), [])
 
-    def test_borrowed_cache_rejects_non_empty_entries_at_schema(self):
-        # Layer 1 schema invariant: borrowed=True cannot also declare owned entries.
+    def test_cache_spec_forbids_second_declaration_and_validates_state_entries(self):
+        # CacheSpec has no `borrowed` second-declaration toggle (extra="forbid").
+        with self.assertRaises(ValidationError):
+            CacheSpec(family="MLA", borrowed=True)
         with self.assertRaises(ValidationError):
             CacheSpec(
                 family="MLA",
                 borrowed=True,
-                entries=[CacheEntry(node="wq", kind="latent")],
+                entries=[CacheEntry(state="s", shape=["d_model"],
+                                    carrier="scan", kind="recurrent_state")],
             )
-        valid = CacheSpec(family="MLA", borrowed=True)
-        self.assertTrue(valid.borrowed)
-        self.assertEqual(valid.entries, [])
+        # Zero owned entries is valid (pure borrowed / encoder / live-only).
+        zero_slot = CacheSpec(family="MLA")
+        self.assertEqual(zero_slot.entries, [])
 
-    def test_borrowed_cache_requires_consumer_edge(self):
-        # borrowed=True without kv_cache_view or reads: is rejected.
-        orphan = BlockGraph(
-            inputs=["x"],
-            graph={"wq": GraphNode(op="linear", inputs=["x"],
-                                   dims={"in": "d_model", "out": "d_model"})},
-            outputs=["wq"],
-            role="attention",
-            cache=CacheSpec(family="MLA", borrowed=True),
-        )
-        self.assertIn(
-            "attention_borrowed_without_source",
-            _kinds(check_field_contracts(_make_resolved({"a": orphan}))),
-        )
-        self.assertNotIn(
-            "attention_missing_kv_cached",
-            _kinds(check_field_contracts(_make_resolved({"a": orphan}))),
-        )
-
-    def test_borrowed_cache_passes_with_kv_cache_view(self):
-        # borrowed=True with a kv_cache_view consumer in its graph passes.
-        borrowed = BlockGraph(
-            inputs=["x"],
-            graph={
-                "wq": GraphNode(op="linear", inputs=["x"],
-                                dims={"in": "d_model", "out": "d_model"}),
-                "kv_view": GraphNode(op="kv_cache_view", inputs=["wq"]),
-            },
-            outputs=["kv_view"],
-            role="attention",
-            cache=CacheSpec(family="MLA", borrowed=True),
+        # Recurrent `state:` entries: valid, and malformed combinations rejected.
+        state_entry = CacheEntry(
+            state="s", shape=["d_model"], carrier="scan", kind="recurrent_state",
         )
         self.assertEqual(
-            check_field_contracts(_make_resolved({"a": borrowed})), [])
+            CacheSpec(family="GatedDeltaNet", entries=[state_entry]).entries,
+            [state_entry],
+        )
+        # Mixed node + state entries coexist in one CacheSpec.
+        mixed = CacheSpec(
+            family="Hybrid",
+            entries=[CacheEntry(node="kv", kind="kv"), state_entry],
+        )
+        self.assertEqual(len(mixed.entries), 2)
+        # State entry without shape or carrier or with per-token kind fails.
+        with self.assertRaises(ValidationError):
+            CacheEntry(state="s", carrier="scan", kind="recurrent_state")
+        with self.assertRaises(ValidationError):
+            CacheEntry(state="s", shape=["d_model"], kind="recurrent_state")
+        with self.assertRaises(ValidationError):
+            CacheEntry(state="s", shape=["d_model"], carrier="scan", kind="kv")
 
-    def test_borrowed_cache_passes_with_reads_stream(self):
-        # borrowed=True with an upstream `reads:` stream passes.
-        borrowed = BlockGraph(
+        # A decode-path attention component with a recurrent `state:` entry passes.
+        recurrent = BlockGraph(
+            inputs=["x"],
+            graph={"scan": GraphNode(
+                op="gated_delta_rule", inputs=["x", "x", "x", "x", "x"],
+                dims={"n_lin_k_heads": "1", "n_lin_v_heads": "1",
+                      "d_lin_k_head": "d_model", "d_lin_v_head": "d_model"},
+            )},
+            outputs=["scan"],
+            role="attention",
+            cache=CacheSpec(family="GatedDeltaNet", entries=[state_entry]),
+        )
+        self.assertEqual(
+            check_field_contracts(_make_resolved({"a": recurrent})), [])
+
+
+def _load_yaml_spec(spec_yaml: str, config: dict):
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        f.write(spec_yaml)
+        path = f.name
+    loader = SpecLoader()
+    try:
+        spec = loader.load_model_spec(path)
+    finally:
+        os.unlink(path)
+    resolved = loader.resolve(spec, config)
+    assert resolved is not None
+    return resolved
+
+
+def _cross_layer_kv_spec(
+    *,
+    family: str = "MLA",
+    windowed: bool = False,
+    borrowed_family: str | None = None,
+    borrowed_block_mode: str = "direct",
+    with_decode_variant: bool = False,
+    break_decode_variant: bool = False,
+) -> str:
+    """Build an end-to-end analyzable cross-layer owned -> borrowed model.
+
+    `borrowed_block_mode`:
+      - "direct": borrowed attention declares `reads: [shared_kv]` directly.
+      - "kv_cache_view": borrowed attention wraps `shared_kv` in `kv_cache_view`.
+      - "block_formal": outer block declares `reads: [shared_kv]` and passes it
+        as a formal argument to `borrowed_attn(x, shared_kv)`.
+      - "subcomponent": outer `borrowed_attn` delegates `reads: [shared_kv]` to
+        a child sub-component (`identity`) and attends its output.
+      - "mixed": layer 1 owns a local SWA `k_local` slot AND borrows `shared_kv`.
+    """
+    b_family = borrowed_family or family
+    kv_op = (
+        "kv: { op: sliding_window_kv, in: k_proj, dims: { s_window: s_window } }"
+        if windowed else
+        "kv: { op: identity, in: k_proj }"
+    )
+    kv_kind = "kv" if family in ("GQA", "SWA") else "latent"
+    dv_line = "    decode_variant: borrowed_attn_decode\n" if with_decode_variant else ""
+
+    if borrowed_block_mode == "direct":
+        borrowed_comp = f"""
+  borrowed_attn:
+    role: attention
+    attn_variant: DSA
+    cache: {{ family: {b_family} }}
+{dv_line}    reads: [shared_kv]
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: shared_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        cross_block = """
+  cross_decoder:
+    graph:
+      attn: { op: borrowed_attn, in: x }
+    outputs: [attn]
+"""
+    elif borrowed_block_mode == "kv_cache_view":
+        borrowed_comp = f"""
+  borrowed_attn:
+    role: attention
+    cache: {{ family: {b_family} }}
+    reads: [shared_kv]
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kv_view: {{ op: kv_cache_view, in: shared_kv, dims: {{ compress_ratio: "1" }} }}
+      kh: {{ op: head_split, in: kv_view, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        cross_block = """
+  cross_decoder:
+    graph:
+      attn: { op: borrowed_attn, in: x }
+    outputs: [attn]
+"""
+    elif borrowed_block_mode == "block_formal":
+        borrowed_comp = f"""
+  borrowed_attn:
+    role: attention
+    inputs: [x, ext_kv]
+    cache: {{ family: {b_family} }}
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: ext_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        cross_block = """
+  cross_decoder:
+    reads: [shared_kv]
+    graph:
+      attn: { op: borrowed_attn, in: [x, shared_kv] }
+    outputs: [attn]
+"""
+    elif borrowed_block_mode == "subcomponent":
+        borrowed_comp = f"""
+  kv_reader:
+    reads: [shared_kv]
+    graph:
+      ext: {{ op: identity, in: shared_kv }}
+    outputs: [ext]
+  borrowed_attn:
+    role: attention
+    cache: {{ family: {b_family} }}
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      src: {{ op: kv_reader, in: x }}
+      kh: {{ op: head_split, in: src, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        cross_block = """
+  cross_decoder:
+    graph:
+      attn: { op: borrowed_attn, in: x }
+    outputs: [attn]
+"""
+    elif borrowed_block_mode == "mixed":
+        borrowed_comp = f"""
+  borrowed_attn:
+    role: attention
+    cache:
+      family: {b_family}
+      entries: [{{ node: k_local, kind: kv }}]
+    reads: [shared_kv]
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      k_proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      k_local: {{ op: sliding_window_kv, in: k_proj, dims: {{ s_window: s_window }} }}
+      kh_loc: {{ op: head_split, in: k_local, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh_ext: {{ op: head_split, in: shared_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      s_loc: {{ op: attention_score, in: [qh, kh_loc], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      p_loc: {{ op: softmax, in: s_loc, dims: {{ n_heads: n_heads }} }}
+      c_loc: {{ op: attention_apply, in: [p_loc, kh_loc], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      s_ext: {{ op: attention_score, in: [qh, kh_ext], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      p_ext: {{ op: softmax, in: s_ext, dims: {{ n_heads: n_heads }} }}
+      c_ext: {{ op: attention_apply, in: [p_ext, kh_ext], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      comb: {{ op: add, in: [c_loc, c_ext], dims: {{ dim: d_head }} }}
+      merged: {{ op: head_merge, in: comb, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        cross_block = """
+  cross_decoder:
+    graph:
+      attn: { op: borrowed_attn, in: x }
+    outputs: [attn]
+"""
+    else:
+        raise ValueError(borrowed_block_mode)
+
+    extra_decode = ""
+    if with_decode_variant:
+        if break_decode_variant:
+            extra_decode = f"""
+  borrowed_attn_decode:
+    role: attention
+    cache: {{ family: {b_family} }}
+    graph:
+      out: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+        else:
+            extra_decode = f"""
+  borrowed_attn_decode:
+    role: attention
+    cache: {{ family: {b_family} }}
+    reads: [shared_kv]
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: shared_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+"""
+
+    return f"""
+match: {{ model_type: [_test_cross_layer_kv] }}
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  s_window: "4"
+  n_heads: "2"
+  d_head: "8"
+  n_kv_heads: "2"
+blocks:
+  owned_attn:
+    role: attention
+    cache:
+      family: {family}
+      entries: [{{ node: kv, kind: {kv_kind} }}]
+    stream_out: {{ shared_kv: kv }}
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      k_proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      {kv_op}
+      kh: {{ op: head_split, in: kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+{borrowed_comp}
+{extra_decode}
+  self_decoder:
+    graph:
+      attn: {{ op: owned_attn, in: x }}
+    outputs: [attn]
+{cross_block}
+model_inputs:
+  input_ids: {{ kind: tokens }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }},
+      weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: {{ hidden: {{ carries: true }}, shared_kv: {{}} }}
+    per_layer:
+      assign:
+        - {{ type: s, range: ["0", "0"] }}
+        - {{ type: c, rest: true, reads_from: {{ shared_kv: "0" }} }}
+      map:
+        s: {{ template: self_decoder }}
+        c: {{ template: cross_decoder }}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers],
+      weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+
+_BASE_CFG = {
+    "torch_dtype": "bfloat16",
+    "hidden_size": 16,
+    "num_hidden_layers": 2,
+    "vocab_size": 32,
+    "model_type": "_test_cross_layer_kv",
+}
+
+
+class TestCrossLayerBorrowedContracts(unittest.TestCase):
+    """Cross-layer KV borrowing is proven from `eval.cache`'s single-walk
+    lineage (`borrowed_by_call` + `context_span_gaps`), never from syntax
+    heuristics (`kv_cache_view`, arbitrary `reads:`, or ancestor streams)."""
+
+    # --- Positive cases: true cross-layer owned -> borrowed ---
+
+    def test_cross_layer_mla_borrowed_passes_contracts_and_axioms(self):
+        from backend.arch.validate._axioms import run_axiom_checks
+
+        resolved = _load_yaml_spec(_cross_layer_kv_spec(family="MLA"), _BASE_CFG)
+        self.assertEqual(check_field_contracts(resolved), [])
+        self.assertEqual(run_axiom_checks("demo", resolved), [])
+
+    def test_cross_layer_gqa_with_kv_cache_view_on_external_stream_passes(self):
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(family="GQA", borrowed_block_mode="kv_cache_view"),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+
+    def test_block_level_reads_passed_via_formal_passes(self):
+        # BlockMeta.stream_reads forwarded as a formal argument to borrowed_attn.
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(family="MLA", borrowed_block_mode="block_formal"),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+
+    def test_subcomponent_reads_identity_passes(self):
+        # CSA2-style composite: sub-component reads shared_kv via identity.
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(family="MLA", borrowed_block_mode="subcomponent"),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+
+    def test_borrowed_decode_variant_passes(self):
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(family="MLA", with_decode_variant=True),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+
+    def test_mixed_ownership_owned_and_borrowed_coexist(self):
+        from backend.arch.eval import cache as cache_mod
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(
+                family="MLA", borrowed_family="SWA",
+                borrowed_block_mode="mixed",
+            ),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+        analysis = Deployment(Program.of(resolved)).at(
+            batch=1, input_tokens=16).analyze()
+        derived = cache_mod.derive(analysis)
+        borrowed = cache_mod.borrowed_by_call(analysis)
+        mixed_call = next(
+            n for n in analysis.program.language_nodes()
+            if n.op == "borrowed_attn"
+        )
+        # Owns local k_local, and simultaneously borrows external owned_attn.kv.
+        self.assertEqual([t.name for t in derived.get(mixed_call).tensors], ["k_local"])
+        ext_refs = borrowed.get(mixed_call)
+        self.assertEqual(len(ext_refs), 1)
+        only_ref = next(iter(ext_refs))
+        self.assertEqual(only_ref.tensor, "kv")
+        self.assertNotEqual(only_ref.component, mixed_call.uid)
+
+    def test_cross_layer_swa_borrowed_passes_axioms_and_sets_persists_false(self):
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.validate._axioms import _Call, run_axiom_checks
+
+        cfg = {**_BASE_CFG, "sliding_window": 4}
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(family="SWA", windowed=True), cfg,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+        self.assertEqual(run_axiom_checks("demo", resolved), [])
+
+        # Borrowed call has no own cache -> persists must be False (not default True).
+        analysis = Deployment(Program.of(resolved)).at(
+            batch=1, input_tokens=16).analyze()
+        calls = _Call.all_in(resolved, analysis)
+        by_tmpl = {c.template: c for c in calls}
+        self.assertTrue(by_tmpl["owned_attn"].persists)
+        self.assertFalse(by_tmpl["borrowed_attn"].persists)
+        self.assertEqual(len(by_tmpl["borrowed_attn"].borrowed_tensors), 1)
+
+    def test_swa_borrowing_unbounded_full_kv_still_fails_swa_cache_unbounded(self):
+        from backend.arch.validate._axioms import run_axiom_checks
+
+        # Source layer is unbounded full KV (windowed=False), borrower claims SWA.
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(
+                family="GQA", windowed=False, borrowed_family="SWA",
+            ),
+            _BASE_CFG,
+        )
+        self.assertEqual(check_field_contracts(resolved), [])
+        axiom_findings = run_axiom_checks("demo", resolved)
+        self.assertIn("swa_cache_unbounded", _kinds(axiom_findings))
+
+    # --- Negative cases: syntax loopholes must all be rejected ---
+
+    def test_local_kv_cache_view_without_external_source_rejected(self):
+        spec = """
+match: { model_type: [_test_local_kv_view] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }
+blocks:
+  local_only_attn:
+    role: attention
+    cache: { family: MLA }
+    graph:
+      wq: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv_view: { op: kv_cache_view, in: wq, dims: { compress_ratio: "1" } }
+      qh: { op: head_split, in: wq, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: kv_view, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  blk:
+    graph: { attn: { op: local_only_attn, in: x } }
+    outputs: [attn]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    template: blk
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = _load_yaml_spec(
+            spec, {**_BASE_CFG, "num_hidden_layers": 1, "model_type": "_test_local_kv_view"},
+        )
+        # Verify the model itself actually analyzes cleanly so the rejection
+        # proves borrowed-lineage enforcement rather than an eval error.
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+        Deployment(Program.of(resolved)).at(batch=1, input_tokens=16).analyze()
+        self.assertIn("attention_missing_kv_cached", _kinds(check_field_contracts(resolved)))
+
+    def test_dangling_reads_stream_rejected(self):
+        dangling = BlockGraph(
             inputs=["x"],
             reads=["target_kv"],
             graph={
@@ -226,44 +656,339 @@ class TestFieldContracts(unittest.TestCase):
             },
             outputs=["out"],
             role="attention",
-            cache=CacheSpec(family="MLA", borrowed=True),
+            cache=CacheSpec(family="MLA"),
         )
+        self.assertIn(
+            "attention_missing_kv_cached",
+            _kinds(check_field_contracts(_make_resolved({"a": dangling}))),
+        )
+
+    def test_non_kv_stream_reads_rejected(self):
+        # Stream produced by a non-cached tensor (like dsa_topk / hc_pre_mix).
+        spec = """
+match: { model_type: [_test_non_kv_stream] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size }
+blocks:
+  producer_attn:
+    role: attention
+    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    stream_out: { hc_pre_mix: aux }
+    graph:
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      aux: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      out: { op: add, in: [kv, aux], dims: { dim: d_model } }
+    outputs: [out]
+  fake_borrowed_attn:
+    role: attention
+    cache: { family: MLA }
+    reads: [hc_pre_mix]
+    graph:
+      wq: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      out: { op: add, in: [wq, hc_pre_mix], dims: { dim: d_model } }
+    outputs: [out]
+  b0:
+    graph: { a: { op: producer_attn, in: x } }
+    outputs: [a]
+  b1:
+    graph: { a: { op: fake_borrowed_attn, in: x } }
+    outputs: [a]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, hc_pre_mix: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { hc_pre_mix: "0" } }
+      map:
+        p: { template: b0 }
+        c: { template: b1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = _load_yaml_spec(
+            spec, {**_BASE_CFG, "model_type": "_test_non_kv_stream"},
+        )
+        findings = check_field_contracts(resolved)
         self.assertEqual(
-            check_field_contracts(_make_resolved({"a": borrowed})), [])
-
-    def test_borrowed_cache_contributes_zero_cached_uids_and_keeps_identity(self):
-        # Oracle: owned + borrowed layers -> cached_node_uids contains only
-        # the owned layer's slot; identity() still reports borrowed's family.
-        from backend.arch.eval.cache import cached_node_uids, identity
-        from backend.arch.eval.program import Program
-
-        owned = _attn(family="MLA", entries=[CacheEntry(node="wq", kind="latent")])
-        borrowed = BlockGraph(
-            inputs=["x"],
-            graph={
-                "wq": GraphNode(op="linear", inputs=["x"],
-                                dims={"in": "d_model", "out": "d_model"}),
-                "kv_view": GraphNode(op="kv_cache_view", inputs=["wq"]),
-            },
-            outputs=["kv_view"],
-            role="attention",
-            cache=CacheSpec(family="MLA", borrowed=True),
+            [(f.kind, f.template) for f in findings],
+            [("attention_missing_kv_cached", "fake_borrowed_attn")],
         )
-        resolved = _make_resolved({"owned_attn": owned, "borrowed_attn": borrowed})
-        program = Program.of(resolved)
-        uids = cached_node_uids(program)
-        # Exactly one cached node (owned_attn.wq), none from borrowed_attn.
-        self.assertEqual(len(uids), 1)
-        cached_node = program.by_uid(next(iter(uids)))
-        self.assertEqual(cached_node.parent.op, "owned_attn")
-        # Borrowed component retains its family identity for display/classification.
-        borrowed_call = next(
-            n for n in program.language_nodes() if n.op == "borrowed_attn"
+
+    def test_unrelated_ancestor_stream_reads_rejected(self):
+        # Outer block reads a stream (even a real cached stream!), but never
+        # passes it into the inner attention component.
+        spec = """
+match: { model_type: [_test_ancestor_stream] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size }
+blocks:
+  owned_attn:
+    role: attention
+    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    stream_out: { shared_kv: kv }
+    graph:
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      out: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  orphan_attn:
+    role: attention
+    cache: { family: MLA }
+    graph:
+      wq: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [wq]
+  b0:
+    graph: { a: { op: owned_attn, in: x } }
+    outputs: [a]
+  b1:
+    reads: [shared_kv]
+    graph:
+      a: { op: orphan_attn, in: x }
+      out: { op: add, in: [a, shared_kv], dims: { dim: d_model } }
+    outputs: [out]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_kv: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_kv: "0" } }
+      map:
+        p: { template: b0 }
+        c: { template: b1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = _load_yaml_spec(
+            spec, {**_BASE_CFG, "model_type": "_test_ancestor_stream"},
         )
-        self.assertTrue(borrowed_call.kv_borrowed)
-        ident = identity(program, borrowed_call)
-        self.assertIsNotNone(ident)
-        self.assertEqual(ident.label, "MLA")
+        findings = check_field_contracts(resolved)
+        self.assertEqual(
+            [(f.kind, f.template) for f in findings],
+            [("attention_missing_kv_cached", "orphan_attn")],
+        )
+
+    def test_universal_quantifier_rejects_when_any_call_site_lacks_source(self):
+        # Same component called in two blocks: layer 1 passes shared_kv (backed),
+        # layer 2 passes uncached x (unbacked) -> must fail (all, not any).
+        spec = """
+match: { model_type: [_test_all_calls] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }
+blocks:
+  owned_attn:
+    role: attention
+    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    stream_out: { shared_kv: kv }
+    graph:
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      out: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  shared_attn:
+    role: attention
+    inputs: [x, ext_kv]
+    cache: { family: MLA }
+    graph:
+      qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: ext_kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0:
+    graph: { a: { op: owned_attn, in: x } }
+    outputs: [a]
+  b1_backed:
+    reads: [shared_kv]
+    graph: { a: { op: shared_attn, in: [x, shared_kv] } }
+    outputs: [a]
+  b2_unbacked:
+    graph: { a: { op: shared_attn, in: [x, x] } }
+    outputs: [a]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_kv: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: ok, range: ["1", "1"], reads_from: { shared_kv: "0" } }
+        - { type: bad, rest: true }
+      map:
+        p: { template: b0 }
+        ok: { template: b1_backed }
+        bad: { template: b2_unbacked }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = _load_yaml_spec(
+            spec, {**_BASE_CFG, "num_hidden_layers": 3, "model_type": "_test_all_calls"},
+        )
+        findings = check_field_contracts(resolved)
+        self.assertEqual(
+            [(f.kind, f.template) for f in findings],
+            [("attention_missing_kv_cached", "shared_attn")],
+        )
+
+    def test_broken_decode_variant_without_borrow_rejected(self):
+        resolved = _load_yaml_spec(
+            _cross_layer_kv_spec(
+                family="MLA", with_decode_variant=True, break_decode_variant=True,
+            ),
+            _BASE_CFG,
+        )
+        findings = check_field_contracts(resolved)
+        self.assertIn("attention_missing_kv_cached", _kinds(findings))
+        self.assertIn("borrowed_attn_decode", [f.template for f in findings])
+
+    def test_partial_borrow_with_uncovered_local_v_rejected_via_span_gaps(self):
+        # Layer 1 borrows K from layer 0, but leaves V as an uncached local
+        # projection wrapped in kv_cache_view -> decode `context_span_gaps`
+        # exposes uncovered V rows and rejects the component.
+        spec = """
+match: { model_type: [_test_partial_borrow] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }
+blocks:
+  owned_attn:
+    role: attention
+    cache: { family: GQA, entries: [{ node: kv, kind: kv }] }
+    stream_out: { shared_k: kv }
+    graph:
+      qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kh: { op: head_split, in: kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  partial_borrowed_attn:
+    role: attention
+    cache: { family: GQA }
+    reads: [shared_k]
+    graph:
+      qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: shared_k, dims: { n_heads: n_heads, d_head: d_head } }
+      v_local: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v_view: { op: kv_cache_view, in: v_local, dims: { compress_ratio: "1" } }
+      vh: { op: head_split, in: v_view, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0:
+    graph: { a: { op: owned_attn, in: x } }
+    outputs: [a]
+  b1:
+    graph: { a: { op: partial_borrowed_attn, in: x } }
+    outputs: [a]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_k: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_k: "0" } }
+      map:
+        p: { template: b0 }
+        c: { template: b1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = _load_yaml_spec(
+            spec, {**_BASE_CFG, "model_type": "_test_partial_borrow"},
+        )
+        findings = check_field_contracts(resolved)
+        self.assertEqual(
+            [(f.kind, f.template) for f in findings],
+            [("attention_missing_kv_cached", "partial_borrowed_attn")],
+        )
+
+    def test_hy4_shared_dsa_topk_cannot_masquerade_as_borrowed_kv(self):
+        # Real Hy4 snapshot: mla_dsa_gated_sink_attention_shared only shares
+        # dsa_topk (not KV cache). Clearing its entries must be caught whether
+        # cleared on base alone or on both base and absorbed decode_variant.
+        from tests.snapshots import resolve_snapshot, shared_loader
+
+        loader = shared_loader()
+        hy4 = resolve_snapshot("tencent/Hy4-preview", loader)
+        self.assertEqual(check_field_contracts(hy4), [])
+
+        bg_shared = hy4.spec.get_block("mla_dsa_gated_sink_attention_shared")
+        comps = dict(hy4.spec.components)
+        comps["mla_dsa_gated_sink_attention_shared"] = bg_shared.model_copy(
+            update={"cache": CacheSpec(family="MLA", entries=[])},
+        )
+        broken_base = hy4.with_spec(
+            hy4.spec.model_copy(update={"components": comps}),
+        )
+        f_base = check_field_contracts(broken_base)
+        self.assertIn(
+            ("attention_missing_kv_cached", "mla_dsa_gated_sink_attention_shared"),
+            [(f.kind, f.template) for f in f_base],
+        )
+
+        abs_bg = loader.decode_form(
+            hy4.spec.name, "mla_dsa_gated_sink_attention_shared_absorbed",
+        )
+        comps["mla_dsa_gated_sink_attention_shared_absorbed"] = abs_bg.model_copy(
+            update={"cache": CacheSpec(family="MLA", entries=[])},
+        )
+        broken_both = hy4.with_spec(
+            hy4.spec.model_copy(update={"components": comps}),
+        )
+        f_both = check_field_contracts(broken_both)
+        pairs = [(f.kind, f.template) for f in f_both]
+        self.assertIn(
+            ("attention_missing_kv_cached", "mla_dsa_gated_sink_attention_shared"),
+            pairs,
+        )
+        self.assertIn(
+            ("attention_missing_kv_cached", "mla_dsa_gated_sink_attention_shared_absorbed"),
+            pairs,
+        )
+
+    def test_dsv2_lite_local_kv_cache_view_cannot_bypass_missing_entries(self):
+        from tests.snapshots import resolve_snapshot, shared_loader
+
+        loader = shared_loader()
+        dsv2 = resolve_snapshot("deepseek-ai/DeepSeek-V2-Lite", loader)
+        self.assertEqual(check_field_contracts(dsv2), [])
+        bg = dsv2.spec.get_block("mla_no_qcomp_attention")
+        comps = dict(dsv2.spec.components)
+        comps["mla_no_qcomp_attention"] = bg.model_copy(
+            update={"cache": CacheSpec(family="MLA", entries=[])},
+        )
+        broken = dsv2.with_spec(dsv2.spec.model_copy(update={"components": comps}))
+        self.assertIn(
+            ("attention_missing_kv_cached", "mla_no_qcomp_attention"),
+            [(f.kind, f.template) for f in check_field_contracts(broken)],
+        )
 
 
 class TestSwaWindowGates(unittest.TestCase):

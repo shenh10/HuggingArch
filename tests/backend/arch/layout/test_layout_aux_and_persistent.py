@@ -222,5 +222,202 @@ class TestFusionHandoff(unittest.TestCase):
         self.assertTrue(set(rewrite.dropped) <= set(rebased.states.values))
 
 
+class TestBorrowedCacheWriteEndpoints(unittest.TestCase):
+    """Cross-layer owned -> borrowed KV under distributed prefill (TP + CP/DCP):
+    `layout/close` and `cache_endpoint_records` settle write endpoints ONLY for
+    the owned layer's `cached_node_uids`; the borrowed layer has zero write
+    endpoints, zero `CACHE_ENDPOINT` redistributes, and zero persistent KV bytes."""
+
+    @staticmethod
+    def _borrowed_cla_resolved():
+        import os
+        import tempfile
+        from backend.arch.loader import SpecLoader
+
+        spec_yaml = """
+match: { model_type: [_layout_borrowed_cla] }
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "4"
+  d_head: "8"
+  n_kv_heads: "4"
+blocks:
+  owned_attn:
+    role: attention
+    cache:
+      family: GQA
+      entries: [{ node: k_proj, kind: kv }]
+    stream_out: { shared_kv: k_proj }
+    graph:
+      q_proj:
+        op: linear
+        in: x
+        dims: { in: d_model, out: "n_heads * d_head" }
+        weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }]
+      k_proj:
+        op: linear
+        in: x
+        dims: { in: d_model, out: "n_kv_heads * d_head" }
+        weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }]
+      qh: { op: head_split, in: q_proj, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k_proj, dims: { n_heads: n_kv_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out:
+        op: linear
+        in: merged
+        dims: { in: "n_heads * d_head", out: d_model }
+        weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }]
+    outputs: [out]
+  borrowed_attn:
+    role: attention
+    cache: { family: GQA }
+    reads: [shared_kv]
+    graph:
+      q_proj:
+        op: linear
+        in: x
+        dims: { in: d_model, out: "n_heads * d_head" }
+        weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }]
+      qh: { op: head_split, in: q_proj, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: shared_kv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out:
+        op: linear
+        in: merged
+        dims: { in: "n_heads * d_head", out: d_model }
+        weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }]
+    outputs: [out]
+  self_decoder:
+    graph: { attn: { op: owned_attn, in: x } }
+    outputs: [attn]
+  cross_decoder:
+    graph: { attn: { op: borrowed_attn, in: x } }
+    outputs: [attn]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - name: embed
+    op: embedding
+    inputs: [input_ids]
+    boundary_role: input_embedding
+    dims: { n_vocab: n_vocab, d_model: d_model }
+    weight_axes: [{ replicated: true }, { replicated: true }]
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_kv: {} }
+    per_layer:
+      assign:
+        - { type: s, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_kv: "0" } }
+      map:
+        s: { template: self_decoder }
+        c: { template: cross_decoder }
+  - name: head
+    op: linear
+    boundary_role: output_head
+    dims: { in: d_model, out: n_vocab }
+    inputs: [layers]
+    weight_axes: [{ replicated: true }, { replicated: true }]
+"""
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            f.write(spec_yaml)
+            path = f.name
+        loader = SpecLoader()
+        try:
+            spec = loader.load_model_spec(path)
+        finally:
+            os.unlink(path)
+        cfg = {
+            "torch_dtype": "bfloat16",
+            "hidden_size": 32,
+            "num_hidden_layers": 2,
+            "vocab_size": 64,
+            "model_type": "_layout_borrowed_cla",
+        }
+        resolved = loader.resolve(spec, cfg)
+        assert resolved is not None
+        return resolved
+
+    def test_close_and_physical_cache_only_settle_owned_layer(self):
+        from backend.arch.layout.close import cache_endpoint_records
+        from backend.arch.layout.physical_cache import physical_cache_view
+
+        resolved = self._borrowed_cla_resolved()
+        for label, parallel in (
+            ("tp2_cp2_pcp", ParallelConfig(tp_attention=2, tp_dense_ffn=2, cp=2)),
+            ("tp2_cp2_dcp2", ParallelConfig(
+                tp_attention=2, tp_dense_ffn=2, cp=2, dcp=2)),
+        ):
+            with self.subTest(label=label):
+                step = evaluate_step(
+                    resolved, parallel, phase="prefill", **_workload("prefill"),
+                )
+                analysis = step.analysis
+                program = analysis.program
+
+                owned_call = next(
+                    n for n in program.language_nodes() if n.op == "owned_attn"
+                )
+                borrowed_call = next(
+                    n for n in program.language_nodes() if n.op == "borrowed_attn"
+                )
+
+                def _subtree(root):
+                    out, stack = set(), [root]
+                    while stack:
+                        cur = stack.pop()
+                        out.add(cur.uid)
+                        stack.extend(cur.children or ())
+                    return out
+
+                owned_uids = _subtree(owned_call)
+                borrowed_uids = _subtree(borrowed_call)
+
+                # Only the owned layer contributes cached_node_uids.
+                cached_uids = cache_mod.cached_node_uids(program)
+                self.assertEqual(len(cached_uids), 1)
+                self.assertTrue(cached_uids <= owned_uids)
+                self.assertFalse(cached_uids & borrowed_uids)
+
+                # `cache_endpoint_records` and `analysis.redistributes` never
+                # touch any node in the borrowed layer.
+                endpoint_records = cache_endpoint_records(analysis.rule, analysis)
+                for rec in endpoint_records:
+                    self.assertIn(rec.node, owned_uids)
+                    self.assertNotIn(rec.node, borrowed_uids)
+                self.assertFalse(any(
+                    rec.input_index == -2 and rec.node in borrowed_uids
+                    for rec in analysis.redistributes
+                ))
+
+                # `physical_cache_view` bills ONLY the owned layer's per-rank KV.
+                phys_view = physical_cache_view(analysis)
+                # Global: 32 tokens * 32 channels * 2 B = 2048 B.
+                # Per rank: divided by tp=2 and positions_over=dcp (1 or 2).
+                expected_per_rank = (32 * 32 * 2) / (2 * parallel.dcp)
+                self.assertEqual(phys_view.storage_bytes_at(32), expected_per_rank)
+
+                # Borrowed layer reads owned layer's CacheRef with 0 writes and 0 gaps.
+                ref = cache_mod.CacheRef(owned_call.uid, "k_proj")
+                self.assertEqual(
+                    list(cache_mod.borrowed_reads(analysis, borrowed_call)),
+                    [ref],
+                )
+                access = cache_mod.kv_access(analysis).values
+                self.assertFalse(any(
+                    access.get(uid) and access[uid].writes
+                    for uid in borrowed_uids
+                ))
+                self.assertEqual(cache_mod.context_span_gaps(analysis), ())
+
+
 if __name__ == "__main__":
     unittest.main()

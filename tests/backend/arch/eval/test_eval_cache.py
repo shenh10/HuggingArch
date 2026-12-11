@@ -1064,3 +1064,241 @@ class TestStoredAsTheForwardQuantisesIt(unittest.TestCase):
         self.assertEqual(bound.scale_counts(512, 512, 1), (7.0, 0.0))
         with self.assertRaises(ValueError):
             bound.bytes_per_element(32)  # a tail wider than the row
+
+
+class TestCrossLayerBorrowedLineage(unittest.TestCase):
+    """End-to-end oracle for cross-layer borrowed KV lineage (`borrowed_reads`,
+    `borrowed_by_call`), zero persistent bytes on borrowed layers, isolated
+    `of_component` / `cache_of_component` / `kv_cache_topology`, and mixed
+    ownership."""
+
+    @staticmethod
+    def _load(spec_yaml: str, config: dict):
+        import os
+        import tempfile
+        from backend.arch.loader import SpecLoader
+
+        with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+            f.write(spec_yaml)
+            path = f.name
+        loader = SpecLoader()
+        try:
+            spec = loader.load_model_spec(path)
+        finally:
+            os.unlink(path)
+        resolved = loader.resolve(spec, config)
+        assert resolved is not None
+        return resolved
+
+    @staticmethod
+    def _shared_kv_yaml(*, family: str, windowed: bool, include_ffn: bool = True) -> str:
+        kv_kind = "kv" if family in ("GQA", "SWA") else "latent"
+        kv_op = (
+            "kv: { op: sliding_window_kv, in: k_proj, dims: { s_window: s_window } }"
+            if windowed else
+            "kv: { op: identity, in: k_proj }"
+        )
+        variant_line = "    attn_variant: DSA\n" if family == "MLA" else ""
+        ffn_def = """
+  plain_ffn:
+    role: ffn_dense
+    graph:
+      proj: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [proj]
+""" if include_ffn else ""
+        ffn_call = (
+            "      mlp: { op: plain_ffn, in: attn }\n    outputs: [mlp]"
+            if include_ffn else
+            "    outputs: [attn]"
+        )
+        return f"""
+match: {{ model_type: [_eval_borrowed_kv] }}
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  s_window: "4"
+  n_heads: "2"
+  d_head: "8"
+blocks:
+  owned_attn:
+    role: attention
+{variant_line}    cache:
+      family: {family}
+      entries: [{{ node: kv, kind: {kv_kind} }}]
+    stream_out: {{ shared_kv: kv }}
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      k_proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      {kv_op}
+      kh: {{ op: head_split, in: kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+  borrowed_attn:
+    role: attention
+{variant_line}    cache: {{ family: {family} }}
+    reads: [shared_kv]
+    graph:
+      qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: shared_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+{ffn_def}
+  self_decoder:
+    graph:
+      attn: {{ op: owned_attn, in: x }}
+{ffn_call}
+  cross_decoder:
+    graph:
+      attn: {{ op: borrowed_attn, in: x }}
+    outputs: [attn]
+model_inputs:
+  input_ids: {{ kind: tokens }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }},
+      weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: {{ hidden: {{ carries: true }}, shared_kv: {{ shape: [B, s_query, d_model] }} }}
+    per_layer:
+      assign:
+        - {{ type: s, range: ["0", "0"] }}
+        - {{ type: c, rest: true, reads_from: {{ shared_kv: "0" }} }}
+      map:
+        s: {{ template: self_decoder }}
+        c: {{ template: cross_decoder }}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers],
+      weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+    def test_borrowed_mla_and_swa_zero_persistent_bytes_and_lineage(self):
+        from backend.arch.eval.cache import (
+            CacheRef,
+            borrowed_by_call,
+            borrowed_reads,
+            cache_of_component,
+            context_span_gaps,
+            derive,
+            kv_access,
+            of_component,
+        )
+        from backend.arch.eval.cache_view import cache_view_from_analysis
+        from backend.arch.eval.transforms import analyze_isolated
+        from backend.inference.kv_topology import kv_cache_topology
+
+        cfg = {
+            "torch_dtype": "bfloat16",
+            "hidden_size": 16,
+            "num_hidden_layers": 4,
+            "vocab_size": 32,
+            "model_type": "_eval_borrowed_kv",
+        }
+        for family, windowed, expected_positions in (
+            ("MLA", False, 16),
+            ("SWA", True, 4),
+        ):
+            with self.subTest(family=family):
+                resolved = self._load(
+                    self._shared_kv_yaml(family=family, windowed=windowed),
+                    cfg,
+                )
+                for phase in ("prefill", "decode"):
+                    dep = Deployment(Program.of(resolved)).at(
+                        batch=1, input_tokens=16,
+                    )
+                    analysis = (
+                        dep.during("decode", cache_len=16).analyze()
+                        if phase == "decode" else dep.during("prefill").analyze()
+                    )
+                    owned_call = next(
+                        n for n in analysis.program.language_nodes()
+                        if n.op == "owned_attn"
+                    )
+                    borrowed_call = next(
+                        n for n in analysis.program.language_nodes()
+                        if n.op == "borrowed_attn"
+                    )
+
+                    # 1. derive() & cache_view: only owned layer holds persistent bytes;
+                    #    3 borrowed layers add 0 persistent bytes.
+                    derived = derive(analysis)
+                    self.assertIn(owned_call.uid, derived.values)
+                    self.assertNotIn(borrowed_call.uid, derived.values)
+                    owned_entry = derived.get(owned_call)
+                    expected_bytes = expected_positions * 16 * 2  # bf16
+                    self.assertEqual(owned_entry.bytes_at(16), expected_bytes)
+                    view = cache_view_from_analysis(analysis)
+                    self.assertEqual(view.storage_bytes_at(16), expected_bytes)
+
+                    # 2. First-class borrowed lineage: exact external CacheRef + tensor.
+                    expected_ref = CacheRef(owned_call.uid, "kv")
+                    by_call_map = borrowed_by_call(analysis)
+                    self.assertIsNone(by_call_map.get(owned_call))
+                    self.assertEqual(
+                        borrowed_reads(analysis, owned_call), {},
+                    )
+                    b_reads = by_call_map.get(borrowed_call)
+                    self.assertEqual(list(b_reads), [expected_ref])
+                    self.assertEqual(
+                        borrowed_reads(analysis, borrowed_call), b_reads,
+                    )
+                    self.assertEqual(b_reads[expected_ref].name, "kv")
+
+                    # 3. kv_access: borrowed leaves have 0 writes and read owned ref;
+                    #    context_span_gaps is empty.
+                    access = kv_access(analysis).values
+                    borrowed_leaves = []
+                    stack = [borrowed_call]
+                    while stack:
+                        cur = stack.pop()
+                        if cur.children:
+                            stack.extend(cur.children)
+                        else:
+                            borrowed_leaves.append(cur)
+                    self.assertTrue(
+                        all(
+                            not (access.get(leaf.uid) and access[leaf.uid].writes)
+                            for leaf in borrowed_leaves
+                        )
+                    )
+                    self.assertTrue(
+                        any(
+                            access.get(leaf.uid)
+                            and expected_ref in access[leaf.uid].reads
+                            for leaf in borrowed_leaves
+                        )
+                    )
+                    self.assertEqual(context_span_gaps(analysis), ())
+
+                # 4. Isolated views: of_component == (), cache_of_component &
+                #    kv_cache_topology keep label & supported=True (not None/False).
+                isolated = analyze_isolated(resolved, "borrowed_attn")
+                self.assertEqual(of_component(isolated, "borrowed_attn"), ())
+                iso_cache = cache_of_component(isolated, "borrowed_attn")
+                self.assertIsNotNone(iso_cache)
+                self.assertEqual(iso_cache.label, family)
+                self.assertEqual(iso_cache.tensors, ())
+                if family == "MLA":
+                    self.assertEqual(iso_cache.variant, "DSA")
+
+                topo = kv_cache_topology(resolved, "borrowed_attn")
+                self.assertEqual(topo.label, family)
+                self.assertTrue(topo.supported)
+                self.assertEqual(topo.cached_nodes, [])
+                self.assertEqual(topo.elements_per_token, 0)
+
+                # Non-cache component still reports label=None, supported=False.
+                ffn_topo = kv_cache_topology(resolved, "plain_ffn")
+                self.assertIsNone(ffn_topo.label)
+                self.assertFalse(ffn_topo.supported)
