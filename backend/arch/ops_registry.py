@@ -584,6 +584,24 @@ _act_op("gelu_tanh", 8, "y = 0.5·x·(1 + tanh(√(2/π)·(x + 0.044715·x³)))"
         "GELU, tanh approximation (transformers gelu_pytorch_tanh / gelu_new / gelu_fast / gelu_accurate).",
         config_names=("gelu_pytorch_tanh", "gelu_python_tanh", "gelu_new", "gelu_fast",
                       "gelu_accurate"))
+# The sigmoid approximation of GELU, as CLIP-derived vision towers ship it
+# (`hidden_act: quick_gelu`; transformers `ACT2FN["quick_gelu"]` is
+# `QuickGELUActivation`, `input * sigmoid(1.702 * input)`). One elementwise
+# function of one element, so ONE op — the same shape of function as `silu`
+# (`x · sigmoid(x)`, also one op). Writing it out as scale_const → sigmoid →
+# mul instead would charge three passes over the tensor for a function the
+# framework computes in one.
+#
+# Coefficient 6 is the formula's own scalar count under eval/flops.py's rule:
+# `1.702·x` (1) + `1/(1 + exp(−z))` (4, which is what `sigmoid` itself counts)
+# + the final multiply (1). That is also what fusion conservation requires —
+# `scale_const(1) + sigmoid(4) + mul(1)` — so collapsing the three nodes into
+# this one moves no FLOPs, only the bytes the intermediates round-tripped.
+# NOT silu's 4 + 1: silu's 4 is on flops.py's known-debt list (the rule gives
+# it 5), and deriving a new op from a debt value would quietly add new debt.
+_act_op("quick_gelu", 6, "y = x · sigmoid(1.702·x)",
+        "GELU, sigmoid approximation (transformers quick_gelu / QuickGELUActivation; CLIP-style ViT towers).",
+        config_names=("quick_gelu",))
 # DeepSeek-V4's lightning indexer applies ReLU to the score matrix
 # `[B, n_heads, s_query, s_kv]` that `attention_score` produces.
 _act_op("relu",      1, "y = max(0, x)",                          "Rectified linear unit.",

@@ -1365,6 +1365,7 @@ _HANDLERS = op_keyed({
     "silu": _linear.unary,
     "gelu": _linear.unary,
     "gelu_tanh": _linear.unary,
+    "quick_gelu": _linear.unary,
     "relu": _linear.unary,
     "relu_squared": _linear.unary,
     "add_const": _linear.unary,
