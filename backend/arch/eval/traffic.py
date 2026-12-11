@@ -96,6 +96,7 @@ import sympy as sp
 
 from ..dims import get as dim_symbol
 from ..dtypes import dtype_bytes, is_unquantized
+from ..op_names import is_join_name
 from ..ops import (OP_REGISTRY, ShapeKind, attention_kernel,
                    DISPATCH_OP, declaration_is_gemm, gather_source,
                    is_identity_source, passes_a_lone_operand,
@@ -1187,10 +1188,12 @@ def _fanout(node: Optional[Identified], shapes: Mapping[int, Any],
         indexer broadcasts its [B, S, H] head weights to the score's
         [B, H, S, T] for the `mul`; the fused MQA-logits kernel, like the
         unfused multiply, reads the H weights per token once, not T times;
-      * `concat` takes the MINIMUM across branches. It declares
-        `is_view_op=False` because "torch.cat always allocates", and yet the
-        walker recurses through it: when EVERY branch is a broadcast the kernel
-        does not concatenate at all, and when only some are — prefill MLA
+      * a JOIN (`op_names.is_join_name`: every op laying tensors end to end
+        along one axis, `concat` and `kv_stream_concat` alike) takes the
+        MINIMUM across branches. Such an op declares `is_view_op=False`
+        because "torch.cat always allocates", and yet the walker recurses
+        through it: when EVERY branch is a broadcast the kernel does not
+        concatenate at all, and when only some are — prefill MLA
         concatenates a real head-split with a broadcast rope — nothing may be
         dropped. Minimum is the fan-out reading of that intersection;
       * a declared view op passes through.
@@ -1223,7 +1226,7 @@ def _fanout_factor(node: Optional[Identified], shapes: Mapping[int, Any],
         return (_fanout_factor(src, shapes, seen, edges=edges)
                 if src is not None else _Fanout())
 
-    if op == "concat":
+    if is_join_name(op):
         if not sources or any(s is None for s in sources):
             return _Fanout()
         factors = [_of(s) for s in sources]
