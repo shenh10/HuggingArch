@@ -214,6 +214,7 @@ PIPIT = SnapshotFacts({}, _header({}), {"preprocess_pipit.py": "\n".join([
     '    """`pixel_values` holds every patch; each image has `prod(grid[i])`.',  # 2
     "    Only the `<|media_pad|>` positions are embedding slots.",             # 3
     '    """',                                                                 # 4
+    "def forward(self, x): return x",                                          # 5
 ])})
 
 
@@ -429,6 +430,7 @@ FINCH = SnapshotFacts({}, _header({}), {"modeling_finch.py": "\n".join([
     "class FinchExpertBank(nn.Module):",                                           # 1
     "        self.wi = nn.Parameter(torch.empty(self.n_experts, "
     "2 * self.ffn_dim, self.model_dim))",                                          # 2
+    "    def forward(self, x): return x",                                          # 3
 ])})
 FINCH_PASS_TABLES = (
     TABLE_F + '| 1 | routed experts wi | `src: modeling_finch.py:2 '
@@ -617,7 +619,8 @@ def test_unbackticked_count_tag_is_checked_like_a_backticked_one():
 # The source column holds a bare citation and the tags column a `src:` tag
 # quoting those same lines.
 WREN_SOURCE = "\n".join(
-    ["    pass"] * 210
+    ["def forward(self, x):"]
+    + ["    pass"] * 209
     + ["        mix = torch.sigmoid(mix_w * mix_scale + mix_b) + self.mix_eps"]      # 211
     + ["    pass"] * (1032 - 211)
     + ["        hidden = embeds.unsqueeze(2).expand("
@@ -671,6 +674,7 @@ def test_a_bare_source_cell_citing_other_lines_than_the_tag_stays_unverified():
 # Every status written as `✅`; the source and config are cut down to the
 # cited lines.
 _PLOVER_LINES = {
+    1: "def forward(self, x):",
     902: "        self.mixer_kind = config.mixer_kinds[layer_idx]",
     955: '    _skip_keys_on_load = [r"^draft.*"]',
     1010: "        if embeds is None:",
@@ -745,3 +749,213 @@ def test_a_fact_the_run_did_not_capture_checks_nothing():
         check = facts.check_tag(kind, body)
         assert check.status == UNVERIFIED and "cannot be checked" in check.detail
     assert SnapshotFacts.empty().check_tag("cfg", "rope_theta = 1").status == UNVERIFIED
+
+
+# -- Forward-source completeness gate (zero forward source forbids PASS) -----
+
+_KIMI_CONFIG_ONLY = "\n".join([
+    "class KimiK3Config:",                                                         # 1
+    '    """Mentioning `def forward(self, x):` in a docstring is not code."""',    # 2
+    "    model_type = 'kimi_k3'",                                                  # 3
+    "    hidden_size = 7168",                                                      # 4
+])
+
+_KIMI_CONFIG_ONLY_REPORT = (
+    TABLE_F
+    + '| 1 | hidden size | `src: configuration_kimi_k3.py:4 "hidden_size = 7168"` '
+    + "| hidden | [sem] | match |\n"
+    + "\n| component / node | op | forward step # |\n|---|---|---|\n"
+    + "| hidden | linear | 1 |\n"
+)
+
+
+def test_config_only_source_with_vllm_fetch_failed_blocks_pass():
+    """HF shipped only `configuration_*.py` (zero `def forward`) and vLLM fetch
+    returned `FetchFailed`: even a clean Table F/S PASS must record `error`."""
+    from backend.hf.vllm_source import FetchFailed
+
+    facts = SnapshotFacts(
+        {"architectures": ["KimiK31ForConditionalGeneration"], "hidden_size": 7168},
+        _header({}),
+        {"configuration_kimi_k3.py": _KIMI_CONFIG_ONLY},
+        vllm_status=FetchFailed(
+            "HTTPStatusError: 500 Internal Server Error",
+            ("KimiK31ForConditionalGeneration",),
+        ),
+    )
+    assert not facts.has_forward_source()
+    assert facts.forward_source_files() == []
+
+    ev = ReviewEvidence.audit(_KIMI_CONFIG_ONLY_REPORT, facts)
+    assert ev.rows[0].status == VERIFIED
+    blockers = ev.pass_blockers()
+    assert any("incomplete_source" in b and "500" in b for b in blockers), blockers
+    assert _final_verdict("pass", {"valid": True}, ev) == "error"
+    assert _final_verdict("no_pass", {"valid": True}, ev) == "no_pass"
+    assert _final_verdict("pass", {"valid": False}, ev) == "no_pass"
+    rendered = ev.render("pass")
+    assert "incomplete_source" in rendered
+    assert "vLLM fetch failed" in rendered
+
+
+def test_config_only_source_without_vllm_also_blocks_pass():
+    """Zero forward source forbids PASS even when vLLM returns `NotInVllm` or
+    was not queried."""
+    from backend.hf.vllm_source import NotInVllm
+
+    for vllm_status in (None, NotInVllm(("CustomArch",))):
+        facts = SnapshotFacts(
+            {"hidden_size": 7168}, _header({}),
+            {"configuration_kimi_k3.py": _KIMI_CONFIG_ONLY},
+            vllm_status=vllm_status,
+        )
+        ev = ReviewEvidence.audit(_KIMI_CONFIG_ONLY_REPORT, facts)
+        assert any("incomplete_source" in b for b in ev.pass_blockers())
+        assert _final_verdict("pass", {"valid": True}, ev) == "error"
+
+
+def test_config_only_hf_plus_vllm_forward_allows_pass():
+    """When HF only ships `configuration_*.py` but vLLM provides real modeling
+    files defining `forward()`, a verified PASS is allowed."""
+    from backend.hf.vllm_source import VllmModelSource
+
+    vllm_model_py = (
+        "class KimiK3ForConditionalGeneration:\n"
+        "    def forward(self, input_ids):\n"
+        "        return self.embed_tokens(input_ids)\n"
+    )
+    vllm_res = VllmModelSource(
+        commit="deadbeef",
+        architectures=("KimiK31ForConditionalGeneration",),
+        files=({"path": "vllm/models/kimi_k3/nvidia/model.py", "text": vllm_model_py},),
+    )
+    facts = SnapshotFacts(
+        {"hidden_size": 7168}, _header({}),
+        {
+            "configuration_kimi_k3.py": _KIMI_CONFIG_ONLY,
+            "vllm/models/kimi_k3/nvidia/model.py": vllm_model_py,
+        },
+        vllm_status=vllm_res,
+    )
+    assert facts.has_forward_source()
+    assert facts.forward_source_files() == ["vllm/models/kimi_k3/nvidia/model.py"]
+    report = (
+        TABLE_F
+        + '| 1 | embed | `src: vllm/models/kimi_k3/nvidia/model.py:3 '
+        + '"return self.embed_tokens(input_ids)"` | embed | [sem] | match |\n'
+        + "\n| component / node | op | forward step # |\n|---|---|---|\n"
+        + "| embed | embedding | 1 |\n"
+    )
+    ev = ReviewEvidence.audit(report, facts)
+    assert ev.pass_blockers() == []
+    assert _final_verdict("pass", {"valid": True}, ev) == "pass"
+
+
+def test_prepare_review_records_vllm_fetch_failed_and_blocks_pass(monkeypatch, tmp_path):
+    """End-to-end prep -> evidence -> verdict gate with fake source (no network):
+    HF config-only + vLLM HTTP 500 -> FetchFailed -> PASS rejected as error."""
+    from backend.hf.vllm_source import FetchFailed
+    from backend.spec_worker import reviewer
+    from backend.spec_worker._prompts import tasks
+    from backend.spec_worker.describe_target import A_MODEL
+
+    snap = {
+        "config": {
+            "architectures": ["KimiK31ForConditionalGeneration"],
+            "model_type": "kimi_k3",
+            "hidden_size": 7168,
+        },
+        "metadata": {},
+        "forward_source": {
+            "source": "hf_modeling_files",
+            "paths": ["configuration_kimi_k3.py"],
+            "files": [{"path": "configuration_kimi_k3.py", "text": _KIMI_CONFIG_ONLY}],
+        },
+    }
+    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(
+        reviewer, "_build_prompt_context",
+        lambda model_id: ("sys", "gt", {"_snapshot_data": snap}),
+    )
+    monkeypatch.setattr(reviewer, "validate_report", lambda *a, **k: {"valid": True})
+    monkeypatch.setattr(
+        tasks.VllmModelSource, "for_config",
+        classmethod(lambda cls, cfg, tree=None: FetchFailed(
+            "HTTPStatusError: 500", ("KimiK31ForConditionalGeneration",))),
+    )
+
+    class _Bundle:
+        spec_yaml = "name: kimi\n"
+        def record_files(self):
+            return []
+
+    prep = reviewer.prepare_review(
+        "moonshotai/Kimi-K3.1-pro", record_id="r1", reviewer_id="u1",
+        bundle=_Bundle(), target=A_MODEL,
+    )
+    assert isinstance(prep["vllm_source_status"], FetchFailed)
+    facts = prep["evidence_facts"]
+    assert not facts.has_forward_source()
+    ev = ReviewEvidence.audit(_KIMI_CONFIG_ONLY_REPORT, facts)
+    assert _final_verdict("pass", prep["validate_result"], ev) == "error"
+    assert any("incomplete_source" in b and "500" in b for b in ev.pass_blockers())
+
+
+def test_prepare_review_stages_vllm_kimi_k3_semantic_files(monkeypatch, tmp_path):
+    """End-to-end `prepare_review` with a fake 153+ file `kimi_k3` vLLM tree
+    (no network): stages `nvidia/{model,dsa,kda,mla,mtp}.py`, excludes
+    `specialized_decode`/`xpu`, and enables a verified PASS."""
+    from backend.hf.vllm_source import VllmModelSource, VllmTree
+    from backend.spec_worker import reviewer
+    from backend.spec_worker.describe_target import A_MODEL
+    from tests.backend.hf.test_vllm_source import _kimi_k3_tree
+
+    fake_tree, _reads = _kimi_k3_tree()
+    snap = {
+        "config": {
+            "architectures": ["KimiK31ForConditionalGeneration"],
+            "model_type": "kimi_k3",
+            "hidden_size": 7168,
+        },
+        "metadata": {},
+        "forward_source": {
+            "source": "hf_modeling_files",
+            "paths": ["configuration_kimi_k3.py"],
+            "files": [{"path": "configuration_kimi_k3.py", "text": _KIMI_CONFIG_ONLY}],
+        },
+    }
+    monkeypatch.setattr(reviewer, "seed_review_overlay", lambda *a, **k: str(tmp_path))
+    monkeypatch.setattr(
+        reviewer, "_build_prompt_context",
+        lambda model_id: ("sys", "gt", {"_snapshot_data": snap}),
+    )
+    monkeypatch.setattr(reviewer, "validate_report", lambda *a, **k: {"valid": True})
+    monkeypatch.setattr(VllmTree, "at_main", classmethod(lambda cls: fake_tree))
+
+    class _Bundle:
+        spec_yaml = "name: kimi\n"
+        def record_files(self):
+            return []
+
+    prep = reviewer.prepare_review(
+        "moonshotai/Kimi-K3.1-pro", record_id="r2", reviewer_id="u1",
+        bundle=_Bundle(), target=A_MODEL,
+    )
+    assert isinstance(prep["vllm_source_status"], VllmModelSource)
+    for rel in ("model.py", "dsa.py", "kda.py", "mla.py", "mtp.py"):
+        assert (tmp_path / "source/vllm/models/kimi_k3/nvidia" / rel).is_file()
+    assert not (tmp_path / "source/vllm/models/kimi_k3/nvidia/specialized_decode").exists()
+    assert not (tmp_path / "source/vllm/models/kimi_k3/xpu").exists()
+
+    facts = prep["evidence_facts"]
+    assert facts.has_forward_source()
+    report = (
+        TABLE_F
+        + '| 1 | forward | `src: vllm/models/kimi_k3/nvidia/model.py:8 '
+        + '"return input_ids"` | embed | [sem] | match |\n'
+        + "\n| component / node | op | forward step # |\n|---|---|---|\n"
+        + "| embed | embedding | 1 |\n"
+    )
+    ev = ReviewEvidence.audit(report, facts)
+    assert ev.pass_blockers() == []
+    assert _final_verdict("pass", prep["validate_result"], ev) == "pass"

@@ -43,6 +43,7 @@ unverified, never contradicted. Such reports can never be verified either.
 """
 from __future__ import annotations
 
+import ast
 from backend.arch.yaml_load import load_yaml
 import math
 from enum import Enum
@@ -54,6 +55,7 @@ from typing import Any, Iterable, Mapping, Optional, Sequence
 import yaml
 
 from backend.hf.header import SafetensorsHeader
+from backend.hf.vllm_source import FetchFailed
 
 # Line numbers of a citation: `120`, `120-122`, and the `L120` / `L120-L122`
 # spelling review agents also write.
@@ -96,8 +98,29 @@ _BULLET_RE = re.compile(r"^(\s*)[-*] (.*)$")
 _HEADING_RE = re.compile(r"^(#{1,6})\s")
 # `None.` alone on its line: the whole of a Defects section with no defects.
 _NONE_RE = re.compile(r"^\s*(?:[-*]\s*)?none\.?\s*$", re.I)
+_FORWARD_DEF_RE = re.compile(r"^\s*(?:async\s+)?def\s+forward\s*\(", re.MULTILINE)
 
 VERIFIED, UNVERIFIED, CONTRADICTED = "verified", "unverified", "contradicted"
+
+
+def source_has_forward(text: str) -> bool:
+    """Whether a staged Python source file defines a `forward(...)` function
+    or method.
+
+    Parses with `ast.parse` when the file is syntactically complete (ignoring
+    comments and docstrings), falling back to a line-anchored `def forward(`
+    match for partial/indented source snippets."""
+    if not text:
+        return False
+    try:
+        tree = ast.parse(text)
+    except SyntaxError:
+        return bool(_FORWARD_DEF_RE.search(text))
+    return any(
+        isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        and node.name == "forward"
+        for node in ast.walk(tree)
+    )
 
 class RowStatus(str, Enum):
     """A Table F row's status, as the review template names it. `passing`
@@ -241,10 +264,11 @@ class SnapshotFacts:
     contradicted."""
 
     def __init__(self, config: Optional[Mapping], header: Optional[Any],
-                 sources: Mapping[str, str]):
+                 sources: Mapping[str, str], *, vllm_status: Any = None):
         self.config = config
         self.header = header
         self.sources = {name: text.splitlines() for name, text in sources.items()}
+        self.vllm_status = vllm_status
 
     @classmethod
     def empty(cls) -> "SnapshotFacts":
@@ -253,7 +277,8 @@ class SnapshotFacts:
 
     @classmethod
     def from_run(cls, snapshot_data: Optional[Mapping],
-                 source_paths: Sequence[str]) -> "SnapshotFacts":
+                 source_paths: Sequence[str], *,
+                 vllm_status: Any = None) -> "SnapshotFacts":
         """From a prep's `_snapshot_data` and the staged source paths. The
         fetchers report a failed fetch as an empty mapping
         (`get_ground_truth`, `fetch_metadata_raw`); a model's config.json and
@@ -264,7 +289,19 @@ class SnapshotFacts:
                    for p in source_paths}
         header = (SafetensorsHeader.from_json(meta["header"])
                   if meta.get("header") else None)
-        return cls(_captured(snap.get("config")), header or None, sources)
+        return cls(_captured(snap.get("config")), header or None, sources,
+                   vllm_status=vllm_status)
+
+    def forward_source_files(self) -> list[str]:
+        """Staged source file names that define at least one `forward(...)`."""
+        return sorted(
+            name for name, lines in self.sources.items()
+            if source_has_forward("\n".join(lines))
+        )
+
+    def has_forward_source(self) -> bool:
+        """Whether any staged source file defines a `forward(...)` body."""
+        return bool(self.forward_source_files())
 
     # ── config ────────────────────────────────────────────────────────────
     def _config_paths(self) -> dict[str, Any]:
@@ -639,11 +676,14 @@ class ReviewEvidence:
     """A review report with every claim checked against one snapshot."""
 
     def __init__(self, findings: list[Finding], rows: list[Finding],
-                 table_s: Sequence[str] = (), after_none: Sequence[str] = ()):
+                 table_s: Sequence[str] = (), after_none: Sequence[str] = (), *,
+                 has_forward_source: bool = True, vllm_status: Any = None):
         self.findings = findings
         self.rows = rows
         self.table_s = list(table_s)       # Table S (spec → forward) rows
         self.after_none = list(after_none)  # Defects lines after "None"
+        self.has_forward_source = has_forward_source
+        self.vllm_status = vllm_status
 
     @classmethod
     def audit(cls, report: str, facts: SnapshotFacts) -> "ReviewEvidence":
@@ -653,19 +693,30 @@ class ReviewEvidence:
         return cls([Finding("defect", d).judge(facts) for d in defects],
                    [Finding("row", r).judge(facts)
                     for r in _table_rows(body, lambda h: "forward step" in h and "status" in h)],
-                   table_s, after_none)
+                   table_s, after_none,
+                   has_forward_source=facts.has_forward_source(),
+                   vllm_status=facts.vllm_status)
 
     def by_status(self, status: str) -> list[Finding]:
         return [f for f in self.findings if f.status == status]
 
     def pass_blockers(self) -> list[str]:
-        """Why a PASS verdict cannot be recorded from this report: no Table F;
-        a Table F row that is not verified, or whose status is not one a
+        """Why a PASS verdict cannot be recorded from this report: no staged
+        source file defines `forward()` (incomplete source, e.g. only
+        `configuration_*.py` and/or a failed vLLM fetch); no Table F; a Table F
+        row that is not verified, or whose status is not one a
         PASS allows (match / constant not expressible / n/a); a Table S row
         marked UNSOURCED, or no Table S; any listed defect, verified or not (a
         PASS that lists a defect contradicts itself); a Defects section that
         says "None" and then goes on."""
         out = []
+        if not self.has_forward_source:
+            detail = (f" (vLLM fetch failed: {self.vllm_status.reason})"
+                      if isinstance(self.vllm_status, FetchFailed) else "")
+            out.append(
+                "incomplete_source: no staged source file defines forward()"
+                + detail
+            )
         if not self.rows:
             out.append("the report has no Table F (forward → spec) rows")
         if not self.table_s:
@@ -699,6 +750,13 @@ class ReviewEvidence:
             f"Table F: {len(self.rows)} rows, "
             f"{sum(r.status == VERIFIED for r in self.rows)} verified.",
         ]
+        if not self.has_forward_source:
+            detail = (f" (vLLM fetch failed: {self.vllm_status.reason})"
+                      if isinstance(self.vllm_status, FetchFailed) else "")
+            lines.append(
+                "Source coverage: incomplete_source — no staged source file "
+                "defines forward()" + detail
+            )
         lines.extend(f"- [{f.status}] {f.title} — " + "; ".join(f.reasons())
                      for f in self.findings if f.status != VERIFIED)
         blockers = self.pass_blockers()

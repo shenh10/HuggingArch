@@ -10,7 +10,10 @@ from backend.spec_worker.reviewer import _extract, _compose_report, _final_verdi
 
 # A snapshot with one source line, and a PASS report whose one Table F row
 # quotes it (and whose Table S maps the node back): the evidence check has nothing to hold against the verdict.
-_FACTS = SnapshotFacts({}, None, {"modeling_m.py": "h = self.norm(x)\n"})
+_FACTS = SnapshotFacts(
+    {}, None,
+    {"modeling_m.py": "h = self.norm(x)\ndef forward(self, x): return self.norm(x)\n"},
+)
 _CLEAN = ReviewEvidence.audit(
     "| # | forward step | source | spec node(s) | tags | status |\n"
     "|---|---|---|---|---|---|\n"
@@ -118,3 +121,24 @@ def test_verdict_note_says_when_the_recorded_verdict_overrules_the_agent():
     assert note.startswith("[verdict] recorded ERROR; the agent wrote PASS")
     assert "Table F" in note
     assert "validator reports errors" in _verdict_note("no_pass", "pass", {"valid": False}, _CLEAN)
+
+
+def test_verdict_note_names_incomplete_source_when_zero_forward_source():
+    from backend.hf.vllm_source import FetchFailed
+
+    cfg_only = SnapshotFacts(
+        {}, None,
+        {"configuration_kimi_k3.py": "class KimiK3Config:\n    hidden_size = 7168\n"},
+        vllm_status=FetchFailed("HTTPStatusError: 500", ("KimiK31ForConditionalGeneration",)),
+    )
+    report = (
+        "| # | forward step | source | spec node(s) | tags | status |\n"
+        "|---|---|---|---|---|---|\n"
+        '| 1 | config | `src: configuration_kimi_k3.py:2 "hidden_size = 7168"` | cfg | | match |\n'
+        "\n| component / node | op | forward step # |\n|---|---|---|\n| cfg | linear | 1 |\n"
+    )
+    ev = ReviewEvidence.audit(report, cfg_only)
+    assert _final_verdict("pass", {"valid": True}, ev) == "error"
+    note = _verdict_note("error", "pass", {"valid": True}, ev)
+    assert "incomplete_source" in note
+    assert "500" in note

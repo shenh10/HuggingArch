@@ -8,8 +8,8 @@ streamed text. The deterministic `validate()` result is folded into both the
 prompt and the stored report and is SUPREME — a validate failure forces NO_PASS.
 The report's evidence is then checked against the run's snapshot
 (`review_evidence`): the result is stored with the report, and a PASS whose
-Table F is not verified, or that carries a contradicted claim, is recorded as
-an error.
+staged source lacks any `forward()` implementation, whose Table F is not
+verified, or that carries a contradicted claim, is recorded as an error.
 
 The review row is persisted (pass/no_pass/error alike) via a lazy, service-guarded
 import of `backend.service.spec_generation_reviews`, exactly the core↔service
@@ -81,15 +81,17 @@ def _final_verdict(agent_verdict: str, validate_result: Optional[dict],
                    evidence: ReviewEvidence) -> str:
     """Fold the deterministic gate and the evidence check into the agent's
     verdict. PASS iff validate() ran and returned valid:true AND the agent
-    said PASS AND its report passes the evidence check. A failed gate forces
-    no_pass; a gate that could not run (None), or a PASS whose evidence does
-    not check out, can never yield PASS → error."""
+    said PASS AND its report passes the evidence check (including at least one
+    staged source file defining `forward()`). A failed gate forces no_pass; a
+    gate that could not run (None), zero forward source, or a PASS whose
+    evidence does not check out, can never yield PASS → error."""
     v = validate_result if isinstance(validate_result, dict) else None
     if v is not None and v.get("valid") is False:
         return "no_pass"
     if agent_verdict == "pass" and not (v is not None and v.get("valid") is True):
         return "error"
-    if agent_verdict == "pass" and evidence.pass_blockers():
+    if agent_verdict == "pass" and (not evidence.has_forward_source
+                                    or evidence.pass_blockers()):
         return "error"
     return agent_verdict
 
@@ -179,7 +181,9 @@ def prepare_review(model_id: str, *, record_id: str, reviewer_id: str,
         validate_result = validate_report(model_id, None, target_root)
     except Exception as e:  # deterministic validator is best-effort evidence
         logger.warning(f"review: validate CLI failed for {model_id}: {e}")
-    facts = SnapshotFacts.from_run(meta.get("_snapshot_data"), source_files)
+    vllm_status = meta.get("_vllm_source_result")
+    facts = SnapshotFacts.from_run(
+        meta.get("_snapshot_data"), source_files, vllm_status=vllm_status)
     task_body = build_review_task_body(
         model_id, bundle.spec_yaml, bundle.record_files(), validate_result,
         facts=facts, target_root=target_root, source_files=source_files)
@@ -190,6 +194,7 @@ def prepare_review(model_id: str, *, record_id: str, reviewer_id: str,
         "target_root": target_root,
         "validate_result": validate_result,
         "evidence_facts": facts,
+        "vllm_source_status": vllm_status,
         "code_revision": revision,
         "review_budget_sec": _review_budget(source_files, bundle),
     }
