@@ -99,8 +99,9 @@ cached `main_kv_concat` and DeepSeek-V4-Pro's `attn.kv_window`). Two other
 cut-sequence cases still lack engine support:
 
 - **Uncached `step_kv` on a cut sequence axis (`geometry.step_kv`).**
-  `step_kv` marks this step's own live keys (`cached=False`, never in
-  `cached_producers`), so `_finalize_cached_producer` does not gather it. In
+  `step_kv` marks this step's own live keys (omitted from `cache.entries`,
+  never in `cached_producers`), so `_finalize_cached_producer` does not gather
+  it. In
   DeepSeek-V4.1-Flash's DSpark draft block, `attn.kv_live__dsv41_dspark_attention`
   reads uncached `attn.kv_concat__dsv41_dspark_attention`, arrives cut under
   prefill CP, and raises `EngineGap(capability="step_kv on a cut sequence axis")`.
@@ -121,10 +122,16 @@ cut-sequence cases still lack engine support:
 filters still catch `LayoutRefusal` and record those degrees as unavailable
 (`refused`) rather than surfacing an engine gap — the CP column disappears
 from the Scaling panel for DeepSeek-V4.1-Flash, an error in coverage rather
-than in a number, and not optimistic. Readers that inspect refusal ownership
-— `Refusal.of` (direct `/analyze` and spec validation findings, which report
-`ENGINE_KIND` / `blocked_by_engine` with the capability) and
-`tests/backend/arch/eval/test_walk_decides_nothing.py` — see a named
+than in a number, and not optimistic. Single-GPU `/analyze` and
+`/api/spec/analyze` run `analyze_model(...)` with `cp=1` and
+`sequence_parallel=False`, so neither endpoint triggers these cut-sequence
+sites; similarly, `analysable.py`'s `product_deployments` filters out refusing
+CP degrees in `_top_deployable` (by catching `LayoutRefusal`) and never
+replays `sequence_parallel=True`, so spec validation findings do not emit
+`ENGINE_KIND` / `blocked_by_engine` for either gap. Callers that run these
+deployments directly (`Deployment.analyze()` / `replay_one` passed to
+`Refusal.of`, which classifies them as `ENGINE_KIND` with the capability) and
+`tests/backend/arch/eval/test_walk_decides_nothing.py` observe a named
 `EngineGap` rather than an ownerless `LayoutRefusal`.
 
 **Fix.** Close both gaps: model `step_kv` on a cut sequence axis (gathering

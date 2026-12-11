@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import sys
+import tempfile
 import unittest
+from dataclasses import replace
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -12,7 +14,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch import layout
 from backend.arch.layout import transfer_table as tt
 from backend.arch.layout.groups import ProcessGroupFamily
-from backend.arch.eval.refusal import LayoutRefusal
+from backend.arch.eval.refusal import EngineGap, LayoutRefusal, refusal_node
+from backend.arch.validate._analysable import ENGINE_KIND, Refusal
 
 
 def fam(name, *groups):
@@ -56,6 +59,10 @@ class TestVocabularyAndContracts(unittest.TestCase):
     def test_result_primitives_refuse_unknown_cases(self):
         with self.assertRaisesRegex(ValueError, "useful reason"):
             tt.Rejected("")
+        with self.assertRaisesRegex(TypeError, "explicit owner"):
+            tt.Rejected("ownerless rejection")
+        with self.assertRaisesRegex(ValueError, "useful capability"):
+            tt.Rejected.engine_gap("missing redistribution", capability="")
         with self.assertRaisesRegex(ValueError, "derive Unknown"):
             tt.Derived((layout.Unknown("bottom"),))
         with self.assertRaisesRegex(TypeError, "not an AxisLayout"):
@@ -63,24 +70,52 @@ class TestVocabularyAndContracts(unittest.TestCase):
         with self.assertRaisesRegex(TypeError, "Partial or None"):
             tt.Derived((REP8,), object())
 
-    def test_a_rejected_geometry_is_a_layout_refusal(self):
-        with self.assertRaisesRegex(
-            tt.UnrepresentableGeometry, "outermost owner map"
-        ) as ctx:
-            tt.Rejected("the outermost owner map changed").require(
-                "split", "node")
+    def test_internal_invariants_stay_loud_value_errors(self):
+        """Mixed rank universes and illegal routed-row consumption are engine
+        bugs: `.require(...)` must raise plain `ValueError`, never a
+        `LayoutRefusal` that sweep/gallery/analysable or gates swallow."""
+        small = fam("small", (0, 1), (2, 3))
+        rep_small = layout.replicated(frozenset(range(4)))
+        b_small = layout.sharded(small)
+        invariants = (
+            ("merge", tt.transfer(tt.MERGE, (REP8, rep_small))),
+            ("merge", tt.transfer(tt.MERGE, (BX, rep_small))),
+            ("merge", tt.transfer(tt.MERGE, (BX, b_small))),
+            ("concat", tt.transfer(tt.CONCAT, (REP8, b_small), extents=(4, 4))),
+            ("contract", tt.transfer(tt.CONTRACT, (REP8,), reducer=layout.SUM, routed=True)),
+            ("split", tt.transfer(tt.SPLIT, (REP8,), extent=4, output_extents=(2, 2), routed=True)),
+            ("merge", tt.transfer(tt.MERGE, (REP8, REP8), routed=True)),
+            ("concat", tt.transfer(tt.CONCAT, (REP8,), extents=(4,), routed=True)),
+            ("slice", tt.transfer(tt.SLICE, (REP8,), start=0, stop=4, extent=4, routed=True)),
+            ("repeat", tt.transfer(tt.REPEAT, (REP8,), factor=2, routed=True)),
+        )
+        for i, (what, result) in enumerate(invariants):
+            with self.subTest(case=i, what=what):
+                self.assertIsInstance(result, tt.InvariantRejected)
+                with self.assertRaises(ValueError) as ctx:
+                    result.require(what, "node")
+                exc = ctx.exception
+                self.assertIs(type(exc), ValueError)
+                self.assertNotIsInstance(exc, LayoutRefusal)
+
+    def test_indivisible_split_raises_named_deployment_refusal(self):
+        """An indivisible shard degree on split raises `IndivisibleSplitFactor`
+        naming `world`, `degree`, and `factor` (both in unit lookup and over a
+        real corpus `Deployment`)."""
+        unit = tt.transfer(tt.SPLIT, (BX,), extent=6, output_extents=(3, 2))
+        self.assertIsInstance(unit, tt.IndivisibleSplitRejected)
+        with self.assertRaises(tt.IndivisibleSplitFactor) as ctx:
+            unit.require("split", "node")
         exc = ctx.exception
-        self.assertIs(type(exc), tt.UnrepresentableGeometry)
+        self.assertIs(type(exc), tt.IndivisibleSplitFactor)
         self.assertIsInstance(exc, LayoutRefusal)
-        self.assertEqual(exc.reason, "geometry_not_representable")
+        self.assertEqual(exc.reason, "split_factor_not_divisible")
         self.assertEqual(exc.where, "node")
         self.assertEqual(exc.what, "split")
-        self.assertEqual(exc.detail, "the outermost owner map changed")
+        self.assertEqual(exc.world, "x")
+        self.assertEqual(exc.degree, 2)
+        self.assertEqual(exc.factor, 3)
 
-    def test_indivisible_split_in_deployment_raises_unrepresentable_geometry(self):
-        from dataclasses import replace
-
-        from backend.arch.eval.refusal import refusal_node
         from backend.arch.eval.transforms import Deployment
         from backend.inference.parallel_sweep import config_for_degree
         from tests.snapshots import shared_program
@@ -90,17 +125,129 @@ class TestVocabularyAndContracts(unittest.TestCase):
             Deployment(program).at(batch=1, input_tokens=1024),
             config=config_for_degree("tp_ep", 16),
         )
-        with self.assertRaises(tt.UnrepresentableGeometry) as ctx:
+        with self.assertRaises(tt.IndivisibleSplitFactor) as ctx:
             deployment.analyze()
         exc = ctx.exception
-        self.assertIs(type(exc), tt.UnrepresentableGeometry)
+        self.assertIs(type(exc), tt.IndivisibleSplitFactor)
         self.assertIsNot(type(exc), LayoutRefusal)
-        self.assertEqual(exc.reason, "geometry_not_representable")
+        self.assertEqual(exc.reason, "split_factor_not_divisible")
         self.assertEqual(exc.what, "split")
+        self.assertEqual(exc.world, "tp_attention")
+        self.assertEqual(exc.degree, 16)
+        self.assertEqual(exc.factor, 8)
         self.assertEqual(
             refusal_node(exc),
             "attn.o_group_split.unflatten__head_split",
         )
+
+    def test_unredistributed_geometry_rejections_raise_engine_gap(self):
+        """Rejected cells that need propagator redistribution raise `EngineGap`
+        with a named capability and classify as `ENGINE_KIND` via `Refusal.of`,
+        never `OPEN_KIND`."""
+        padded = layout.sharded(X2, pad_to=1)
+        overlap_group = fam("ov", (0, 2, 4, 6), (1, 3, 5, 7))
+        b_overlap = layout.sharded(overlap_group)
+        cases = (
+            ("contract", tt.transfer(tt.CONTRACT, (SEG_XY,), reducer=layout.SUM)),
+            ("split", tt.transfer(tt.SPLIT, (padded,), extent=4, output_extents=(2, 2))),
+            ("split", tt.transfer(tt.SPLIT, (SEG_XY,), extent=8, output_extents=(2, 4))),
+            ("merge", tt.transfer(tt.MERGE, (padded, REP8))),
+            ("merge", tt.transfer(tt.MERGE, (REP8, BX))),
+            ("merge", tt.transfer(tt.MERGE, (padded, BY))),
+            ("merge", tt.transfer(tt.MERGE, (BX, BX))),
+            ("merge", tt.transfer(tt.MERGE, (BY, b_overlap))),
+            ("merge", tt.transfer(tt.MERGE, (SEG_XY, REP8))),
+            ("slice", tt.transfer(tt.SLICE, (BX,), start=0, stop=2, extent=4)),
+            ("slice", tt.transfer(tt.SLICE, (SEG_XY,), start=2, stop=6, extent=8)),
+            ("slice", tt.transfer(tt.SLICE, (PXY,), start=0, stop=2, extent=4)),
+            ("repeat", tt.transfer(tt.REPEAT, (SEG_XY,), factor=2)),
+            ("repeat", tt.transfer(tt.REPEAT, (PXY,), factor=2)),
+        )
+        for i, (what, result) in enumerate(cases):
+            with self.subTest(case=i, what=what):
+                self.assertIsInstance(result, tt.EngineGapRejected)
+                with self.assertRaises(EngineGap) as ctx:
+                    result.require(what, "node")
+                exc = ctx.exception
+                self.assertIs(type(exc), EngineGap)
+                self.assertIsInstance(exc, LayoutRefusal)
+                self.assertTrue(exc.capability)
+                refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
+                self.assertEqual(refusal.kind, ENGINE_KIND)
+                self.assertEqual(refusal.capability, exc.capability)
+
+    def test_segmented_split_in_deployment_raises_engine_gap(self):
+        """End-to-end `Program` / `Deployment` regression: splitting a
+        `Segmented` axis without propagator redistribution raises `EngineGap`
+        and classifies as `ENGINE_KIND` via `Refusal.of`."""
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.layout.parallel_config import ParallelConfig
+        from backend.arch.loader import SpecLoader
+        from backend.hf.header import SafetensorsHeader
+
+        base = Path(tempfile.mkdtemp())
+        for sub in ("components/library", "components/adapters",
+                    "components/drafts", "models"):
+            (base / sub).mkdir(parents=True)
+        (base / "models" / "seg_split.yaml").write_text(
+            """\
+match: { model_type: [seg_split], model_id: [seg_split] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "1"
+  n_heads: "4"
+  d_head: "4"
+  d_qk_rope: "8"
+blocks:
+  blk:
+    graph:
+      left: { op: linear, in: x, dims: { in: d_model, out: "n_heads * 2" },
+              weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells },
+                            { replicated: true }] }
+      right: { op: linear, in: x, dims: { in: d_model, out: d_qk_rope },
+               weight_axes: [{ replicated: true }, { replicated: true }] }
+      joined: { op: concat, in: [left, right], axis: -1,
+                dims: { in_a: "n_heads * 2", in_b: d_qk_rope, out: d_model } }
+      split: { op: view_split, in: joined, axis: -1,
+               dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: view_merge, in: split, axis: -2 }
+    outputs: [merged]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
+      streams: { hidden: { carries: true } } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+""",
+            encoding="utf-8",
+        )
+        resolved = SpecLoader(base_dir=str(base)).match(
+            {"model_type": "seg_split", "torch_dtype": "bfloat16",
+             "hidden_size": 16, "vocab_size": 32},
+            model_id="seg_split", header=SafetensorsHeader.from_tensors({}),
+        )
+        assert resolved is not None
+        dep = replace(
+            Deployment(Program.of(resolved)).at(batch=1, input_tokens=16),
+            config=ParallelConfig(tp_attention=2, tp_dense_ffn=2),
+        )
+        with self.assertRaises(EngineGap) as ctx:
+            dep.analyze()
+        exc = ctx.exception
+        self.assertIs(type(exc), EngineGap)
+        self.assertEqual(exc.capability, "split across a Segmented layout")
+        self.assertEqual(refusal_node(exc), "split__blk")
+        refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
+        self.assertEqual(refusal.kind, ENGINE_KIND)
+        self.assertEqual(refusal.capability, "split across a Segmented layout")
 
     def test_call_contract_rejects_malformed_shape_facts(self):
         with self.assertRaisesRegex(ValueError, "unknown axis relation"):

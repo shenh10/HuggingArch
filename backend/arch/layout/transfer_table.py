@@ -23,7 +23,7 @@ from typing import Any, Callable, Mapping, Optional, Tuple, Union
 import sympy as sp
 
 from backend.arch.eval.dim import require, require_equal, same_law
-from backend.arch.eval.refusal import LayoutRefusal
+from backend.arch.eval.refusal import EngineGap, LayoutRefusal
 
 from .groups import cross_replica_family, orthogonal, same
 from .layout import (
@@ -118,37 +118,130 @@ class Derived:
         return self
 
 
-class UnrepresentableGeometry(LayoutRefusal):
-    """A geometry rewrite in the transfer table cannot be represented for the
-    arriving axis layout without redistribution (for example, a shard degree
-    that does not divide the outermost split factor, a proper subinterval of
-    a sharded Block, or a merge across non-orthogonal cuts).
+class IndivisibleSplitFactor(LayoutRefusal):
+    """A sharded axis's shard degree does not divide the outermost remaining
+    output factor of a split index map (for example, a tensor-parallel degree
+    that does not divide a layer's group count).
 
-    `reason` is the stable code; `where`, `what` and `detail` name the site,
-    the rewrite and why the table rejected it.
+    The model and spec are valid; the deployment's shard degree on `world`
+    does not divide `factor`. `reason` is the stable code; `where`, `what`,
+    `world`, `degree`, and `factor` name the refusal facts.
     """
 
-    reason = "geometry_not_representable"
+    reason = "split_factor_not_divisible"
 
-    def __init__(self, where: str, what: str, detail: str) -> None:
+    def __init__(
+        self,
+        where: str,
+        what: str,
+        *,
+        world: str,
+        degree: int,
+        factor: Any,
+    ) -> None:
         self.where = where
         self.what = what
-        self.detail = detail
-        super().__init__(f"{where}: {what}: {detail}")
+        self.world = world
+        self.degree = degree
+        self.factor = factor
+        super().__init__(
+            f"{where}: {what}: {degree} shards on world {world!r} do not "
+            f"divide the outermost remaining output factor {factor}; "
+            "skipping it would change the row-major owner map"
+        )
 
 
 @dataclass(frozen=True)
 class Rejected:
-    """This geometry rewrite is not representable for the input layout."""
+    """This geometry rewrite is not representable for the input layout.
+
+    Every rejection declares its owner at construction time so `.require(...)`
+    raises the matching refusal class rather than an ownerless base refusal:
+    - `Rejected.invariant`: internal engine bug -> plain `ValueError`;
+    - `Rejected.indivisible_split`: deployment shard degree does not divide
+      the split's outermost factor -> `IndivisibleSplitFactor`;
+    - `Rejected.engine_gap`: propagator lacks redistribution for this rewrite
+      -> `EngineGap` naming the missing capability.
+    """
 
     reason: str
 
     def __post_init__(self) -> None:
         if not self.reason.strip():
             raise ValueError("Rejected requires a useful reason")
+        if type(self) is Rejected:
+            raise TypeError(
+                "Rejected requires an explicit owner: use Rejected.invariant, "
+                "Rejected.indivisible_split, or Rejected.engine_gap"
+            )
+
+    @classmethod
+    def invariant(cls, reason: str) -> "InvariantRejected":
+        return InvariantRejected(reason)
+
+    @classmethod
+    def indivisible_split(
+        cls,
+        reason: str,
+        *,
+        world: str,
+        degree: int,
+        factor: Any,
+    ) -> "IndivisibleSplitRejected":
+        return IndivisibleSplitRejected(
+            reason=reason, world=world, degree=degree, factor=factor
+        )
+
+    @classmethod
+    def engine_gap(cls, reason: str, *, capability: str) -> "EngineGapRejected":
+        return EngineGapRejected(reason=reason, capability=capability)
 
     def require(self, what: str, where: str) -> Derived:
-        raise UnrepresentableGeometry(where, what, self.reason)
+        raise NotImplementedError
+
+
+@dataclass(frozen=True)
+class InvariantRejected(Rejected):
+    """Internal engine invariant violation; stays a loud plain ValueError."""
+
+    def require(self, what: str, where: str) -> Derived:
+        raise ValueError(f"{where}: {what}: {self.reason}")
+
+
+@dataclass(frozen=True)
+class IndivisibleSplitRejected(Rejected):
+    """Deployment shard degree does not divide the split's outermost factor."""
+
+    world: str
+    degree: int
+    factor: Any
+
+    def require(self, what: str, where: str) -> Derived:
+        raise IndivisibleSplitFactor(
+            where,
+            what,
+            world=self.world,
+            degree=self.degree,
+            factor=self.factor,
+        )
+
+
+@dataclass(frozen=True)
+class EngineGapRejected(Rejected):
+    """A geometry rewrite the propagator does not yet redistribute around."""
+
+    capability: str
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        if not self.capability.strip():
+            raise ValueError("EngineGapRejected requires a useful capability")
+
+    def require(self, what: str, where: str) -> Derived:
+        raise EngineGap(
+            f"{where}: {what}: {self.reason}",
+            capability=self.capability,
+        )
 
 
 CellResult = Union[Derived, Rejected]
@@ -360,10 +453,11 @@ def _contract_segmented(axes, args) -> CellResult:
         for child in children
     ):
         return Derived((), _partial_for_block(first, args["reducer"]))
-    return Rejected(
+    return Rejected.engine_gap(
         "segmented contraction needs every segment to have the same complete "
         "group and replica-cell pattern; otherwise one Partial cannot name "
-        "all required reductions"
+        "all required reductions",
+        capability="contraction over heterogeneous Segmented layout",
     )
 
 
@@ -376,9 +470,10 @@ def _contract_product(axes, args) -> CellResult:
         assert other is not None
         pending = join_orthogonal_partials(pending, other)
         if pending is None:
-            return Rejected(
+            return Rejected.engine_gap(
                 "product contraction cannot combine its pending groups into "
-                "one reduction: the cuts share ranks, or reduce differently"
+                "one reduction: the cuts share ranks, or reduce differently",
+                capability="contraction over non-orthogonal Product cuts",
             )
     return Derived((), pending)
 
@@ -390,15 +485,23 @@ def _split_cuts(
     assigned = [[] for _ in output_extents]
     for cut in cuts:
         if cut.pad_to is not None:
-            return Rejected(
+            return Rejected.engine_gap(
                 "a padded Block cannot cross a split index map; padding must "
-                "be resolved before reshaping"
+                "be resolved before reshaping",
+                capability="split across a padded Block layout",
             )
         target = next((i for i, extent in enumerate(residual) if extent != 1), None)
         if target is None or residual[target] % cut.num_shards:
-            return Rejected(
-                f"{cut.num_shards} shards do not divide the outermost remaining "
-                "output factor; skipping it would change the row-major owner map"
+            factor = 1 if target is None else residual[target]
+            if isinstance(factor, sp.Integer):
+                factor = int(factor)
+            return Rejected.indivisible_split(
+                f"{cut.num_shards} shards on world {cut.group.id!r} do not "
+                f"divide the outermost remaining output factor {factor}; "
+                "skipping it would change the row-major owner map",
+                world=cut.group.id,
+                degree=cut.num_shards,
+                factor=factor,
             )
         assigned[target].append(cut)
         residual[target] //= cut.num_shards
@@ -418,9 +521,10 @@ def _split_block(axes, args) -> CellResult:
 
 
 def _split_segmented(_axes, _args) -> CellResult:
-    return Rejected(
+    return Rejected.engine_gap(
         "Segmented may only be separated at declared segment boundaries; "
-        "that operation is slice, not an axis-factor split"
+        "that operation is slice, not an axis-factor split",
+        capability="split across a Segmented layout",
     )
 
 
@@ -439,52 +543,62 @@ def _scope_matches(left: AxisLayout, right: AxisLayout) -> bool:
 
 def _merge_replicated(axes, _args) -> CellResult:
     if not _scope_matches(*axes):
-        return Rejected("merged axes belong to different rank universes")
+        return Rejected.invariant("merged axes belong to different rank universes")
     return Derived((axes[0],))
 
 
 def _merge_outer_cut(axes, _args) -> CellResult:
     if not _scope_matches(*axes):
-        return Rejected("merged axes belong to different rank universes")
+        return Rejected.invariant("merged axes belong to different rank universes")
     if isinstance(axes[0], Block) and axes[0].pad_to is not None:
-        return Rejected(
+        return Rejected.engine_gap(
             "a padded outer Block cannot cross merge without the inner extent "
-            "needed to scale its padding quantum"
+            "needed to scale its padding quantum",
+            capability="merge across a padded Block layout",
         )
     return Derived((axes[0],))
 
 
 def _reject_inner_cut(_axes, _args) -> CellResult:
-    return Rejected(
+    return Rejected.engine_gap(
         "the inner merge factor carries a rank cut, so each rank would hold "
-        "strided rather than locally contiguous intervals"
+        "strided rather than locally contiguous intervals",
+        capability="merge with a sharded inner factor",
     )
 
 
 def _merge_cut_sequences(axes, _args) -> CellResult:
     left, right = axes
+    if not _scope_matches(left, right):
+        return Rejected.invariant("merged axes belong to different rank universes")
     cuts = (left.cuts if isinstance(left, Product) else (left,)) + (
         right.cuts if isinstance(right, Product) else (right,)
     )
     if any(cut.pad_to is not None for cut in cuts):
-        return Rejected("a padded Block cannot become a Product cut")
+        return Rejected.engine_gap(
+            "a padded Block cannot become a Product cut",
+            capability="merge of a padded Block into a Product layout",
+        )
     for i, outer in enumerate(cuts):
         for inner in cuts[i + 1 :]:
             if same(outer.group, inner.group):
-                return Rejected(
+                return Rejected.engine_gap(
                     "merge would place two cuts from the same group on one "
-                    "axis, creating diagonal coverage"
+                    "axis, creating diagonal coverage",
+                    capability="merge of same-group cuts on one axis",
                 )
             if not orthogonal(outer.group, inner.group):
-                return Rejected(
-                    "merge cuts are not orthogonal and cannot form a Product"
+                return Rejected.engine_gap(
+                    "merge cuts are not orthogonal and cannot form a Product",
+                    capability="merge of non-orthogonal cuts",
                 )
     return Derived((product(cuts),))
 
 
 def _reject_segmented_merge(_axes, _args) -> CellResult:
-    return Rejected(
-        "Segmented does not cross merge; slice back to a declared segment first"
+    return Rejected.engine_gap(
+        "Segmented does not cross merge; slice back to a declared segment first",
+        capability="merge across a Segmented layout",
     )
 
 
@@ -508,7 +622,7 @@ def _concat(axes, args) -> CellResult:
             offset += extent
     scopes = {_scope_of(child) for _, _, child in pieces}
     if len(scopes) != 1:
-        return Rejected("concat inputs belong to different rank universes")
+        return Rejected.invariant("concat inputs belong to different rank universes")
     return Derived((segmented(pieces),))
 
 
@@ -519,9 +633,10 @@ def _slice_replicated(axes, _args) -> CellResult:
 def _slice_block(axes, args) -> CellResult:
     whole = whole_interval(args["start"], args["stop"], args["extent"])
     if not whole:
-        return Rejected(
+        return Rejected.engine_gap(
             "a proper subinterval of a Block leaves out-of-interval shard "
-            "ranks empty and breaks per-rank uniformity"
+            "ranks empty and breaks per-rank uniformity",
+            capability="proper subinterval slice of a Block layout",
         )
     return Derived((axes[0],))
 
@@ -530,16 +645,20 @@ def _slice_segmented(axes, args) -> CellResult:
     try:
         out = slice_axis(axes[0], args["start"], args["stop"], args["extent"])
     except ValueError as exc:
-        return Rejected(f"segment slice is not representable: {exc}")
+        return Rejected.engine_gap(
+            f"segment slice is not representable: {exc}",
+            capability="unaligned slice of a Segmented layout",
+        )
     return Derived((out,))
 
 
 def _slice_product(axes, args) -> CellResult:
     whole = whole_interval(args["start"], args["stop"], args["extent"])
     if not whole:
-        return Rejected(
+        return Rejected.engine_gap(
             "a proper Product subinterval leaves some ranks empty or gives "
-            "ranks unequal local extents"
+            "ranks unequal local extents",
+            capability="proper subinterval slice of a Product layout",
         )
     return Derived((axes[0],))
 
@@ -564,11 +683,17 @@ def _repeat_replicated_or_block(axes, args) -> CellResult:
 
 
 def _repeat_segmented(_axes, _args) -> CellResult:
-    return Rejected("element repeat over Segmented is not defined")
+    return Rejected.engine_gap(
+        "element repeat over Segmented is not defined",
+        capability="repeat over a Segmented layout",
+    )
 
 
 def _repeat_product(_axes, _args) -> CellResult:
-    return Rejected("element repeat over nested Product cuts is not defined")
+    return Rejected.engine_gap(
+        "element repeat over nested Product cuts is not defined",
+        capability="repeat over a Product layout",
+    )
 
 
 # Explicitly written as a table so constructor coverage is reviewable.  The
@@ -677,9 +802,9 @@ def transfer(
     if not isinstance(routed, bool):
         raise TypeError("routed must be bool")
     if routed and relation not in (PRESERVE, BROADCAST):
-        return Rejected(
+        return Rejected.invariant(
             "routed rows may only be preserved or broadcast; combine is the "
-            "only operation allowed to consume that axis"
+            "only operation allowed to consume that axis",
         )
 
     if relation in (PRESERVE, CONTRACT, SPLIT, SLICE, REPEAT):

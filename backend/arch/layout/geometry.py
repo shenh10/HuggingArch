@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 from backend.arch import dims
 from backend.arch.axis_propagation import dim_map
-from backend.arch.op_names import membership_is, op_keyed
+from backend.arch.op_names import is_view_name, membership_is, op_keyed
 from backend.arch.eval.dim import (
     floored,
     is_whole,
@@ -676,22 +676,149 @@ def media_rows(rule: LayoutPropagation, node: Any,
     return geometry_from_dim_map(rule, node, states, in_shapes)
 
 
+def _parent_input_ref(node: Any, external_sid: str) -> Optional[Tuple[Any, Any]]:
+    """Map a grafted component-formal read back to its enclosing component's
+    matching input ref, preferring the caller-side name `InputRef.grafted`
+    rewrote it to."""
+    parent = getattr(node, "parent", None)
+    if parent is None:
+        return None
+    parent_refs = getattr(parent, "inputs_obj", None) or ()
+    matched = None
+    for pref in parent_refs:
+        if getattr(pref, "external_sid", "") == external_sid:
+            matched = pref
+    if matched is not None:
+        return parent, matched
+    formals = getattr(parent, "formals", None) or ()
+    for formal, pref in zip(formals, parent_refs, strict=False):
+        if formal == external_sid:
+            matched = pref
+    if matched is None:
+        return None
+    return parent, matched
+
+
+def _node_is_cached(rule: LayoutPropagation, producer: Any, port: str,
+                    seen: set[int]) -> Optional[bool]:
+    if producer.uid in rule.cached_producers:
+        return True
+    if producer.children:
+        if rule.program is not None:
+            leaf, leaf_port = rule.program.output_leaf(
+                producer, port or "out")
+            if leaf.uid in rule.cached_producers:
+                return True
+            producer, port = leaf, leaf_port
+        elif is_view_name(producer.op or ""):
+            refs = getattr(producer, "inputs_obj", None) or ()
+            if len(refs) == 1:
+                return _ref_is_cached(rule, producer, refs[0], seen)
+            return False
+        else:
+            return False
+    if producer.uid in seen:
+        return False
+    seen.add(producer.uid)
+    if producer.uid in rule.cached_producers:
+        return True
+    op = producer.op or ""
+    # Walk back through read-only views (primitives with `is_view_op` and
+    # view-only components entered above via `output_leaf`, matching
+    # `cache._consumer_law`), stopping at non-view producers and live `step_kv`.
+    if op != "step_kv" and is_view_name(op):
+        refs = getattr(producer, "inputs_obj", None) or ()
+        if len(refs) == 1:
+            return _ref_is_cached(rule, producer, refs[0], seen)
+    return False
+
+
+def _ref_is_cached(rule: LayoutPropagation, cur_node: Any, ref: Any,
+                   seen: set[int]) -> Optional[bool]:
+    if ref.src is not None:
+        return _node_is_cached(rule, ref.src, ref.port or "out", seen)
+    sid = getattr(ref, "external_sid", "") or ""
+    # Cross-layer borrowed inner stream (`reads: [index_k]`, `grafted=False` or
+    # passed into a callee): inspect the stream's producing node(s).
+    if rule.program is not None and sid:
+        blk = rule.program.block_of(cur_node.uid)
+        if blk is not None:
+            stream_producers = rule.program.block_stream_reads(blk).get(sid)
+            if stream_producers:
+                results = []
+                for uid in stream_producers:
+                    prod = rule.program.by_uid(uid)
+                    if prod is None:
+                        results.append(None)
+                    else:
+                        results.append(
+                            _node_is_cached(rule, prod, "out", set(seen)))
+                if any(r is False for r in results):
+                    return False
+                if all(r is True for r in results):
+                    return True
+                return None
+    # Component formal input (`grafted=True`): walk up to the enclosing
+    # component's matching input ref so `sliding_window_kv(in: x)` is traced
+    # to the caller's edge instead of being treated as a borrowed stream.
+    if getattr(ref, "grafted", False) and sid:
+        up = _parent_input_ref(cur_node, sid)
+        if up is not None:
+            parent, pref = up
+            return _ref_is_cached(rule, parent, pref, seen)
+        return False
+    # Unresolved non-stream input (e.g. a block's residual `x` input when
+    # `program` is known): not a cached producer.
+    if rule.program is not None:
+        return False
+    return None
+
+
 def _producer_is_cached(rule: LayoutPropagation, node: Any,
                         index: int) -> Optional[bool]:
     """Whether input `index` comes from a cached producer in this walk.
 
-    Returns None when the edge enters through a component input port (`src`
-    is None), so a borrowed cached stream is not mistaken for an uncached
-    producer.
+    Walks back through read-only views (primitives with `is_view_op` and
+    view-only components such as `head_split`), follows component formal
+    inputs (`grafted=True`) up to the enclosing component's input edge, and
+    resolves cross-layer borrowed inner streams (`Program.block_stream_reads`)
+    against their producing nodes.
     """
     refs = getattr(node, "inputs_obj", None) or ()
-    if index >= len(refs) or refs[index].src is None:
+    if index >= len(refs):
         return None
-    ref = refs[index]
-    src = ref.src
-    if src.children and rule.program is not None:
-        src = rule.program.output_leaf(src, ref.port or "out")[0]
-    return src.uid in rule.cached_producers
+    return _ref_is_cached(rule, node, refs[index], set())
+
+
+def _refuse_cut_cached_sequence(rule: LayoutPropagation, node: Any,
+                                index: int, axis: Any) -> None:
+    """Classify a cut sequence axis arriving at a cached KV marker
+    (`sliding_window_kv` or `kv_cache_view`) by true owner."""
+    cached = _producer_is_cached(rule, node, index)
+    if cached is False:
+        raise SpecRefusal(
+            f"{node.display_path}: `{node.op}` received a cut sequence "
+            f"axis ({axis!r}) from an uncached producer; `{node.op}` "
+            "reads a cached KV stream",
+            declaration="cache.entries",
+            fix=f"declare the producer of `{node.display_path}` in "
+                "`cache.entries`, or use `step_kv` for an uncached live "
+                "KV stream",
+        )
+    sp_family = rule.residual_sequence_family
+    if (sp_family is not None
+            and sp_family != rule.resident_sequence_family
+            and isinstance(axis, Block)
+            and axis.is_sharded_on(sp_family)):
+        raise EngineGap(
+            f"{node.display_path}: `{node.op}` received a sequence axis "
+            f"cut by sequence parallelism ({axis!r}); cached producers "
+            "are not yet gathered under sequence parallelism",
+            capability=f"{node.op} under sequence parallelism",
+        )
+    raise ValueError(
+        f"{node.display_path}: the cached producer did not publish "
+        f"whole rows ({axis!r})")
 
 
 def step_kv(rule: LayoutPropagation, node: Any,
@@ -741,17 +868,17 @@ def sequence_window(rule: LayoutPropagation, node: Any,
             f"{node.display_path}: a windowed KV stream needs a sequence "
             f"axis, and the arriving state has rank {len(state.layout)}")
     axis = state.layout[-2]
-    if node.uid in rule.head_repartition_kv_views:
+    is_head_repartition = node.uid in rule.head_repartition_kv_views
+    if is_head_repartition:
         family = rule.resident_sequence_family
         if (rule.attention.form is not AttentionForm.HEAD_REPARTITION
                 or family is None):
             raise ValueError(
                 f"{node.display_path}: a head-repartition K/V view has no "
                 "active Ulysses plan")
-        if not axis_fully_replicated(axis):
-            raise ValueError(
-                f"{node.display_path}: the cached producer did not publish "
-                f"whole rows ({axis!r})")
+    if not axis_fully_replicated(axis):
+        _refuse_cut_cached_sequence(rule, node, index, axis)
+    if is_head_repartition:
         input_shape = in_shapes[0] if in_shapes else None
         if not input_shape:
             raise ValueError(
@@ -767,32 +894,6 @@ def sequence_window(rule: LayoutPropagation, node: Any,
         return list(states), EdgeState(
             tuple(layout), state.value, state.workload,
             state.provenance)
-    if not axis_fully_replicated(axis):
-        cached = _producer_is_cached(rule, node, index)
-        if cached is False:
-            raise SpecRefusal(
-                f"{node.display_path}: `{node.op}` received a cut sequence "
-                f"axis ({axis!r}) from an uncached producer; `{node.op}` "
-                "reads a cached KV stream",
-                declaration="cache.entries",
-                fix=f"declare the producer of `{node.display_path}` in "
-                    "`cache.entries`, or use `step_kv` for an uncached live "
-                    "KV stream",
-            )
-        sp_family = rule.residual_sequence_family
-        if (sp_family is not None
-                and sp_family != rule.resident_sequence_family
-                and isinstance(axis, Block)
-                and axis.is_sharded_on(sp_family)):
-            raise EngineGap(
-                f"{node.display_path}: `{node.op}` received a sequence axis "
-                f"cut by sequence parallelism ({axis!r}); cached producers "
-                "are not yet gathered under sequence parallelism",
-                capability=f"{node.op} under sequence parallelism",
-            )
-        raise ValueError(
-            f"{node.display_path}: the cached producer did not publish "
-            f"whole rows ({axis!r})")
     return list(states), state
 
 
