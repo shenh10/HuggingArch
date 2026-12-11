@@ -3,7 +3,7 @@
 # Topology: post-norm with biased linear projections everywhere.
 # layernorm → fused QKV (split into q/k/v slices) → split_heads → RoPE →
 # attention → o_proj (biased linear) → +residual → layernorm →
-# mlp.fc0 → gelu → mlp.fc1 → +residual.
+# mlp.fc0 → act → mlp.fc1 → +residual.
 #
 # Required dims (must be bound in the calling spec's `dims:`):
 #   d_vis_model  — vision hidden size
@@ -11,7 +11,20 @@
 #   d_vis_head — vision head dim (= d_vis_model // n_vis_heads)
 #   d_vis_ffn  — vision MLP intermediate
 role: block
-description: "Kimi-K2.5 MoonViT encoder layer: post-norm with biased QKV/proj projections + RoPE + GELU MLP."
+description: "Kimi-K2.5 MoonViT encoder layer: post-norm with biased QKV/proj projections + RoPE + 2-linear MLP."
+params:
+  # Which GELU the encoder MLP applies is `vision_config.activation_func`
+  # where a MoonViT checkpoint publishes it (Kimi-K3 does); K2.5's vision
+  # config has no such field (configuration_kimi_k25.py:9-59
+  # KimiK25VisionConfig takes no activation argument), so the framework's own
+  # default stands — and it is the TANH approximation, not the erf form:
+  # modeling_kimi_k25.py:666-667 builds the encoder with
+  # `'activation': PytorchGELUTanh()`, vLLM kimi_k25_vit.py:736-737 reads
+  # `get_act_fn(getattr(config, "activation_func", "gelu_pytorch_tanh"))`, and
+  # sglang kimi_k25.py:549 hardcodes `PytorchGELUTanh()`. The `activation=F.gelu`
+  # at modeling_kimi_k25.py:482 is the layer signature's fallback, which that
+  # construction overrides and no K2.5 path reaches.
+  act: { kind: component, default: gelu_tanh, config: [vision_config.activation_func] }
 
 graph:
   norm0:         { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
@@ -37,7 +50,7 @@ graph:
   attn_residual: { op: add, in: [x, wo], dim: d_vis_model }
   norm1:         { op: layernorm, in: attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   mlp.fc0:       { op: linear, in: norm1, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
-  mlp.gelu:      { op: gelu, in: mlp.fc0, dim: d_vis_ffn }
-  mlp.fc1:       { op: linear, in: mlp.gelu, dims: { in: d_vis_ffn, out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
+  mlp.act:       { op: <act>, in: mlp.fc0, dim: d_vis_ffn }
+  mlp.fc1:       { op: linear, in: mlp.act, dims: { in: d_vis_ffn, out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
   out:           { op: add, in: [attn_residual, mlp.fc1], dim: d_vis_model }
 outputs: [out]

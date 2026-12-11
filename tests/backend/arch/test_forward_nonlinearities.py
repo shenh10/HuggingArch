@@ -290,12 +290,15 @@ def test_kda_gate_without_a_lower_bound_is_the_softplus_form():
 # FLOP anchor can tell them apart.
 #
 # `run_activation_check` cannot cover this: its subject is the text
-# `config.hidden_act` and it deliberately scopes vision-tower activations out,
-# because WHICH config field names a given node's activation is not declared
-# anywhere (see the note in validate/_activation.py).
+# `config.hidden_act` and it deliberately scopes vision-tower activations out.
+# For the encoder MLP the pairing IS declared now — `kimi_k3_vision_block`'s
+# `act` slot names `vision_config.activation_func`, so the publish gate's
+# param-config check compares the two (validate's `run_param_config_check`).
+# This keeps reading it off the expanded program, which is the one route that
+# also covers the projector, whose activation is a plain node.
 
 VISION_ACTIVATION_FIELDS = (
-    ("vision_tower.encoder.blocks.mlp.gelu", "activation_func"),
+    ("vision_tower.encoder.blocks.mlp.act", "activation_func"),
     ("mm_projector.gelu", "projector_hidden_act"),
 )
 
@@ -319,3 +322,49 @@ def test_kimi_k3_vision_activations_are_the_ops_their_config_fields_name(
     (node,) = [n for n in _program_nodes(model_id)
                if n.display_path.split("__")[0] == node_path]
     assert node.op == want, (node_path, config_field, vision[config_field])
+
+
+# Kimi-K2.5 runs the same MoonViT encoder, but its vision config publishes NO
+# activation field (`KimiK25VisionConfig` takes no such argument), so the
+# config cannot be the oracle and the slot's default carries the function the
+# frameworks fall back to. The second route here is the checkpoint's OWN
+# modeling code, which the snapshot carries verbatim: it constructs the
+# encoder with `PytorchGELUTanh()`, i.e. the tanh approximation. A spec that
+# drifts back to the exact erf `gelu` — the state this test was written for —
+# disagrees with that text and goes red.
+
+def test_kimi_k25_vision_mlp_is_the_gelu_its_own_modeling_code_constructs():
+    from backend.arch.ops import op_for_config_name
+    from tests.snapshots import snapshot_path
+    import json
+
+    model_id = "moonshotai/Kimi-K2.5"
+    snapshot = json.loads(snapshot_path(model_id).read_text(encoding="utf-8"))
+    source = [f["text"] for f in snapshot["forward_source"]["files"]
+              if f["path"].endswith("modeling_kimi_k25.py")]
+    assert source, snapshot["forward_source"]["paths"]
+    # The encoder's block_cfg activation, not the layer signature's fallback
+    # (`activation=F.gelu`), which the construction below overrides.
+    marker = "self.encoder = MoonViT3dEncoder("
+    parts = source[0].split(marker)
+    assert len(parts) > 1, f"expected {marker!r} in modeling_kimi_k25.py"
+    construction = parts[1].split("\n    def ")[0]
+    assert "'activation':" in construction, construction
+    assert "PytorchGELUTanh()" in construction, construction
+
+    want = op_for_config_name("gelu_pytorch_tanh")
+    (node,) = [n for n in _program_nodes(model_id)
+               if n.display_path.split("__")[0]
+               == "vision_tower.encoder.blocks.mlp.act"]
+    assert node.op == want, node.op
+
+
+def test_kimi_k25_vision_config_publishes_no_encoder_activation_field():
+    """Why the test above reads source and not a config field. If a revision
+    starts publishing one, the param-config gate takes over and this is the
+    reminder to drop the source-reading oracle."""
+    from tests.snapshots import snapshot_config
+    vision = snapshot_config("moonshotai/Kimi-K2.5")["vision_config"]
+    assert "activation_func" not in vision
+    assert "hidden_act" not in vision
+    assert vision["projector_hidden_act"] == "gelu"

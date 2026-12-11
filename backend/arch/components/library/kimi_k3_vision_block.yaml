@@ -18,7 +18,16 @@
 #
 # Required dims: d_vis_model, n_vis_heads, d_vis_qkv, d_vis_head, d_vis_ffn.
 role: block
-description: "Kimi-K3 MoonViT encoder layer: pre-RMSNorm, bias-free fused QKV (separate qkv_hidden 1536) + RoPE + GELU MLP."
+description: "Kimi-K3 MoonViT encoder layer: pre-RMSNorm, bias-free fused QKV (separate qkv_hidden 1536) + RoPE + 2-linear MLP."
+params:
+  # Which GELU the encoder MLP applies is the config's to state:
+  # `vision_config.activation_func` (KimiK3VisionConfig, `gelu_pytorch_tanh`
+  # in this checkpoint and as the class default). The default below is the
+  # same value the frameworks fall back to when a MoonViT config omits the
+  # field (vLLM kimi_k25_vit.py:736-737), so a sibling checkpoint that
+  # publishes nothing still gets the function it runs — and one that
+  # publishes something else is refused by the param-config gate.
+  act: { kind: component, default: gelu_tanh, config: [vision_config.activation_func] }
 graph:
   norm0:              { op: rmsnorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   wqkv:               { op: linear, in: norm0, dims: { in: d_vis_model, out: "3 * d_vis_qkv", bias: "0" }, weight_axes: [{ segments: [{ segment: q, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: k, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: v, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }] }, { replicated: true }] }
@@ -39,12 +48,12 @@ graph:
   attn_residual:      { op: add, in: [x, wo], dim: d_vis_model }
   norm1:              { op: rmsnorm, in: attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   mlp.fc0:            { op: linear, in: norm1, dims: { in: d_vis_model, out: d_vis_ffn, bias: "0" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
-  # `vision_config.activation_func` is `gelu_pytorch_tanh`, which the op
-  # registry's `config_names` declares to be `gelu_tanh` — a different
+  # The `act` slot names the config field that states this (see `params:`);
+  # K3 publishes `gelu_pytorch_tanh`, the tanh approximation — a different
   # elementwise function from the exact erf `gelu`, priced the same per
   # element. The vision tower's `mm_projector.gelu` is a SEPARATE choice,
   # selected by `vision_config.projector_hidden_act`, which is plain `gelu`.
-  mlp.gelu:           { op: gelu_tanh, in: mlp.fc0, dim: d_vis_ffn }
-  mlp.fc1:            { op: linear, in: mlp.gelu, dims: { in: d_vis_ffn, out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
+  mlp.act:            { op: <act>, in: mlp.fc0, dim: d_vis_ffn }
+  mlp.fc1:            { op: linear, in: mlp.act, dims: { in: d_vis_ffn, out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_vis_ffn, fit: exact }] }
   out:                { op: add, in: [attn_residual, mlp.fc1], dim: d_vis_model }
 outputs: [out]

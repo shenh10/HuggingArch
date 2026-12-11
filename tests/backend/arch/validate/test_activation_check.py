@@ -528,3 +528,39 @@ def test_step5_view_hidden_act_does_not_leak_vision_activation():
     assert "hidden_act" not in (config.get("text_config") or {})
     resolved = _pe_resolved(model_id, config)
     assert resolved.view_values.get("hidden_act") is None
+
+
+# The MoonViT pair: K3 publishes `vision_config.activation_func`, K2.5
+# publishes nothing, and both must pass the gate — with K3 FIRST because it is
+# the checkpoint that exercises the vision-scope config field directly.
+MOONVIT_MODELS = ("moonshotai/Kimi-K3", "moonshotai/Kimi-K2.5")
+
+
+def _moonvit_check(model_id, config):
+    from tests.snapshots import shared_loader
+    from backend.arch.validate._activation import run_param_config_check
+    return run_param_config_check(
+        shared_loader().match(config, model_id=model_id), config)
+
+
+@pytest.mark.parametrize("model_id", MOONVIT_MODELS)
+def test_both_moonvit_checkpoints_pass_the_gate(model_id):
+    from tests.snapshots import snapshot_config
+    config = snapshot_config(model_id)
+    assert _moonvit_check(model_id, config) == []
+
+
+def test_a_k3_config_naming_another_activation_is_refused():
+    import copy
+    from tests.snapshots import snapshot_config
+    model_id = MOONVIT_MODELS[0]
+    config = copy.deepcopy(snapshot_config(model_id))
+    assert config["vision_config"]["activation_func"] == "gelu_pytorch_tanh"
+    config["vision_config"]["activation_func"] = "silu"
+    findings = _moonvit_check(model_id, config)
+    assert findings
+    for f in findings:
+        assert f.kind == "param_config_mismatch"
+        assert f.extra["config_field"] == "vision_config.activation_func"
+        assert f.extra["bound"] == ["gelu_tanh"]
+        assert "params: { act: silu }" in f.detail
