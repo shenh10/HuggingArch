@@ -378,6 +378,12 @@ def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
     describes gets None: which axis the op couples along is then nobody's
     statement, and a handler refuses rather than guessing the last one.
 
+    An op that declares no coupled axis gets the empty tuple, which is an
+    ANSWER and not a missing one. Folding it into None instead made the
+    caller's two refusals print the wrong one of the two
+    (`hold_coupled_whole` has a message for each, and the one about an op
+    coupling nothing was unreachable).
+
     `in_ranks` is the arriving operands, and it carries `signature_for`'s
     contract unchanged, no default included: WHICH declared form describes
     this node is answered from the operands that arrived at it, so a reader
@@ -386,8 +392,10 @@ def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
     are layout laws, which receive the arriving shapes.
     """
     spec = OP_REGISTRY.get(node.op)
-    if spec is None or not spec.couples_on:
+    if spec is None:
         return None
+    if not spec.couples_on:
+        return ()
     sig = signature_for(spec, node, rank, in_ranks)
     if sig is None or not sig.ins:
         return None
