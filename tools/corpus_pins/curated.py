@@ -230,6 +230,21 @@ CURATED_OUT_OF_SCOPE: Tuple[CuratedSet, ...] = (
     CuratedSet('tests/backend/arch/eval/test_flops_closure.py', '_STAGED',
                'the same two models under pipeline stages, for the same '
                'reason: the cut that holds a request, not a chosen cohort'),
+    CuratedSet('tests/backend/arch/validate/test_activation_check.py', 'PE_TOWERS',
+               'the two checkpoints that resolve onto the perception-encoder '
+               'block, whose vision config names the MLP activation the gate '
+               'reads; a third ViT joins by resolving onto that component, '
+               'not by being added here'),
+    CuratedSet('tests/backend/arch/validate/test_activation_check.py',
+               'MOONVIT_MODELS',
+               'the two MoonViT checkpoints, whose activation field sits in '
+               'the vision scope rather than the text one — the pair that '
+               'shows the gate reads the scope the key names'),
+    CuratedSet('tests/kernel_bench/test_activation_floors.py',
+               'STEP_PE_TOWERS',
+               'the two Step perception-encoder checkpoints whose vision MLPs '
+               'emit standalone quick_gelu cells in encode plans; a third ViT '
+               'joins by binding quick_gelu, not by being listed here'),
     CuratedSet('tests/backend/inference/test_attention_kernel_from_cache.py', 'CASES',
                'one model per attention kernel a fused span keys to (MLA '
                'absorbed and gated, GQA, DSA); the kernel is read off the '
@@ -547,6 +562,7 @@ CI_ONLY_CHECKS: Tuple[CiOnlyCheck, ...] = tuple(
         'tests/backend/arch/test_spec_tree.py',
         'tests/backend/arch/spec_tree/test_node_bound.py',
         'tests/backend/arch/test_type_contracts.py',
+        'tests/backend/arch/validate/test_activation_check.py',
         'tests/backend/inference/test_activation_peak_parallel.py',
         'tests/backend/inference/test_bank_read_rows.py',
         'tests/backend/inference/test_capacity_golden.py',

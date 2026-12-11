@@ -222,7 +222,7 @@ class TestEveryDeclaredConfigKeyIsPublishedSomewhere(unittest.TestCase):
         corpus = []
         for p in sorted(SNAPSHOT_DIR.glob("*.json")):
             data = json.loads(p.read_text(encoding="utf-8"))
-            model_id = data.get("model_id") or p.stem.replace("__", "/")
+            model_id = data["model_id"]
             cfg = data["config"]
             resolved = loader.match(cfg, model_id=model_id)
             _, fields = language_config(resolved.spec.dims, cfg)

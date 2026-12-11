@@ -464,6 +464,24 @@
   },
   {
     "identifiers": [
+      "moonshotai/Kimi-K2.5",
+      "moonshotai/Kimi-K3"
+    ],
+    "kind": "curated",
+    "module": "tests/backend/arch/validate/test_activation_check.py",
+    "name": "MOONVIT_MODELS"
+  },
+  {
+    "identifiers": [
+      "stepfun-ai/Step-3.7-Flash",
+      "stepfun-ai/Step-5-Preview"
+    ],
+    "kind": "curated",
+    "module": "tests/backend/arch/validate/test_activation_check.py",
+    "name": "PE_TOWERS"
+  },
+  {
+    "identifiers": [
       "Qwen__Qwen3-Coder-Next",
       "deepseek-ai__DeepSeek-V3",
       "deepseek-ai__DeepSeek-V4-Pro",
@@ -1264,6 +1282,15 @@
     "kind": "curated",
     "module": "tests/frontend/test_playground_frontend.py",
     "name": "_MODELS"
+  },
+  {
+    "identifiers": [
+      "stepfun-ai/Step-3.7-Flash",
+      "stepfun-ai/Step-5-Preview"
+    ],
+    "kind": "curated",
+    "module": "tests/kernel_bench/test_activation_floors.py",
+    "name": "STEP_PE_TOWERS"
   },
   {
     "identifiers": [
