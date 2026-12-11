@@ -10,12 +10,19 @@ about to push?" had no answer anyone could produce; on 2026-12-10 a batch of
 gate stopped the deploy. A workflow that spells the command out again puts
 the fact back in the place only CI can read.
 
-The test below asks it of the thing itself rather than of the word `pytest`:
-a set is a list of paths under `tests/`, so a workflow step that names one
-is stating a set. That sees the gates that do not run pytest — the golden
-surface diff in `update-transformers.yml` named `tests/golden/*.txt` and no
-command of its own — and it sees `py.test`, `uv run py""test` and a wrapper
-script invoked with the paths, all of which the word `pytest` missed.
+A set is a list of paths under `tests/`, so a workflow step that names one
+is stating a set. Reading the paths sees the gates that do not run pytest —
+the golden surface diff in `update-transformers.yml` named `tests/golden/*.txt`
+and no command of its own — and it sees `py.test`, `uv run py""test` and a
+wrapper script invoked with the paths, all of which the word `pytest` missed.
+It does not see the set a runner is left to default or expand: `pytest tests`,
+`pytest 'tests'`, `pytest "$T"`, `pytest $(git ls-files '*test_*.py')`. So the
+test asks for both, the path and the runner — either one alone gives up cases
+the other catches, and both are spellings rather than the fact, which no
+workflow file states anywhere a reader could ask.
+
+Out of range: a `run:` body inside a composite action (`.github/actions/*/
+action.yml`) — only the workflows' own job steps are read.
 """
 from __future__ import annotations
 
@@ -44,13 +51,16 @@ def _shell_steps() -> list[tuple[str, str]]:
     return steps
 
 
+NAMES_A_SET = re.compile(r"(?<![\w.-])tests/[\w./*-]*|\bpytest\b")
+
+
 def test_no_workflow_step_names_what_to_run() -> None:
-    """A step naming a path under `tests/` is stating a set of its own."""
+    """A step naming a path under `tests/`, or a runner, states its own set."""
     assert WORKFLOWS, "no workflows found"
     offenders = sorted({
         f"{name}: {match.group(0)}"
         for name, body in _shell_steps()
-        for match in re.finditer(r"(?<![\w./-])tests/[\w./*-]*", "\n".join(
+        for match in NAMES_A_SET.finditer("\n".join(
             line.split("#", 1)[0] for line in body.splitlines()))
     })
     assert offenders == [], (
@@ -74,3 +84,41 @@ def test_every_gate_a_workflow_calls_is_one_the_entry_defines() -> None:
         f"workflows call gates the entry does not define: "
         f"{sorted(called - defined)}; defined: {sorted(defined)}"
     )
+
+
+def _push_gate_workflows() -> list[Path]:
+    """Workflows that run on every push *and* every pull request.
+
+    That pair is what makes a workflow the push gate: `deploy.yml` runs on
+    push alone and `kimi-review.yml` on pull requests alone, and neither owes
+    the full set. Derived from the triggers rather than from the file name so
+    that renaming or splitting the workflow cannot quietly drop the gate.
+    """
+    found = []
+    for path in WORKFLOWS:
+        document = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        # PyYAML reads an unquoted `on:` key as the boolean True.
+        triggers = document.get(True, document.get("on")) or {}
+        names = set(triggers if isinstance(triggers, (dict, list))
+                    else [triggers])
+        if {"push", "pull_request"} <= names:
+            found.append(path)
+    return found
+
+
+def test_the_push_gate_calls_the_full_gate() -> None:
+    """Calling *some* gate is not the fact; the push lane runs `full`.
+
+    Without this, deleting the step that runs `full` leaves `boundary` called
+    and every test here green — the push lane would run no gate at all, which
+    is the shape this entry exists to end.
+    """
+    gates = _push_gate_workflows()
+    assert gates, "no workflow runs on both push and pull_request"
+    for path in gates:
+        body = "\n".join(text for name, text in _shell_steps()
+                         if name == path.name)
+        assert re.search(r"ci_gates\.sh\s+full\b", body), (
+            f"{path.name} runs on every push and pull request but never calls "
+            "`scripts/ci_gates.sh full`"
+        )
