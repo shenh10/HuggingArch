@@ -34,7 +34,7 @@ from backend.arch.ops import (
     ShapeKind,
     elementwise_broadcast_axes,
 )
-from backend.arch.op_names import membership_is, must_cover, op_keyed
+from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.shape_node import ShapeProbe
 
 
@@ -214,51 +214,9 @@ def _dm_axis_insert(node, r_in0, rout) -> List[DimSource]:
     ]
 
 
-def _dm_attention_score(node, r_in0, rout) -> List[DimSource]:
-    # [B,n_heads,s_query,d_head]·[B,n_heads,s_kv,d_head] →
-    # [B,n_heads,s_query,s_kv]: B,n_heads,s_query from input0; s_kv from input1's
-    # sequence axis (second-to-last); the per-head d_head is contracted (absent).
-    r_in1 = _input_rank(node, 1) or r_in0
-    return [
-        DimSource("from", ((0, 0),)),       # B
-        DimSource("from", ((0, 1),)),       # n_heads
-        DimSource("from", ((0, 2),)),       # s_query
-        DimSource("from", ((1, r_in1 - 2),)),  # s_kv (from K's seq axis)
-    ][:rout]
-
-
-def _dm_windowed_score(node, r_in0, rout) -> List[DimSource]:
-    # [B,n_heads,s_query,d_head]·[B,n_kv_heads,s_kv,d_head] →
-    # [B,n_heads,s_query,s_attend]: the key axis is what ONE query attends,
-    # the window the walk bound as `s_attend` — not K's rows, which are
-    # every key the step reads.
-    return [
-        DimSource("from", ((0, 0),)),
-        DimSource("from", ((0, 1),)),
-        DimSource("from", ((0, 2),)),
-        DimSource("new", dim_key="s_attend"),
-    ][:rout]
-
-
-def _dm_windowed_apply(node, r_in0, rout) -> List[DimSource]:
-    # [B,n_heads,s_query,s_attend]·[B,n_kv_heads,s_kv,d_head] →
-    # [B,n_heads,s_query,d_head]: the leading three from the probabilities,
-    # d_head from V's last axis. The banded contraction pairs one query's
-    # window (`s_attend`) with V's rows (`s_kv`, every key the step reads),
-    # two different extents, so no label is shared to contract over.
-    r_in1 = _input_rank(node, 1) or r_in0
-    return [
-        DimSource("from", ((0, 0),)),          # B
-        DimSource("from", ((0, 1),)),          # n_heads
-        DimSource("from", ((0, 2),)),          # s_query
-        DimSource("from", ((1, r_in1 - 1),)),  # d_head (V's feature axis)
-    ][:rout]
-
-
 def _dm_preserve_in0(node, r_in0, rout) -> List[DimSource]:
-    # Output copies input0's shape; later inputs are non-shape side data (a
-    # softmax's per-head sink bias [n_heads]). Used by the sink and key-0-bias
-    # softmaxes.
+    # Output copies input0's shape; later inputs are non-shape side data
+    # (position_table_add's learned table with no declared `shape_out`).
     return [DimSource("from", ((0, j),)) for j in range(rout)]
 
 
@@ -274,16 +232,6 @@ def _dm_dsa_score(node, r_in0, rout) -> List[DimSource]:
         DimSource("from", ((0, 2),)),
         DimSource("new", dim_key="s_kv"),
     ][:rout]
-
-
-def _dm_copy_input(input_index: int):
-    """Copy every axis of one input — the written correspondence."""
-
-    def _dm(node, r_in0, rout) -> List[DimSource]:
-        del node, r_in0
-        return [DimSource("from", ((input_index, j),)) for j in range(rout)]
-
-    return _dm
 
 
 def _dm_stack_init(node, r_in0, rout) -> List[DimSource]:
@@ -346,12 +294,6 @@ def _dm_axis_drop(node, r_in0, rout) -> List[DimSource]:
     ax = node.axis
     ax = r_in0 - 1 if ax is None else _norm(ax, r_in0)
     return [DimSource("from", ((0, j),)) for j in range(r_in0) if j != ax]
-
-
-def _dm_hc_split(node, r_in0, rout) -> List[DimSource]:
-    return [DimSource("from", ((0, j),)) for j in range(r_in0 - 1)] + [
-        DimSource("new", dim_key="n_hidden_copies"),
-    ]
 
 
 def _dm_hc_mix(node, r_in0, rout) -> List[DimSource]:
@@ -452,16 +394,6 @@ def _dm_pad_rows(node, r_in0, rout) -> List[DimSource]:
         DimSource("from", ((0, 0),)),
         DimSource("new", dim_key="rows"),
         *(DimSource("from", ((0, j),)) for j in range(2, r_in0)),
-    ][:rout]
-
-
-def _dm_unpad(node, r_in0, rout) -> List[DimSource]:
-    # x [M, R, D], rows [M, V, C] → [M, V, D].
-    del r_in0
-    return [
-        DimSource("from", ((0, 0),)),
-        DimSource("from", ((1, 1),)),
-        DimSource("from", ((0, 2),)),
     ][:rout]
 
 
@@ -760,15 +692,7 @@ _EXPLICIT_DM = op_keyed({
     "view_split": _dm_view_split,
     "view_merge": _dm_view_merge,
     "broadcast": _dm_axis_insert,
-    "attention_score": _dm_attention_score,
-    "swa_attention_score": _dm_windowed_score,
-    "swa_attention_apply": _dm_windowed_apply,
-    "swa_softmax_with_sink": _dm_preserve_in0,
-    "swa_softmax_key0_bias": _dm_preserve_in0,
-    "softmax_with_sink": _dm_preserve_in0,
     "dsa_attention_score": _dm_dsa_score,
-    "gated_delta_rule": _dm_copy_input(2),
-    "mamba2_scan": _dm_copy_input(0),
     "position_table_add": _dm_preserve_in0,
     # `permute` / `combine` are NOT here. Their geometry is what their
     # templates say — `(B, s_ctx, d_model) -> (n_expert_copies, M, d_model)` and the
@@ -779,7 +703,6 @@ _EXPLICIT_DM = op_keyed({
     # the ops move the whole buffer.
     "sum_reduce": _dm_axis_drop,
     "max_reduce": _dm_axis_drop,
-    "hc_split_sinkhorn": _dm_hc_split,
     "hc_mix": _dm_hc_mix,
     "indexer_logits": _dm_indexer_logits,
     "conv2d": _dm_conv2d,
@@ -787,20 +710,29 @@ _EXPLICIT_DM = op_keyed({
     "patchify": _dm_patchify,
     "pad_rows": _dm_pad_rows,
     "group_items": _dm_group_items,
-    "unpad": _dm_unpad,
     "stack_init": _dm_stack_init,
     "stack_append": _dm_stack_append,
     "slice": _dm_slice,
-}, covers=must_cover(
-    "an op not named here gets the DimMap its own declared operand "
-    "templates generate (the EXPLICIT branch of `signature_for`); a hand "
-    "map is for the ops whose geometry those templates cannot state. The "
-    "default is the safer of the two — the hand maps that used to sit here "
-    "for `permute` / `combine` were the ones that were wrong. The bound "
-    "runs the other way: templates that name no output axis cannot "
-    "generate anything, so such an op HAS to be here",
-    lambda name, spec: spec.shape_kind is ShapeKind.EXPLICIT
-    and not spec.shape_out))
+}, covers=membership_is(
+    "the ops whose DimMap cannot be derived from their `shape_kind` and "
+    "declared templates (`not spec.has_derivable_dim_map()`): every "
+    "`ShapeKind.EXPLICIT` op whose templates are structurally non-derivable "
+    "(missing or non-identifier `shape_out`, no valid all-identifier "
+    "`declared_forms`, or a valid form repeating a `shape_out` label within a "
+    "single input operand such as `hc_mix`), plus the ops declaring "
+    "`dim_map_exceeds_templates` because their extent arithmetic, call-site "
+    "axis drop, or same-named output divergence exceeds what valid templates "
+    "state. Every other op — including template-complete EXPLICIT ops "
+    "(`permute`, `combine`, `embedding`, `hash_embedding`, `hash_route`, "
+    "`reuse_target_topk_indices`, `hc_split_sinkhorn`, dense/SWA attention & "
+    "sink-softmax ops, `gated_delta_rule`, `mamba2_scan`, `unpad`) — derives "
+    "its DimMap via `signature_for` / kind-dispatch, so a hand map here is "
+    "refused. Known boundary: an op with structurally valid identifier "
+    "templates whose semantics nonetheless exceed them defaults to template "
+    "derivation unless the author sets `dim_map_exceeds_templates=True` "
+    "(checked by op-specific shape/layout tests, not static template rules)",
+    lambda name, spec: not spec.has_derivable_dim_map(),
+))
 
 
 # ---------------------------------------------------------------------------
@@ -934,37 +866,21 @@ def rank_out(op, node, in_ranks: Tuple[int, ...]) -> Optional[int]:
     return None
 
 
-def dim_map(op, node, *,
-            in_ranks: Optional[Tuple[int, ...]] = None,
-            in_shapes: Optional[Sequence] = None,
-            ) -> Optional[Tuple[DimSource, ...]]:
-    """Per-output-dim source map, or None when it can't be derived (missing
-    ranks / unhandled kind). Positional — robust to symbol concretization.
+def _derive_dim_map(
+    spec,
+    node,
+    rout: int,
+    *,
+    in_ranks: Optional[Tuple[int, ...]] = None,
+    in_shapes: Optional[Sequence] = None,
+) -> Optional[Tuple[DimSource, ...]]:
+    """Derive a DimMap from `spec`'s `shape_kind` and declared templates,
+    bypassing `_EXPLICIT_DM`.
 
-    Forward mode (no `shape_out` on the node yet) supplies `in_ranks` /
-    `in_shapes` from the walk; checking mode reads ranks off the node.
-
-    Ops whose geometry is not what `shape_kind` says — `dsa_attention_score`
-    is EXPLICIT because the last axis is the bound sparse `s_kv`, not a copy
-    of K — get an explicit `_EXPLICIT_DM` handler. Softmax / apply keep
-    PRESERVE / CONTRACT; those kinds already describe them."""
-    spec = _lookup(op)
-    if spec is None:
-        return None
-    if in_ranks is None and in_shapes is not None:
-        in_ranks = tuple(len(s) if s else 0 for s in in_shapes)
-    rout = _rank_out(node)
-    if rout is None:
-        rout = rank_out(op, node, in_ranks or ())
-    if rout is None:
-        return None
-    r_in0 = _input_rank(node, 0, in_ranks)
-
-    if isinstance(spec, OpSpec) and spec.name in _EXPLICIT_DM:
-        if r_in0 is None:
-            return None
-        return tuple(_EXPLICIT_DM[spec.name](node, r_in0, rout))
-
+    Shared by `dim_map` and the falsification gate that tests every
+    `dim_map_exceeds_templates` hand map against the full derivation path
+    (signature derivation plus every kind-dispatch fallback).
+    """
     kind = _shape_kind(spec)
     if kind is ShapeKind.BROADCAST:
         refs = node.inputs_obj
@@ -1090,6 +1006,41 @@ def dim_map(op, node, *,
         return tuple(DimSource("new") for _ in range(rout))
 
     return None
+
+
+def dim_map(op, node, *,
+            in_ranks: Optional[Tuple[int, ...]] = None,
+            in_shapes: Optional[Sequence] = None,
+            ) -> Optional[Tuple[DimSource, ...]]:
+    """Per-output-dim source map, or None when it can't be derived (missing
+    ranks / unhandled kind). Positional — robust to symbol concretization.
+
+    Forward mode (no `shape_out` on the node yet) supplies `in_ranks` /
+    `in_shapes` from the walk; checking mode reads ranks off the node.
+
+    Ops whose geometry is not what `shape_kind` says — `dsa_attention_score`
+    is EXPLICIT because the last axis is the bound sparse `s_kv`, not a copy
+    of K — get an explicit `_EXPLICIT_DM` handler. Softmax / apply keep
+    PRESERVE / CONTRACT; those kinds already describe them."""
+    spec = _lookup(op)
+    if spec is None:
+        return None
+    if in_ranks is None and in_shapes is not None:
+        in_ranks = tuple(len(s) if s else 0 for s in in_shapes)
+    rout = _rank_out(node)
+    if rout is None:
+        rout = rank_out(op, node, in_ranks or ())
+    if rout is None:
+        return None
+    r_in0 = _input_rank(node, 0, in_ranks)
+
+    if isinstance(spec, OpSpec) and spec.name in _EXPLICIT_DM:
+        if r_in0 is None:
+            return None
+        return tuple(_EXPLICIT_DM[spec.name](node, r_in0, rout))
+
+    return _derive_dim_map(
+        spec, node, rout, in_ranks=in_ranks, in_shapes=in_shapes)
 
 
 def infer_shape(op, node, in_shapes, dims=None) -> Optional[Tuple]:

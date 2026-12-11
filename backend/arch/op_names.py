@@ -20,8 +20,9 @@ set. So every set states a `Rule` — in terms the OPS THEMSELVES declare — an
 
 A rule may bind in one direction only. `must_name` is the lower bound (every
 op satisfying it has to be in the set), which is what a dispatch table of
-hand-written rules can honestly say: a `view_split` whose templates state no
-output axis MUST have a hand-written DimMap, while an op that has one is not
+hand-written positional laws can honestly say: an op whose DimMap merges two
+axes (`view_merge`, `spatial_merge`) MUST be in `GEOMETRY_POSITIONS`, while an
+op that couples by position for another reason (`scatter_rows_*`) is not
 thereby wrong. `only_names` is the upper bound (every name in the set has to
 satisfy it), which is what an override table can say: a row whose value the
 declarations already generate is a patch.
@@ -151,12 +152,10 @@ def must_cover(why: str, rule: Covers) -> Rule:
     """Every op `rule` selects has to be named; a name it does not select is
     not thereby wrong.
 
-    The lower bound is what a table of HAND-WRITTEN rules can honestly state.
-    `_EXPLICIT_DM` is the case: an op whose operand templates state no output
-    axis cannot have its DimMap derived, so it must have a hand-written one —
-    while an op whose templates do state it may still have a hand map,
-    because the templates can be right about the axes and wrong about where
-    they come from.
+    The lower bound is what a table of HAND-WRITTEN positional laws can
+    honestly state. `GEOMETRY_POSITIONS` is the case: an op whose DimMap
+    merges axes regroups them by position and MUST be named there, while a
+    row scatter that couples by position without merging may sit alongside it.
     """
     return Rule(why, rule, Bound.AT_LEAST)
 

@@ -1449,6 +1449,35 @@ class OpSpec:
     #: distinguished nowhere the op could see, and an op registered without
     #: being added to that list silently got the loose one.
     input_rank_is_exact: bool = False
+    #: Whether this op's per-output-axis correspondence or extent law exceeds
+    #: what its `shape_kind` and declared `shape_in` / `shape_out` templates
+    #: can state, so `axis_propagation.dim_map` cannot derive it from the
+    #: templates alone.
+    #:
+    #: Most ops leave this False: every non-EXPLICIT kind except `slice`
+    #: derives its DimMap from its kind and templates, and template-complete
+    #: EXPLICIT ops (`embedding`, `hash_embedding`, `permute`, `combine`,
+    #: `hash_route`, `reuse_target_topk_indices`, `hc_split_sinkhorn`,
+    #: `attention_score`, `swa_attention_score`, `swa_attention_apply`,
+    #: `softmax_with_sink`, `swa_softmax_with_sink`, `swa_softmax_key0_bias`,
+    #: `gated_delta_rule`, `mamba2_scan`, `unpad`) derive theirs directly from
+    #: `shape_in` / `alt_shape_in` / `shape_out` via `signature_for`. An
+    #: EXPLICIT op whose templates are ALREADY structurally non-derivable — no
+    #: or non-identifier `shape_out`, no valid identifier `declared_forms`, or
+    #: a valid form repeating a `shape_out` label within a single input operand
+    #: (`view_split`, `broadcast`, `patchify`, `hc_mix`, ...) — leaves this
+    #: False too (enforced in `__post_init__`).
+    #:
+    #: Set True only when structurally valid templates / `shape_kind` ARE
+    #: declared yet cannot express the op's real DimMap — extent arithmetic or
+    #: constants (`conv2d`'s `ceil_div`, `stack_init`'s `const(1)`,
+    #: `stack_append`'s `extend(+1)`, `slice`'s `start:` crop), call-site axis
+    #: drops / rank-polymorphic reductions (`sum_reduce`, `max_reduce`), or an
+    #: output label whose extent diverges from a same-named input label
+    #: (`dsa_attention_score`, `indexer_logits`, where output `s_kv` is `new`
+    #: rather than copied from K).
+    #: Ask `has_derivable_dim_map()` rather than reading this field directly.
+    dim_map_exceeds_templates: bool = False
 
     # The dtype this op's OUTPUT is written in where that is not the role's
     # activation dtype — a dtype NAME (`DTYPES` spelling), whose width
@@ -1696,6 +1725,13 @@ class OpSpec:
                     f"{self.shape_kind!r}. Valid: "
                     f"{[k.value for k in ShapeKind]}"
                 ) from e
+        if (self.dim_map_exceeds_templates
+                and not self._templates_structurally_derivable()):
+            raise ValueError(
+                f"OpSpec({self.name!r}): this EXPLICIT op's templates already "
+                f"cannot structurally derive a DimMap (missing/non-identifier "
+                f"templates or a repeated output label within one input "
+                f"operand); leave `dim_map_exceeds_templates` False")
         # `weight_shape` and the primary `TensorDecl` are one fact. Empty
         # `tensors` is the single-tensor case and reads `weight_shape`; a
         # non-empty list must lead with that same shape, or storage and
@@ -1851,6 +1887,66 @@ class OpSpec:
         held `swa_softmax` and not its two siblings."""
         return not (self.inline_in_forward or self.is_activation
                     or bool(self.rotary_position_axes))
+
+    def has_derivable_dim_map(self) -> bool:
+        """Whether this op's DimMap is derived from its `shape_kind` and
+        declared templates (`axis_propagation.dim_map` / `signature_for`).
+
+        False in exactly two cases, both declared on the op:
+          * `not self._templates_structurally_derivable()` — an EXPLICIT op
+            missing valid identifier `shape_out` / `declared_forms` or
+            repeating an output label within a single input operand;
+          * `dim_map_exceeds_templates` is True — structurally valid templates
+            or a kind are declared, yet the op's axis correspondence or extent
+            arithmetic goes beyond what they can state.
+        """
+        if not self._templates_structurally_derivable():
+            return False
+        return not self.dim_map_exceeds_templates
+
+    def _templates_structurally_derivable(self) -> bool:
+        """Whether this op's declaration satisfies the structural preconditions
+        for `axis_propagation.dim_map` to derive a DimMap without `_EXPLICIT_DM`.
+
+        Every non-EXPLICIT `ShapeKind` has a kind-dispatch path in `dim_map`,
+        so it is structurally derivable regardless of templates. An EXPLICIT op
+        has no kind-dispatch fallback and relies solely on
+        `_signature_from_template`, so it is structurally derivable iff:
+          1. `shape_out` is non-empty and every label satisfies `isidentifier()`;
+          2. at least one form in `declared_forms` has every operand non-empty
+             and every label satisfying `isidentifier()`;
+          3. no valid form repeats any `shape_out` label within a single input
+             operand (which would conflate distinct roles — e.g. `hc_mix`'s
+             preserved vs. contracted `n_hidden_copies` — in
+             `IndexSignature.positions`).
+        """
+        if self.shape_kind is not ShapeKind.EXPLICIT:
+            return True
+        if not self.shape_out:
+            return False
+        out_labels = tuple(str(x) for x in self.shape_out)
+        if any(not lbl.isidentifier() for lbl in out_labels):
+            return False
+        valid_forms = [
+            form for form in self.declared_forms
+            if form and all(
+                operand and all(str(lbl).isidentifier() for lbl in operand)
+                for operand in form
+            )
+        ]
+        if not valid_forms:
+            return False
+        out_set = frozenset(out_labels)
+        for form in valid_forms:
+            for operand in form:
+                seen: set = set()
+                for x in operand:
+                    lbl = str(x)
+                    if lbl in out_set:
+                        if lbl in seen:
+                            return False
+                        seen.add(lbl)
+        return True
 
     def price_lambdas(self) -> Tuple[Callable[[Dict[str, Any]], Any], ...]:
         """Every lambda this op prices itself with — the ones it declares,
@@ -2354,4 +2450,3 @@ def op_for_config_name(name: Optional[str]) -> Optional[str]:
     if not name:
         return None
     return CONFIG_NAME_TO_OP.get(str(name).lower())
-

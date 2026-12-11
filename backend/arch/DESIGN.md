@@ -622,10 +622,10 @@ from.
 
 The way that does: the op declares the property (`OpSpec` field), and the
 law asks. `is_view_op`, `repeats_input`, `kv_stream_marker`,
-`never_authored`, `inline_in_forward`, `call_site_dims_contract` are each
-there because a consumer was keeping a list of names instead. When the
-property genuinely has no field yet, declare the field — do not add the
-name.
+`never_authored`, `inline_in_forward`, `call_site_dims_contract`,
+`dim_map_exceeds_templates` are each there because a consumer was keeping a
+list of names instead. When the property genuinely has no field yet, declare
+the field — do not add the name.
 
 Where a table is unavoidable because its VALUES are hand-written (a
 dispatch table of functions, a label, a style), it goes through

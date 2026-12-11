@@ -79,3 +79,30 @@ def test_the_rotations_and_their_position_streams():
     assert {n: s.rotary_sections_key for n, s in OP_REGISTRY.items()
             if s.rotary_sections_key} == {
         "mrope": "mrope_section", "xdrope": "xdrope_section"}
+
+
+def test_dim_map_exceeds_templates_and_derivable_dim_map():
+    """`dim_map_exceeds_templates` marks only the minimal set of ops whose
+    structurally valid templates/kind still cannot express their DimMap;
+    together with structurally non-derivable EXPLICIT ops (output-less or
+    repeating an output label within one input operand, e.g. `hc_mix`) it
+    defines `not has_derivable_dim_map()` == `_EXPLICIT_DM`.
+
+    This extension pin only guards against silent drift of the flag set;
+    semantic falsification (proving every flagged hand map genuinely diverges
+    from full derivation) is enforced by the behavioral gate in
+    `tests/backend/arch/test_op_names.py`.
+    """
+    from backend.arch.axis_propagation import _EXPLICIT_DM
+
+    flagged = _ops_where(lambda s: s.dim_map_exceeds_templates)
+    assert flagged == {
+        "conv2d", "dsa_attention_score", "indexer_logits",
+        "max_reduce", "slice", "stack_append", "stack_init", "sum_reduce",
+    }
+    structurally_non_derivable = _ops_where(
+        lambda s: not s._templates_structurally_derivable()
+    )
+    assert "hc_mix" in structurally_non_derivable
+    assert not (flagged & structurally_non_derivable)
+    assert _ops_where(lambda s: not s.has_derivable_dim_map()) == set(_EXPLICIT_DM)

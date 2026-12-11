@@ -834,6 +834,7 @@ register_op(OpSpec("stack_init",
     shape_in=("B", "s_ctx", "d_model"),
     shape_out=("B", "s_ctx", "Sar", "d_model"),
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     # `torch.cat` allocates: one entry read, one written.
     is_view_op=False,
     input_rank_is_exact=True,
@@ -851,6 +852,7 @@ register_op(OpSpec("stack_append",
     shape_in=(("B", "s_ctx", "Sar", "d_model"), ("B", "s_ctx", "d_model")),
     shape_out=("B", "s_ctx", "Sar", "d_model"),
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     # `torch.cat` allocates: the m entries and the new one are read, the
     # m + 1 entries written.
     is_view_op=False,
@@ -1045,6 +1047,7 @@ register_op(OpSpec("slice",
     # a node that says `start` instead keeps the axis from there on
     # (`hs[:, start:]`, the crop of a whole-stream join), see `_dm_slice`.
     shape_kind="axis_replace", out_key="out",
+    dim_map_exceeds_templates=True,
     description="View-op: take a contiguous slice along a dim (zero FLOPs / zero HBM).",
     required_dims=("out",),
     is_view_op=True,
@@ -2065,6 +2068,7 @@ register_op(OpSpec("sum_reduce",
     shape_out=("B", "s_ctx"),
     # Drops the reduced axis (default last). Honors node.axis.
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     formula="y = Σᵢ x[..., i]",
     description="Reduction sum along a dim (default last).",
     required_dims=("in",),
@@ -2095,6 +2099,7 @@ register_op(OpSpec("max_reduce",
     # for that frame would promise a rank-4 output this rank-2
     # `shape_out` does not describe.
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     formula="y = maxᵢ x[..., i]",
     description="Reduction maximum along a dim (default last).",
     required_dims=("in",),
@@ -2343,6 +2348,7 @@ register_op(OpSpec("conv2d",
     shape_in=("B", "s_ctx", "C_in"),
     shape_out=("B", "s_ctx_ds", "C_out"),
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     formula="y[b,o,p] = Σ_{i,ky,kx} w[o,i,ky,kx] · x[b,i,stride·p + (ky,kx)]",
     description="2D convolution over a flattened square patch grid; a strided kernel "
                 "shrinks the sequence ceil(s_ctx / stride^2). Set C_in / C_out / "
@@ -2426,11 +2432,26 @@ register_op(OpSpec("gated_delta_rule",
     # key-wide: KDA decays each key channel of the state, [B, n_v, s, d_k];
     # GDN's decay is one scalar per head, [B, s, n_v], so the rank-4 template
     # does not describe it and that input does not vote in bind_labels.
+    # `alt_shape_in` declares the rank-3 (GDN) and rank-1 (per-head scalar)
+    # decay forms accepted by `layout/recurrent.py::gated_delta_rule` so
+    # `signature_for` / `dim_map` match all three decay ranks exactly.
     shape_in=(("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
               ("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
               ("B", "n_lin_v_heads", "s_ctx", "d_lin_v_head"),
               ("B", "n_lin_v_heads", "s_ctx", "d_lin_k_head"),
               ("B", "s_ctx", "n_lin_v_heads")),
+    alt_shape_in=(
+        (("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
+         ("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
+         ("B", "n_lin_v_heads", "s_ctx", "d_lin_v_head"),
+         ("B", "s_ctx", "n_lin_v_heads"),
+         ("B", "s_ctx", "n_lin_v_heads")),
+        (("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
+         ("B", "n_lin_k_heads", "s_ctx", "d_lin_k_head"),
+         ("B", "n_lin_v_heads", "s_ctx", "d_lin_v_head"),
+         ("n_lin_v_heads",),
+         ("B", "s_ctx", "n_lin_v_heads")),
+    ),
     # The output is V-shaped, head-first like the inputs: it equals V's shape
     # (shape_in[2]), not Q's, since n_lin_k_heads can be smaller than
     # n_lin_v_heads (Gated DeltaNet).
@@ -2564,6 +2585,7 @@ register_op(OpSpec("indexer_logits",
     shape_in=(("B", "n_indexer_heads", "s_query", "d_indexer_head"), ("B", "s_kv", "d_indexer_head"), ("B", "s_query", "n_indexer_heads")),
     shape_out=("B", "s_query", "s_kv"),
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     formula="logits[b,s_query,s_kv] = Σ_in weights[b,s_query,in] · ReLU(Q_idx[b,s_query,in,:] · K_idx[b,s_kv,:])",
     description="DSA stage-1b indexer dense logits. Single FP8 paged-MQA-logits kernel in vLLM/sglang; output is the dense (B,s_query,s_kv) fp32 logits the top-k selector reads from HBM.",
     required_dims=("d_indexer_head", "n_indexer_heads"),
@@ -2731,6 +2753,7 @@ register_op(OpSpec("dsa_attention_score",
     # The sparse mask changes the number of key positions read, not the key
     # tensor's axis order.
     shape_kind="explicit",
+    dim_map_exceeds_templates=True,
     formula="S = (Q · Kᵀ / √d_head)[mask]",
     required_dims=("d_head", "n_heads", "k"),
     # The third input is the top-k index list the mask gates on — a
