@@ -920,3 +920,117 @@ def test_kernel_bench_ops_dropdown_lists_measured_ops():
     src = (WEB / "src" / "pages" / "Corpus.tsx").read_text()
     assert 'view === "providers" ? libraries.flatMap((l) => l.kernels.map((k) => k.signature))' in src
     assert "...(facets.signature || [])" in src
+
+
+def test_scaling_absent_note_renders_by_group_dims(tmp_path):
+    """`AbsentNote` renders `data-absent-lines` / `data-absent-reason` from
+    the active `by` grouping dimensions (keeping `context`, `num_gpus`,
+    `batch_key` distinct without repeating `_fixed_by` coordinates implied by
+    `layout`), covers both empty and half-drawn series, avoids a trailing
+    dash on empty reasons, and separates identical wording across distinct
+    `refused` owners."""
+    import json
+    import re
+
+    if shutil.which("node") is None:
+        _missing("node not on PATH")
+    esbuild = WEB / "node_modules" / ".bin" / "esbuild"
+    if not esbuild.exists():
+        _missing("web/node_modules missing; run `npm ci` in web/")
+
+    panel_path = str((WEB / "src" / "pages" / "ScalingPanel.tsx").resolve())
+    entry = tmp_path / "entry.tsx"
+    bundle = tmp_path / "bundle.cjs"
+    entry.write_text(
+        'import { renderToStaticMarkup } from "react-dom/server";\n'
+        f'import {{ AbsentNote }} from {json.dumps(panel_path)};\n'
+        "const cases = {\n"
+        "  clean: renderToStaticMarkup(<AbsentNote by={['gpu_sku']} series={[\n"
+        "    { group: { gpu_sku: 'B200' } },\n"
+        "  ]} />),\n"
+        "  pareto: renderToStaticMarkup(<AbsentNote by={['gpu_sku', 'layout']} series={[\n"
+        "    { group: { gpu_sku: 'B200', layout: 'EP32·DP32', mode: 'dp_ep', num_gpus: 32 },\n"
+        "      absent: [{ refused: 'capacity', reason: 'weights exceed usable HBM', points: 2 }] },\n"
+        "    { group: { gpu_sku: 'B200', layout: 'EP8·DP8', mode: 'dp_ep', num_gpus: 8 },\n"
+        "      absent: [{ refused: 'card', reason: 'exceeds card domain', points: 1 }] },\n"
+        "    { group: { gpu_sku: 'B200', layout: 'EP16·DP16', mode: 'dp_ep', num_gpus: 16 } },\n"
+        "  ]} />),\n"
+        "  vsBatch: renderToStaticMarkup(<AbsentNote by={['gpu_sku', 'context']} series={[\n"
+        "    { group: { gpu_sku: 'RTX-4090', context: 4096 },\n"
+        "      absent: [{ refused: 'capacity', reason: 'weights exceed usable HBM', points: 1 }] },\n"
+        "    { group: { gpu_sku: 'RTX-4090', context: 131072 },\n"
+        "      absent: [\n"
+        "        { refused: 'capacity', reason: 'weights exceed usable HBM', points: 1 },\n"
+        "        { refused: 'capacity', reason: 'KV budget is too small', points: 1 },\n"
+        "      ] },\n"
+        "  ]} />),\n"
+        "  vsContext: renderToStaticMarkup(<AbsentNote by={['gpu_sku', 'num_gpus']} series={[\n"
+        "    { group: { gpu_sku: 'B200', num_gpus: 4 },\n"
+        "      absent: [{ refused: 'card', reason: '   ', points: 1 }] },\n"
+        "    { group: { gpu_sku: 'B200', num_gpus: 8 },\n"
+        "      absent: [\n"
+        "        { refused: 'card', reason: 'same wording', points: 1 },\n"
+        "        { refused: 'layout', reason: 'same wording', points: 2 },\n"
+        "      ] },\n"
+        "  ]} />),\n"
+        "  vsGpus: renderToStaticMarkup(<AbsentNote by={['gpu_sku', 'batch_key']} series={[\n"
+        "    { group: { gpu_sku: 'B200', batch_key: 'max' },\n"
+        "      absent: [{ refused: 'card', reason: 'exceeds card domain', points: 3 }] },\n"
+        "    { group: { gpu_sku: 'B200', batch_key: 'b8' },\n"
+        "      absent: [{ refused: 'card', reason: 'exceeds card domain', points: 2 }] },\n"
+        "  ]} />),\n"
+        "  paretoCtx: renderToStaticMarkup(<AbsentNote by={['gpu_sku', 'layout', 'context']} series={[\n"
+        "    { group: { gpu_sku: 'H100-SXM', layout: 'EP8·DP8', mode: 'dp_ep', num_gpus: 8, context: 131072 },\n"
+        "      absent: [{ refused: 'capacity', reason: 'KV budget is too small', points: 1 }] },\n"
+        "  ]} />),\n"
+        "  blankBoth: renderToStaticMarkup(<AbsentNote by={['gpu_sku']} series={[\n"
+        "    { group: { gpu_sku: 'B200' },\n"
+        "      absent: [{ refused: '', reason: '   ', points: 2 }] },\n"
+        "  ]} />),\n"
+        "};\n"
+        "console.log(JSON.stringify(cases));\n",
+        encoding="utf-8",
+    )
+    env = {**os.environ, "NODE_PATH": str((WEB / "node_modules").resolve())}
+    build = subprocess.run(
+        [str(esbuild), str(entry), "--bundle", "--format=cjs", "--platform=node",
+         "--jsx=automatic", f"--outfile={bundle}"],
+        capture_output=True, text=True, timeout=60, env=env, check=False,
+    )
+    assert build.returncode == 0, f"esbuild failed:\n{build.stdout}\n{build.stderr}"
+    run = subprocess.run(
+        ["node", str(bundle)], capture_output=True, text=True, timeout=30, check=False,
+    )
+    assert run.returncode == 0, f"node failed:\n{run.stdout}\n{run.stderr}"
+    rendered = json.loads(run.stdout)
+
+    def reasons(html: str) -> list[str]:
+        rows = re.findall(r"<div[^>]*data-absent-reason[^>]*>(.*?)</div>", html)
+        return [re.sub(r"<[^>]+>", "", r) for r in rows]
+
+    assert rendered["clean"] == ""
+    assert "data-absent-lines" in rendered["pareto"]
+    assert reasons(rendered["pareto"]) == [
+        "B200 · EP32·DP32: 2 points not drawn — weights exceed usable HBM",
+        "B200 · EP8·DP8: 1 point not drawn — exceeds card domain",
+    ]
+    assert reasons(rendered["vsBatch"]) == [
+        "RTX-4090 · ctx 4K, RTX-4090 · ctx 128K: 2 points not drawn — weights exceed usable HBM",
+        "RTX-4090 · ctx 128K: 1 point not drawn — KV budget is too small",
+    ]
+    assert reasons(rendered["vsContext"]) == [
+        "B200 · 4 GPUs: 1 point not drawn — card",
+        "B200 · 8 GPUs: 1 point not drawn — card: same wording",
+        "B200 · 8 GPUs: 2 points not drawn — layout: same wording",
+    ]
+    assert 'data-absent-refused="card"' in rendered["vsContext"]
+    assert 'data-absent-refused="layout"' in rendered["vsContext"]
+    assert reasons(rendered["vsGpus"]) == [
+        "B200 · max batch, B200 · batch 8: 5 points not drawn — exceeds card domain",
+    ]
+    assert reasons(rendered["paretoCtx"]) == [
+        "H100-SXM · EP8·DP8 · ctx 128K: 1 point not drawn — KV budget is too small",
+    ]
+    assert reasons(rendered["blankBoth"]) == [
+        "B200: 2 points not drawn",
+    ]

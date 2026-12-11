@@ -1258,6 +1258,182 @@ def test_throughput_a_hold_of_several_values_draws_a_line_apiece(browser_base):
     s.assert_clean()
 
 
+def test_throughput_absent_note_renders_empty_and_half_lines_by_group_dims(browser_base):
+    """The Throughput panel's absence note (`[data-absent-lines]` /
+    `[data-absent-reason]`) renders refusals on both empty and half-drawn
+    series, names each series from the active `group_by` dimensions without
+    dropping non-layout splits (`context`, `num_gpus`, `batch_key`) or
+    repeating `_fixed_by` coordinates implied by `layout`, does not silently
+    merge distinct series under a bare card name, and handles empty reasons
+    and identical wording across distinct `refused` owners cleanly."""
+    browser, base = browser_base
+    s = Session(browser, base)
+    view = "/inference/parallel-sweep/frontier"
+    base_values = {
+        **_FRONTIER_VIEW["values"],
+        "context": [4096, 131072],
+        "num_gpus": [4, 8],
+        "batch_key": ["b8", "max"],
+    }
+
+    def answer(route) -> None:
+        body = json.loads(route.request.post_data or "{}")
+        s.requests.setdefault(view, []).append({"body": body})
+        form = body.get("form")
+        x = body.get("x")
+        group_by = body.get("group_by") or []
+        if form == "frontier":
+            series = [
+                # Empty line (all points refused); `_fixed_by` carries mode
+                # and num_gpus, which must NOT be repeated beside `layout`.
+                {"group": {"gpu_sku": "B200", "layout": "EP32·DP32",
+                           "mode": "dp_ep", "num_gpus": 32},
+                 "frontier": [],
+                 "absent": [{"refused": "capacity",
+                             "reason": "weights exceed usable HBM",
+                             "points": 2}]},
+                # Half-drawn line (drawn points + refused point).
+                {"group": {"gpu_sku": "B200", "layout": "EP8·DP8",
+                           "mode": "dp_ep", "num_gpus": 8},
+                 "frontier": _FRONTIER_LINE,
+                 "absent": [{"refused": "card",
+                             "reason": "exceeds card domain",
+                             "points": 1}]},
+                # Clean line: omitted from the absence note.
+                {"group": {"gpu_sku": "B200", "layout": "EP16·DP16",
+                           "mode": "dp_ep", "num_gpus": 16},
+                 "frontier": _FRONTIER_LINE},
+            ]
+        elif x == "batch":
+            # Default `vs batch` groups by ["gpu_sku", "context"]: two
+            # distinct context series sharing one weight-overflow reason
+            # (one half-drawn, one empty) plus a 128K-only KV refusal.
+            series = [
+                {"group": {"gpu_sku": "B200", "context": 4096},
+                 "points": _FRONTIER_LINE,
+                 "absent": [{"refused": "capacity",
+                             "reason": "weights exceed usable HBM",
+                             "points": 1}]},
+                {"group": {"gpu_sku": "B200", "context": 131072},
+                 "points": [],
+                 "absent": [
+                     {"refused": "capacity",
+                      "reason": "weights exceed usable HBM",
+                      "points": 1},
+                     {"refused": "capacity",
+                      "reason": "KV budget is too small",
+                      "points": 1},
+                 ]},
+            ]
+        elif x == "context" and group_by == ["gpu_sku", "num_gpus"]:
+            # Multi-selected `num_gpus` plus empty-reason & same-wording
+            # different-`refused` edge cases.
+            series = [
+                {"group": {"gpu_sku": "B200", "num_gpus": 4},
+                 "points": [],
+                 "absent": [{"refused": "card", "reason": "", "points": 1}]},
+                {"group": {"gpu_sku": "B200", "num_gpus": 8},
+                 "points": _FRONTIER_LINE,
+                 "absent": [
+                     {"refused": "card", "reason": "same wording", "points": 1},
+                     {"refused": "layout", "reason": "same wording", "points": 2},
+                 ]},
+            ]
+        elif x == "num_gpus" and group_by == ["gpu_sku", "batch_key"]:
+            series = [
+                {"group": {"gpu_sku": "B200", "batch_key": "max"},
+                 "points": _FRONTIER_LINE,
+                 "absent": [{"refused": "card",
+                             "reason": "exceeds card domain",
+                             "points": 3}]},
+                {"group": {"gpu_sku": "B200", "batch_key": "b8"},
+                 "points": _FRONTIER_LINE,
+                 "absent": [{"refused": "card",
+                             "reason": "exceeds card domain",
+                             "points": 2}]},
+            ]
+        else:
+            # Probe (`x=num_gpus`, `group_by=["gpu_sku", "mode"]`) and
+            # default `vs context` (`group_by=["gpu_sku"]`): clean, no absent.
+            series = [{"group": {"gpu_sku": "B200", "mode": "dp_ep"},
+                       "frontier": _FRONTIER_LINE, "points": _FRONTIER_LINE}]
+        route.fulfill(status=200, content_type="application/json",
+                      body=json.dumps({**_FRONTIER_VIEW,
+                                       "values": base_values,
+                                       "series": series}))
+
+    def absent_rows() -> list[str]:
+        return s.page.eval_on_selector_all(
+            "#infer-throughput [data-absent-lines] [data-absent-reason]",
+            "els => els.map(e => e.textContent.trim())",
+        )
+
+    def last() -> dict:
+        return s.requests[view][-1]["body"]
+
+    s.page.route(f"**{view}", answer)
+    s.goto("/inference.html#model=deepseek-ai%2FDeepSeek-V3&gpu=B200&ep=8&dp_attn=8")
+    assert s.wait_for(lambda: s.count(view) >= 2)
+    s.page.wait_for_selector("#infer-throughput [data-absent-lines]", timeout=10000)
+
+    # 1. Pareto (`group_by = ["gpu_sku", "layout"]`): empty + half-drawn lines
+    # render their counts and reasons without repeating `_fixed_by` dims.
+    assert last()["group_by"] == ["gpu_sku", "layout"]
+    assert absent_rows() == [
+        "B200 · EP32·DP32: 2 points not drawn — weights exceed usable HBM",
+        "B200 · EP8·DP8: 1 point not drawn — exceeds card domain",
+    ]
+
+    # 2. Default `vs batch` (`group_by = ["gpu_sku", "context"]`): preserves
+    # `context` in each line name and keeps distinct context series apart
+    # rather than silently collapsing them into bare "B200".
+    s.page.click("#infer-throughput-form-batch")
+    assert s.wait_for(lambda: last().get("x") == "batch")
+    assert last()["group_by"] == ["gpu_sku", "context"]
+    assert s.wait_for(lambda: any("ctx 128K" in r for r in absent_rows()))
+    assert absent_rows() == [
+        "B200 · ctx 4K, B200 · ctx 128K: 2 points not drawn — weights exceed usable HBM",
+        "B200 · ctx 128K: 1 point not drawn — KV budget is too small",
+    ]
+
+    # 3. `vs context`: clean response omits `[data-absent-lines]`; multi-select
+    # `num_gpus` preserves GPU counts, avoids a trailing dash on empty reason,
+    # and keeps same-text refusals from different `refused` owners separate.
+    s.page.click("#infer-throughput-form-context")
+    assert s.wait_for(lambda: last().get("x") == "context")
+    assert s.wait_for(
+        lambda: s.page.locator("#infer-throughput [data-absent-lines]").count() == 0
+    )
+    open_pick(s, "infer-throughput-fix-num_gpus")
+    s.page.check("#infer-throughput-fix-num_gpus input[value='4']")
+    assert s.wait_for(lambda: last()["group_by"] == ["gpu_sku", "num_gpus"])
+    s.page.keyboard.press("Escape")
+    s.page.wait_for_selector("#infer-throughput [data-absent-lines]", timeout=10000)
+    assert absent_rows() == [
+        "B200 · 4 GPUs: 1 point not drawn — card",
+        "B200 · 8 GPUs: 1 point not drawn — card: same wording",
+        "B200 · 8 GPUs: 2 points not drawn — layout: same wording",
+    ]
+    assert not any(r.endswith(("—", "— ")) for r in absent_rows())
+
+    # 4. `vs GPUs` with multi-selected `batch_key` (`group_by = ["gpu_sku",
+    # "batch_key"]`): preserves batch labels and sums points across both lines.
+    s.page.click("#infer-throughput-form-num_gpus")
+    assert s.wait_for(lambda: last().get("x") == "num_gpus")
+    assert s.wait_for(
+        lambda: s.page.locator("#infer-throughput [data-absent-lines]").count() == 0
+    )
+    open_pick(s, "infer-throughput-fix-batch_key")
+    s.page.check("#infer-throughput-fix-batch_key input[value='b8']")
+    assert s.wait_for(lambda: last()["group_by"] == ["gpu_sku", "batch_key"])
+    s.page.keyboard.press("Escape")
+    s.page.wait_for_selector("#infer-throughput [data-absent-lines]", timeout=10000)
+    assert absent_rows() == [
+        "B200 · max batch, B200 · batch 8: 5 points not drawn — exceeds card domain",
+    ]
+    s.assert_clean()
+
+
 def test_throughput_holds_are_multi_selects_a_reader_can_see_are_multi(browser_base):
     """Every hold of the Throughput section is a multi-select, and says so: the
     trigger carries the held values as chips (a × apiece, two of them and

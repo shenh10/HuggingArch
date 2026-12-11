@@ -871,6 +871,75 @@ function FixedNote({
   );
 }
 
+/** Every refusal the view carries, named by each line's own grouping
+ *  dimensions (`by`) — whether that line drew nothing or stopped early.
+ *  Grouped by `(refused, reason)` so identical wording across different
+ *  refusal owners stays separate, and named from `by` so non-layout splits
+ *  (`context`, `num_gpus`, `batch_key`) stay distinct while `_fixed_by`
+ *  coordinates implied by `layout` (`mode`, `num_gpus`) are not repeated. */
+export function AbsentNote({
+  series, by,
+}: {
+  series: readonly {
+    group: Partial<Record<CloudDim, CloudValue>>;
+    absent?: { refused: string; reason: string; points: number }[];
+  }[];
+  by: readonly CloudDim[];
+}) {
+  const nameOf = (group: Partial<Record<CloudDim, CloudValue>>): string => {
+    const parts = by
+      .filter((d) => group[d] != null)
+      .map((d) => cloudLabel(d, group[d]!));
+    if (parts.length) return parts.join(" · ");
+    return (Object.entries(group) as [CloudDim, CloudValue | undefined][])
+      .filter(([, v]) => v != null)
+      .map(([d, v]) => cloudLabel(d, v!))
+      .join(" · ");
+  };
+  const entries = new Map<string, {
+    refused: string; reason: string; names: string[]; points: number;
+  }>();
+  for (const s of series) {
+    if (!s.absent?.length) continue;
+    const name = nameOf(s.group);
+    for (const a of s.absent) {
+      const refused = (a.refused || "").trim();
+      const reason = (a.reason || "").trim();
+      const key = `${refused}\0${reason}`;
+      let at = entries.get(key);
+      if (!at) entries.set(key, at = { refused, reason, names: [], points: 0 });
+      if (name && !at.names.includes(name)) at.names.push(name);
+      at.points += a.points;
+    }
+  }
+  if (!entries.size) return null;
+  const dupReasons = new Set<string>();
+  const seenReasons = new Set<string>();
+  for (const at of entries.values()) {
+    if (!at.reason) continue;
+    if (seenReasons.has(at.reason)) dupReasons.add(at.reason);
+    seenReasons.add(at.reason);
+  }
+  return (
+    <div data-absent-lines className="mt-1 text-11 text-gray-500 space-y-0.5">
+      {[...entries].map(([key, at]) => {
+        const detail = at.reason
+          ? (dupReasons.has(at.reason) && at.refused
+            ? `${at.refused}: ${at.reason}` : at.reason)
+          : at.refused;
+        return (
+          <div key={key} data-absent-reason data-absent-refused={at.refused || undefined}>
+            {at.names.length ? (
+              <><span className="text-gray-700">{at.names.join(", ")}</span>: </>
+            ) : null}
+            {`${at.points} point${at.points === 1 ? "" : "s"} not drawn${detail ? ` — ${detail}` : ""}`}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
 /** The one chart area's two controls, orthogonal: which PHASE of the one
  *  cloud is drawn, and in which FORM. The form keys are the backend's own
  *  (`frontier.FORM_KEYS`): the Pareto front, or a line along one of its X
@@ -919,6 +988,7 @@ type CloudView = {
   envelopes?: {
     group: Partial<Record<CloudDim, CloudValue>>;
     frontier: ParFrontierPt[];
+    absent?: { refused: string; reason: string; points: number }[];
   }[];
   values: Record<CloudDim, CloudValue[]>;
   dims: CloudDim[];
@@ -1293,30 +1363,6 @@ function ThroughputSection({
   const groups = (view?.series || [])
     .map((s) => ({ group: s.group, points: s.frontier ?? s.points ?? [] }))
     .filter((s) => s.points.length);
-  // Every refusal the view carries, named by the line it is on — whether
-  // that line drew nothing or stopped early. A deployment the sweep
-  // enumerated and could not serve used to be simply missing from the
-  // chart, which reads exactly like a deployment nobody asked about; the
-  // cloud carries the refusal (`point_cloud.parallel_records`) and the
-  // view groups it (`frontier.absences`), so this says it. Saying it only
-  // for the empty lines left the commonest shape silent: a line along GPU
-  // count holds every degree, so when the degrees past the card's NVLink
-  // domain are refused the line is non-empty and just ends. Grouped by the
-  // reason, since a card that cannot hold the weights refuses every degree
-  // with the same sentence.
-  const absentByReason = new Map<string, { names: string[]; points: number }>();
-  for (const s of view?.series || []) {
-    if (!s.absent?.length) continue;
-    const name = [s.group.layout ?? (s.group.mode != null
-      ? cloudLabel("mode", s.group.mode) : null), s.group.gpu_sku]
-      .filter((v) => v != null).map(String).join(" · ");
-    for (const a of s.absent) {
-      let at = absentByReason.get(a.reason);
-      if (!at) absentByReason.set(a.reason, at = { names: [], points: 0 });
-      if (!at.names.includes(name)) at.names.push(name);
-      at.points += a.points;
-    }
-  }
   // Cards tell lines apart by colour; with one card on the chart, the
   // other dimension takes the colour instead (contexts their own scale).
   // Lines by deployment on one card: each its own colour and legend entry —
@@ -1516,16 +1562,7 @@ function ThroughputSection({
     + (drawnForm === "frontier" ? " Click a line to highlight it (again, or Esc, to clear)." : "")
     + (onApply ? " Click a point to apply it." : "");
   const empty = failed ? `view load failed: ${failed}` : view ? "No layout serves these held values on these GPUs." : "Loading…";
-  const absentNote = absentByReason.size ? (
-    <div data-absent-lines className="mt-1 text-11 text-gray-500 space-y-0.5">
-      {[...absentByReason].map(([reason, at]) => (
-        <div key={reason} data-absent-reason>
-          <span className="text-gray-700">{at.names.join(", ")}</span>
-          {`: ${at.points} point${at.points === 1 ? "" : "s"} not drawn — ${reason}`}
-        </div>
-      ))}
-    </div>
-  ) : null;
+  const absentNote = <AbsentNote series={view?.series || []} by={by} />;
   const pastNote = past ? (
     <div data-context-limit className="mt-1 text-11 text-amber-700">
       Some points are past the model's published max context; they extrapolate beyond what the model serves.

@@ -853,7 +853,190 @@ def test_a_deployment_that_serves_no_request_is_an_absent_point():
     assert record.reason == reason
 
     # Missing producer reason must fail loud rather than inventing fallback text.
-    with pytest.raises(ValueError, match="infeasibility_reason"):
-        list(parallel_records(plan, [{"cards": {"H100-SXM": [
-            {"context": 4096, "ladder": [],
-             "sol": {"max_batch_per_gpu": 0}}]}}]))
+    for bad_sol in (
+        {"max_batch_per_gpu": 0},
+        {"max_batch_per_gpu": 0, "infeasibility_reason": None},
+        {"max_batch_per_gpu": 0, "infeasibility_reason": ""},
+        {"max_batch_per_gpu": 0, "infeasibility_reason": "   \t\n "},
+    ):
+        with pytest.raises(ValueError, match="infeasibility_reason"):
+            list(parallel_records(plan, [{"cards": {"H100-SXM": [
+                {"context": 4096, "ladder": [], "sol": bad_sol}]}}]))
+
+    # Surrounding whitespace on a real reason is stripped cleanly.
+    (padded,) = parallel_records(plan, [{"cards": {"H100-SXM": [
+        {"context": 4096, "ladder": [],
+         "sol": {"max_batch_per_gpu": 0,
+                 "infeasibility_reason": f"  {reason}  "}}]}}])
+    assert padded.refusal == "capacity"
+    assert padded.reason == reason
+
+
+def test_absences_counts_and_sorts_multiple_refusals_in_one_group():
+    """Within one group, `absences` counts each distinct `(refused, reason)`
+    pair (keeping identical wording under different refusal owners apart) and
+    orders by descending point count, then `(refused, reason)` ascending."""
+    from backend.inference.frontier import absences, line_view
+
+    coords = {name: 0 for name in POINT_DIMS}
+    base = {**coords, "gpu_sku": "H100-SXM", "mode": "tp_ep", "context": 4096}
+    cloud = [
+        _cloud_point("H100-SXM", "tp_ep", 4, 4096, "max", 32, 80.0),
+        # 3 points: card refusal (most frequent -> first)
+        absent_point({**base, "num_gpus": 16, "layout": "TP16·EP16"},
+                     "card", "exceeds card domain"),
+        absent_point({**base, "num_gpus": 32, "layout": "TP32·EP32"},
+                     "card", "exceeds card domain"),
+        absent_point({**base, "num_gpus": 64, "layout": "TP64·EP64"},
+                     "card", "exceeds card domain"),
+        # 2 points each: tie broken by `refused` ("capacity" < "layout")
+        absent_point({**base, "num_gpus": 2, "layout": "TP2·EP2"},
+                     "layout", "mode unsupported"),
+        absent_point({**base, "num_gpus": 128, "layout": "TP128·EP128"},
+                     "layout", "mode unsupported"),
+        absent_point({**base, "num_gpus": 1, "layout": "TP1"},
+                     "capacity", "weights exceed usable HBM"),
+        absent_point({**base, "num_gpus": 8, "layout": "TP8·EP8"},
+                     "capacity", "weights exceed usable HBM"),
+        # 1 point each: tie broken by `(refused, reason)`, keeping identical
+        # wording under different `refused` words distinct.
+        absent_point({**base, "num_gpus": 24, "layout": "TP24·EP24"},
+                     "card", "shared wording"),
+        absent_point({**base, "num_gpus": 12, "layout": "TP12·EP12"},
+                     "capacity", "shared wording"),
+        absent_point({**base, "num_gpus": 6, "layout": "TP6·EP6"},
+                     "capacity", "KV budget too small"),
+    ]
+    expected = [
+        {"refused": "card", "reason": "exceeds card domain", "points": 3},
+        {"refused": "capacity", "reason": "weights exceed usable HBM", "points": 2},
+        {"refused": "layout", "reason": "mode unsupported", "points": 2},
+        {"refused": "capacity", "reason": "KV budget too small", "points": 1},
+        {"refused": "capacity", "reason": "shared wording", "points": 1},
+        {"refused": "card", "reason": "shared wording", "points": 1},
+    ]
+    assert absences(cloud) == expected
+    front = frontier_view(cloud, dims=POINT_DIMS, fix={}, group_by=["mode"])
+    assert front["series"][0]["absent"] == expected
+    line = line_view(cloud, dims=POINT_DIMS, x="num_gpus", fix={},
+                     group_by=["mode"])
+    assert line["series"][0]["absent"] == expected
+
+
+def test_real_sweep_capacity_refusals_reach_cloud_and_views():
+    """End-to-end through the real sweep producer: both weight overflow and
+    KV-budget exhaustion emit producer `infeasibility_reason`s, enter
+    `throughput_cloud` as `capacity` absent points verbatim, and surface on
+    both empty and half-drawn series in `frontier_view` and `line_view`."""
+    import dataclasses
+    from backend.inference.parallel_sweep import (
+        ParallelSweepPlan, cloud_view, run_layout_cell,
+    )
+    from tests.snapshots import snapshot_config
+
+    cfg = snapshot_config("Qwen/Qwen3-30B-A3B")
+    env = dict(
+        config=cfg, gpu_sku="RTX-4090", gpu_memory_fraction=0.9,
+        num_gpus=8, avg_output_tokens=256, parallel=None,
+        selection_mode="theoretical_only", model_id="Qwen/Qwen3-30B-A3B",
+    )
+    plan = ParallelSweepPlan.of(
+        mode="dp_ep", contexts=[4096, 131072], gpu_skus=["RTX-4090"],
+        base_env=env,
+    )
+    # Three real cells span every capacity outcome without walking all eight
+    # degrees: 1 GPU (weights exceed HBM at both contexts), 8 GPUs (4K fits,
+    # 128K exhausts KV budget), and 16 GPUs (both contexts fit cleanly).
+    sub_plan = dataclasses.replace(
+        plan, cells=tuple(c for c in plan.cells if c.x in (1, 8, 16)),
+    )
+    raw_results = [run_layout_cell(cell) for cell in sub_plan.cells]
+
+    # Inspect the raw producer entries directly: empty ladder coincides with
+    # max_batch_per_gpu == 0 and a non-empty producer `infeasibility_reason`.
+    producer_reasons = {}
+    for cell, res in zip(sub_plan.cells, raw_results, strict=True):
+        for ctx, entry in zip(sub_plan.contexts, res["cards"]["RTX-4090"],
+                              strict=True):
+            sol = entry["sol"]
+            if not entry["ladder"]:
+                assert sol["max_batch_per_gpu"] == 0
+                reason = sol["infeasibility_reason"]
+                assert reason and reason.strip() == reason
+                producer_reasons[(cell.x, ctx)] = reason
+            else:
+                assert sol["max_batch_per_gpu"] > 0
+                assert not sol.get("infeasibility_reason")
+
+    # Producer emitted both failure modes on RTX-4090:
+    # - weights exceed HBM at 1 GPU (both contexts)
+    # - KV budget too small for one request at 8 GPUs at 128K (while 4K fits)
+    assert set(producer_reasons) == {(1, 4096), (1, 131072), (8, 131072)}
+    assert "exceed usable HBM" in producer_reasons[(1, 4096)]
+    assert "KV budget" in producer_reasons[(8, 131072)]
+
+    sweep = sub_plan.assemble(raw_results)
+    # Every infeasible sweep point is in throughput_cloud as a `capacity`
+    # absent point carrying the producer's exact reason.
+    cloud = sweep["throughput_cloud"]
+    cloud_absent = {
+        (p["num_gpus"], p["context"]): p
+        for p in cloud if p.get("refused") == "capacity"
+    }
+    assert set(cloud_absent) == set(producer_reasons)
+    for key, expected_reason in producer_reasons.items():
+        assert cloud_absent[key]["reason"] == expected_reason
+
+    # `frontier_view`: empty weight-overflow line, half-drawn KV-overflow
+    # line, and clean served line.
+    front = cloud_view(cloud, form="frontier",
+                       fix={"gpu_sku": ["RTX-4090"]},
+                       group_by=["gpu_sku", "layout"])
+    by_layout = {s["group"]["layout"]: s for s in front["series"]}
+    assert by_layout["TP1"]["frontier"] == []
+    assert by_layout["TP1"]["absent"] == [{
+        "refused": "capacity",
+        "reason": producer_reasons[(1, 4096)],
+        "points": 2,
+    }]
+    assert len(by_layout["EP8·DP8"]["frontier"]) > 0
+    assert by_layout["EP8·DP8"]["absent"] == [{
+        "refused": "capacity",
+        "reason": producer_reasons[(8, 131072)],
+        "points": 1,
+    }]
+    assert len(by_layout["EP16·DP16"]["frontier"]) > 0
+    assert "absent" not in by_layout["EP16·DP16"]
+
+    # `line_view` (default `vs batch` grouping by gpu_sku × context at 8 GPUs):
+    # 4K draws its batch rungs cleanly; 128K is empty and states its KV reason.
+    vs_batch = cloud_view(
+        cloud, form="line", x="batch",
+        fix={"gpu_sku": ["RTX-4090"], "mode": ["dp_ep"], "num_gpus": [8]},
+        group_by=["gpu_sku", "context"],
+    )
+    by_ctx = {s["group"]["context"]: s for s in vs_batch["series"]}
+    assert len(by_ctx[4096]["points"]) > 0
+    assert "absent" not in by_ctx[4096]
+    assert by_ctx[131072]["points"] == []
+    assert by_ctx[131072]["absent"] == [{
+        "refused": "capacity",
+        "reason": producer_reasons[(8, 131072)],
+        "points": 1,
+    }]
+
+    # `line_view` (vs GPUs at 128K): half-drawn line carries both weight and
+    # KV capacity refusals alongside its drawn higher degrees.
+    vs_gpus = cloud_view(
+        cloud, form="line", x="num_gpus",
+        fix={"gpu_sku": ["RTX-4090"], "batch_key": ["max"], "context": [131072]},
+        group_by=["gpu_sku"],
+    )
+    (gpu_line,) = vs_gpus["series"]
+    assert [p["num_gpus"] for p in gpu_line["points"]] == [16]
+    assert gpu_line["absent"] == [
+        {"refused": "capacity", "reason": producer_reasons[(8, 131072)],
+         "points": 1},
+        {"refused": "capacity", "reason": producer_reasons[(1, 131072)],
+         "points": 1},
+    ]

@@ -279,7 +279,7 @@ def parallel_records(plan: Any, results: Sequence[Any]
                     # the state that carries the reason. A sentence invented
                     # here instead would read as the producer's own and
                     # cover for the day it stops stating one.
-                    reason = sol.get("infeasibility_reason")
+                    reason = str(sol.get("infeasibility_reason") or "").strip()
                     if not reason:
                         raise ValueError(
                             f"{gpu} at context {context} priced no decode "
@@ -288,7 +288,7 @@ def parallel_records(plan: Any, results: Sequence[Any]
                             f"absence is the producer's answer, not this "
                             f"reader's")
                     yield CloudRecord.unanswered(
-                        at(gpu, context), "capacity", str(reason))
+                        at(gpu, context), "capacity", reason)
                     continue
                 for point in ladder:
                     phases = dict(point.get("phases") or {})
