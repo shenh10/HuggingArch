@@ -413,9 +413,20 @@ class GraphNode(BaseModel):
             raise ValueError(
                 "GraphNode.shape must contain non-empty axis expressions")
         if self.axes is not None:
-            if self.op not in {"transpose", "permute"}:
+            # An op takes an axis order when its shape IS an axis order
+            # (`ShapeKind.PERMUTE`), which is `transpose` and only it. The
+            # pair of names this replaced also admitted `permute`, which in
+            # this engine is the MoE dispatch and has no axis order to
+            # take — a name that reads like the field's subject, let in by
+            # reading like it. No spec ever wrote one.
+            from backend.arch.ops import OP_REGISTRY
+            from backend.arch.ops_base import ShapeKind
+            spec = OP_REGISTRY.get(self.op)
+            if spec is None or spec.shape_kind is not ShapeKind.PERMUTE:
                 raise ValueError(
-                    "GraphNode.axes is only valid on `transpose` or `permute`")
+                    "GraphNode.axes is only valid on an op whose shape is an "
+                    "axis order (`transpose`): it names the order, and an op "
+                    "that reorders nothing has none to name")
             if not self.axes:
                 raise ValueError("GraphNode.axes must be non-empty")
         if self.weight_axes is not None and not self.weight_axes:

@@ -98,11 +98,20 @@ class TestActivationClassification(unittest.TestCase):
         self.assertEqual(
             m._config_scoring_func({"moe_router_activation": "sigmoid"}), "sigmoid")
         self.assertIsNone(m._config_scoring_func({"topk_method": "greedy"}))
-        # config scoring string → expected spec op (attention `softmax` is NOT
-        # the router op — router softmax is `softmax_act`)
-        self.assertEqual(m._SCORING_TO_OP["softmax"], "softmax_act")
-        self.assertEqual(m._SCORING_TO_OP["sigmoid"], "sigmoid")
-        self.assertEqual(m._SCORING_TO_OP["sqrtsoftplus"], "softplus")
+        # config scoring string → expected spec op, through the ops' own
+        # `config_names` (the same map the FFN half of the check reads, not
+        # a second copy of it). Attention's `softmax` is NOT the router op:
+        # `softmax_act` is the one that declares the config spelling.
+        from backend.arch.ops import op_for_config_name
+        self.assertEqual(op_for_config_name("softmax"), "softmax_act")
+        self.assertEqual(op_for_config_name("sigmoid"), "sigmoid")
+        self.assertEqual(op_for_config_name("sqrtsoftplus"), "softplus")
+        # And which of them a router may BE is the ops' own declaration:
+        # an FFN gate that a config can also name is not a score normalizer.
+        self.assertEqual(m._SCORING_OPS,
+                         frozenset({"sigmoid", "softmax_act", "softplus"}))
+        self.assertEqual(op_for_config_name("silu"), "silu")
+        self.assertNotIn("silu", m._SCORING_OPS)
 
 
 if __name__ == "__main__":

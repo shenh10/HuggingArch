@@ -12,6 +12,8 @@ from backend.arch.eval.dim import expr_of, value_of, whole_count
 from backend.arch.eval.occurrence import Occurrence
 from backend.arch.eval.program import Program
 from backend.arch.eval.transition import RedistributeSite, Redistribute
+from backend.arch.op_names import op_keyed
+from backend.arch.ops import OP_REGISTRY
 
 from .groups import same
 from .materialize_comm import (
@@ -80,6 +82,21 @@ def _scaled_one_axis(
     return True
 
 
+#: Collective -> the physical row one instance of it lowers to. Keyed by op
+#: name, so it is the registry's own set of collectives that it must cover:
+#: a collective registered without a row here reached `_lower` and raised
+#: mid-materialization, with nothing before that saying which of the tables
+#: it was missing from. It was written inside `_lower` as a local, where no
+#: check could find it at all.
+_ROW_BUILDERS = op_keyed({
+    "all_reduce": reduction_row,
+    "reduce_scatter": scatter_row,
+    "all_to_all": exchange_row,
+    "all_gather": gather_row,
+    "send_recv": send_row,
+})
+
+
 def _collective_geometry_ok(
         op: str, group_size: int,
         collective_in: Sequence[int], collective_out: Sequence[int]) -> bool:
@@ -102,8 +119,12 @@ def _collective_geometry_ok(
 def _require_collective_geometry(
         event_id: str, op: str, group_size: int,
         collective_in: Sequence[int], collective_out: Sequence[int]) -> None:
-    if op not in ("all_gather", "all_reduce", "all_to_all", "reduce_scatter",
-                  "send_recv"):
+    # Asked of the declaration (`OpSpec.is_comm_op`), not of a tuple of
+    # names: the tuple that was here restated the five ops that declare
+    # themselves collectives, and a sixth registered tomorrow would have
+    # been refused as "unsupported" by a line meant to refuse compute ops.
+    spec = OP_REGISTRY.get(op)
+    if spec is None or not spec.is_comm_op:
         raise ValueError(
             f"event {event_id} has unsupported collective {op!r}")
     if not _collective_geometry_ok(
@@ -157,8 +178,13 @@ def _require_post_transform(
         PostTransform.NONE: True,
         PostTransform.SAMPLED_POSITION_SELECT: (
             op == "all_gather" and payload_role == PayloadRole.FLOW_BUFFER),
+        # Which collectives leave the whole payload on every rank is the
+        # ops' own declaration, not a pair of names here: the pair read
+        # like the two that happen to be used today, and a third collective
+        # with the same property would have been refused by a line that
+        # never meant to refuse it.
         PostTransform.LOCAL_SLICE: (
-            op in ("all_gather", "all_reduce")
+            OP_REGISTRY[op].output_is_replicated
             and payload_role == PayloadRole.FLOW_BUFFER),
         PostTransform.REPLICA_SELECT: (
             op == "all_gather" and payload_role == PayloadRole.FLOW_BUFFER),
@@ -733,16 +759,9 @@ class _Session:
                 "transition needs an explicit physical event chain "
                 f"(record {record.collectives!r})"
             )
-        builders = {
-            "all_reduce": reduction_row,
-            "reduce_scatter": scatter_row,
-            "all_to_all": exchange_row,
-            "all_gather": gather_row,
-            "send_recv": send_row,
-        }
         out: List[PhysicalCollective] = []
         for world, name in record.collectives:
-            builder = builders.get(name)
+            builder = _ROW_BUILDERS.get(name)
             if builder is None:
                 raise ValueError(
                     f"{self._node(record.node).display_path}: no "

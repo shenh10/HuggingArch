@@ -9,6 +9,7 @@ if TYPE_CHECKING:
 
 from backend.arch import dims
 from backend.arch.axis_propagation import dim_map
+from backend.arch.op_names import op_keyed
 from backend.arch.eval.dim import (
     floored,
     is_whole,
@@ -634,6 +635,21 @@ def kv_stream_concat(rule: LayoutPropagation, node: Any,
                       collapse_replicated=True)
 
 
+#: Which of a processor step's input axes are ONE ITEM'S OWN — the axes
+#: that arrive whole, by op. Keyed by op name, and the ops it must cover are
+#: the ones that declare themselves a processor step
+#: (`OpSpec.processor_step`), which is the same four in both directions. It
+#: was written inside `media_rows` as a local subscripted by `node.op`,
+#: where a fifth processor step registered tomorrow would have reached the
+#: law and raised a bare KeyError, and no check could see the table at all.
+_ITEM_OWN_AXES = op_keyed({
+    "patchify": lambda rank: tuple(range(1, rank)),
+    "pad_rows": lambda rank: (1,),
+    "unpad": lambda rank: (1,),
+    "group_items": lambda rank: (0, 1),
+})
+
+
 def media_rows(rule: LayoutPropagation, node: Any,
                states: List[Optional[EdgeState]], in_shapes: Sequence[Any]
                ) -> Tuple[List[EdgeState], EdgeState]:
@@ -643,9 +659,7 @@ def media_rows(rule: LayoutPropagation, node: Any,
     Those axes arrive whole (an encoder's rows belong to no sequence world);
     the item axis keeps the request's layout, and the rest follow the
     DimMap."""
-    whole = {"patchify": tuple(range(1, len(in_shapes[0]))),
-             "pad_rows": (1,), "unpad": (1,),
-             "group_items": (0, 1)}[node.op]
+    whole = _ITEM_OWN_AXES[node.op](len(in_shapes[0]))
     states = list(states)
     for index, state in enumerate(states):
         if state is None:

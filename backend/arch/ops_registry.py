@@ -227,6 +227,9 @@ register_op(OpSpec("hash_embedding",
 # it (`output_dtype`) exactly as a fused launch does. The op only says the
 # shape is unchanged and the arithmetic is two passes over the elements.
 register_op(OpSpec("quantise_activation",
+    # Written by `inference.materialize_cast`, never by a spec: the walk
+    # that lays out a spec's own nodes never sees one.
+    engine_grafted=True,
     # No `label`: `op_labels()` is mirrored by `rendering._consts.OP_LABEL`
     # and a test holds the two equal, so a label here means a name added to
     # that second table — and the op's own name already reads as what it is.
@@ -392,6 +395,7 @@ register_op(OpSpec("layernorm",
 # `s_query × s_kv` matrix (`_pairs`). 2× is the explicit matmul coefficient.
 
 register_op(OpSpec("attention_score",
+    inline_in_forward=True,
     input_roles=("q", "k", "select"),
     label="Q @ K^T",
     attention_kernel="score",
@@ -467,6 +471,7 @@ register_op(OpSpec("attention_score",
 ))
 
 register_op(OpSpec("attention_apply",
+    inline_in_forward=True,
     input_roles=("probs", "v"),
     label="Attn @ V",
     attention_kernel="apply",
@@ -489,6 +494,7 @@ register_op(OpSpec("attention_apply",
 ))
 
 register_op(OpSpec("softmax",
+    inline_in_forward=True,
     label="Softmax",
     # Normalization is over `s_kv`: the axis survives the op, but every element
     # of it divides by a sum over all of it. Repairable by an online LSE merge,
@@ -518,6 +524,7 @@ register_op(OpSpec("softmax",
 # denominator trick, unwindowed s_kv. FLOPs = dense softmax + the sink
 # term (exp + add + divide per query).
 register_op(OpSpec("softmax_with_sink",
+    inline_in_forward=True,
     sink=True,
     couples_on=("s_kv",),
     flops_fn=lambda d: (5 * d["B"] * d["n_heads"] * _pairs(d)
@@ -540,7 +547,7 @@ register_op(OpSpec("softmax_with_sink",
 # real use, because the labels are the axes' identities.
 def _act_op(name: str, coeff: int, formula: str, description: str,
             alt_shape_in: tuple = (), config_names: tuple = (),
-            consts: tuple = ()) -> None:
+            consts: tuple = (), scoring_function: bool = False) -> None:
     register_op(OpSpec(name,
         flops_fn=lambda d, _c=coeff: _c * d["B"] * d["s_ctx"] * d["dim"],
         params_fn=_zero,
@@ -553,6 +560,7 @@ def _act_op(name: str, coeff: int, formula: str, description: str,
         required_dims=("dim",),
         is_activation=True,
         config_names=config_names,
+        scoring_function=scoring_function,
         consts=consts,
         # A pointwise function of one element couples along nothing, and
         # saying so once here is what stops any of the ten from forgetting.
@@ -600,8 +608,14 @@ _act_op("clamp",     1, "y = min(max(x, −clamp_limit), clamp_limit)   (a one-s
 _act_op("add_const", 1, "y = x + c   (c a config-time constant, e.g. hc_eps)",
         "Element-wise addition of a config-time scalar (no learned param).")
 _act_op("sigmoid",   4, "y = 1 / (1 + exp(−x))",                  "Logistic sigmoid (gating, routing scores).",
-        alt_shape_in=(("B", "n_heads", "s_ctx", "dim"),), config_names=("sigmoid",))
-_act_op("softplus",  5, "y = log(1 + exp(x))",                    "Smooth ReLU approximation.")
+        alt_shape_in=(("B", "n_heads", "s_ctx", "dim"),), config_names=("sigmoid",),
+        scoring_function=True)
+# `sqrtsoftplus` is the spelling MiniMax ships for sqrt(softplus(x)). The
+# sqrt is a monotone rescale of the same score, which the per-element cost
+# convention does not tell apart, so one op answers to both names rather
+# than a second op existing to be priced identically.
+_act_op("softplus",  5, "y = log(1 + exp(x))",                    "Smooth ReLU approximation.",
+        config_names=("softplus", "sqrtsoftplus"), scoring_function=True)
 _act_op("sqrt",      1, "y = sqrt(x)",                            "Pointwise square root. DeepSeek-V4 `sqrtsoftplus` router scoring is softplus followed by sqrt.")
 # Sign-preserving square root, as Qwen3.8-Flash-Next's PLE gate writes it
 # (modeling_qwen4_exp.py:1247 `gate = gate.abs().clamp_min(1e-6).sqrt() * gate.sign()`):
@@ -685,6 +699,8 @@ register_op(OpSpec("softmax_act",
     # A router's scoring nonlinearity, so an activation — registered here
     # rather than through `_act_op` because it normalises over `dim`.
     is_activation=True,
+    scoring_function=True,
+    config_names=("softmax",),
     shape_in=("B", "s_ctx", "dim"),
     shape_out=("B", "s_ctx", "dim"),
     shape_kind="preserve",
@@ -699,6 +715,7 @@ register_op(OpSpec("softmax_act",
 ))
 
 register_op(OpSpec("add",
+    inline_in_forward=True,
     label="+",
     # Pointwise: nothing couples.
     couples_on=(),
@@ -748,6 +765,7 @@ register_op(OpSpec("accumulate",
 ))
 
 register_op(OpSpec("mul",
+    inline_in_forward=True,
     label="×",
     couples_on=(),
     # Pointwise on the per-head path too, where both operands are
@@ -951,6 +969,7 @@ register_op(dataclasses.replace(OP_REGISTRY["rope"],
 # first-class ops. Keep names operation-oriented (e.g. `q_nope_slice`, not `q_nope`).
 
 register_op(OpSpec("slice",
+    inline_in_forward=True,
     # Taking a window of an axis already cut across ranks is a re-partition:
     # which ranks hold the requested range depends on where the cut fell.
     couples_on=("in", "out"),
@@ -1046,6 +1065,7 @@ register_op(OpSpec("sample",
 ))
 
 register_op(OpSpec("concat",
+    inline_in_forward=True,
     # It joins along `node.axis` (default the last) and is transparent to
     # every other one: the head shard MLA hands it survives the pack, and only
     # a split of the concatenated axis itself would not.
@@ -1091,6 +1111,7 @@ register_op(OpSpec("concat",
 #   head-merge  ≡  transpose [0,2,1,3]              →  view_merge (last-2 → out)
 # The fused split_heads / merge_heads ops were removed in favor of these.
 register_op(OpSpec("view_split",
+    inline_in_forward=True,
     # `in` is the composite axis being split; a shard of it does not survive
     # the reshape as a shard of either half.
     couples_on=("in",),
@@ -1402,6 +1423,9 @@ def _scatter_rows_op(name: str, flops_fn, formula: str,
         # handler settles them (see `_SCATTER_ROWS_LAYOUT`).
         couples_on=(),
         flops_fn=flops_fn,
+        # `x.masked_scatter(mask, v)` / `x[mask, :] += v` — an expression,
+        # never a named submodule.
+        inline_in_forward=True,
         params_fn=_zero,
         shape_in=(("B", "s_ctx", "dim"), ("B", "rows", "dim")),
         shape_out=("B", "s_ctx", "dim"),
@@ -1431,6 +1455,7 @@ _scatter_rows_op(
 
 
 register_op(OpSpec("view_merge",
+    inline_in_forward=True,
     # Couples no axis by label: the two axes it merges are POSITIONS of the
     # tensor that arrives (`axis_propagation.VIEW_MERGE_AXES`), and the
     # layout geometry reads them off the DimMap.
@@ -1643,6 +1668,7 @@ register_op(OpSpec("rotary_inv_freq_buffer",
 # live outside a norm op). Pair with `repeat:` at the caller to scale
 # across layers/heads.
 register_op(OpSpec("parameter_vector",
+    inline_in_forward=True,
     is_side_buffer=True,
     couples_on=(),
     flops_fn=_zero,
@@ -1675,6 +1701,7 @@ def _param_tensor_count(d):
 
 
 register_op(OpSpec("parameter_tensor",
+    inline_in_forward=True,
     is_side_buffer=True,
     couples_on=(),
     flops_fn=_zero,
@@ -2157,6 +2184,7 @@ def _conv1d_weight_elements(d):
     return n
 
 register_op(OpSpec("conv1d",
+    inline_in_forward=True,
     tp_axis_placement=True,
     # `s_ctx` because a kernel of width k reads the k-1 tokens before it, so a
     # sequence cut needs a halo. `C_in` because it is the contraction whenever
@@ -2322,6 +2350,7 @@ register_op(OpSpec("conv2d",
 # inherit the wrong width from the enclosing frame wherever a call site
 # leaves out its explicit `dims:` mapping.
 register_op(OpSpec("gated_delta_rule",
+    inline_in_forward=True,
     # g decays the state, beta scales how strongly each token writes into it.
     input_roles=("q", "k", "v", "decay", "write"),
     # A recurrence: the state at token t is a function of every token before
@@ -2457,6 +2486,7 @@ register_op(OpSpec("headwise_gate",
 # The ReLU costs 1 as the `relu` activation op does. Each term is per live
 # (query, key) pair of the indexer matrix (`s_pairs`).
 register_op(OpSpec("indexer_logits",
+    inline_in_forward=True,
     dsa=True,
     label="Indexer Logits",
     # An attention score with a head-weighted sum folded in, so the head axis
@@ -2516,6 +2546,7 @@ register_op(OpSpec("indexer_logits",
 # bound, and vLLM's `persistent_topk` / sglang's `topk_transform` make a
 # single pass over the logits row to extract the n_topk_keys best.
 register_op(OpSpec("dsa_topk_mask",
+    inline_in_forward=True,
     dsa=True,
     label="DSA Top-K Indices",
     # Top-k is over all of `s_kv`.
@@ -2618,6 +2649,7 @@ def _topk_pairs(d: Dict[str, Any]) -> Any:
 
 
 register_op(OpSpec("dsa_attention_score",
+    inline_in_forward=True,
     input_roles=("q", "k", "select"),
     dsa=True,
     label="Q @ K^T (sparse)",
@@ -2662,6 +2694,7 @@ register_op(OpSpec("dsa_attention_score",
 ))
 
 register_op(OpSpec("dsa_softmax",
+    inline_in_forward=True,
     dsa=True,
     label="Softmax (sparse)",
     couples_on=("s_kv",),
@@ -2683,6 +2716,7 @@ register_op(OpSpec("dsa_softmax",
 ))
 
 register_op(OpSpec("dsa_attention_apply",
+    inline_in_forward=True,
     input_roles=("probs", "v"),
     dsa=True,
     label="Attn @ V (sparse)",
@@ -2784,6 +2818,7 @@ def _window_step_keys(d: Dict[str, Any]) -> Any:
 
 
 register_op(OpSpec("swa_attention_score",
+    inline_in_forward=True,
     input_roles=("q", "k"),
     windowed=True,
     attention_kernel="score",
@@ -2830,6 +2865,7 @@ register_op(OpSpec("swa_attention_score",
 ))
 
 register_op(OpSpec("swa_softmax",
+    inline_in_forward=True,
     windowed=True,
     couples_on=("s_attend",),
     cost_pairs_fn=_window_pairs,
@@ -2872,6 +2908,7 @@ register_op(OpSpec("swa_softmax",
 # is rank-0 along the windowed axis so it adds a flat per-token cost).
 # Total: 5·B·n_heads·s_query·Min(s_kv,s_window) + 3·B·n_heads·s_query.
 register_op(OpSpec("swa_softmax_with_sink",
+    inline_in_forward=True,
     sink=True,
     windowed=True,
     couples_on=("s_attend",),
@@ -2902,6 +2939,7 @@ register_op(OpSpec("swa_softmax_with_sink",
 # Not `sink`: nothing joins the denominator, so the span carries no `s_aux`.
 # FLOPs: the windowed softmax + one add per (query, head) on key 0.
 register_op(OpSpec("swa_softmax_key0_bias",
+    inline_in_forward=True,
     windowed=True,
     couples_on=("s_attend",),
     cost_pairs_fn=_window_pairs,
@@ -2920,6 +2958,7 @@ register_op(OpSpec("swa_softmax_key0_bias",
 ))
 
 register_op(OpSpec("swa_attention_apply",
+    inline_in_forward=True,
     input_roles=("probs", "v"),
     windowed=True,
     attention_kernel="apply",
@@ -3351,6 +3390,7 @@ register_op(OpSpec("step_kv",
 # to know that `axis:` silently changes what the op means. Here the op name is
 # the gate, so the gate is exactly the set of nodes that get the behaviour.
 register_op(OpSpec("kv_stream_concat",
+    inline_in_forward=True,
     # The joined axis IS the sequence, so a sequence cut splits it, and every
     # other axis rides through — the mirror of `concat`, which joins the
     # trailing axis and is transparent to the sequence.
@@ -3387,6 +3427,7 @@ register_op(OpSpec("kv_stream_concat",
 # fused `split_heads` op. The inverse uses `transpose [0,2,1,3]` followed
 # by `view_merge`.
 register_op(OpSpec("transpose",
+    inline_in_forward=True,
     # A shard names an axis SYMBOL, not a position, so reordering positions
     # carries it along untouched.
     couples_on=(),
@@ -3532,6 +3573,8 @@ register_op(OpSpec("hc_mix",
 # is preserve.
 
 register_op(OpSpec("all_reduce",
+    # Every rank of the group ends up holding the whole payload.
+    output_is_replicated=True,
     reduction=True,
     collective_schedule="hierarchical",
     # A collective couples along nothing LOCALLY — it has no local math, so
@@ -3554,6 +3597,8 @@ register_op(OpSpec("all_reduce",
     ),
     required_dims=("d_model",),
     is_comm_op=True,
+    # Written by `materialize_comm`, never by a spec.
+    engine_grafted=True,
 ))
 
 register_op(OpSpec("reduce_scatter",
@@ -3573,9 +3618,13 @@ register_op(OpSpec("reduce_scatter",
     ),
     required_dims=("d_model",),
     is_comm_op=True,
+    # Written by `materialize_comm`, never by a spec.
+    engine_grafted=True,
 ))
 
 register_op(OpSpec("all_gather",
+    # Every rank of the group ends up holding the whole payload.
+    output_is_replicated=True,
     reduction=False,
     sp_axis_effect="multiply",
     couples_on=(),
@@ -3592,6 +3641,8 @@ register_op(OpSpec("all_gather",
     ),
     required_dims=("d_model",),
     is_comm_op=True,
+    # Written by `materialize_comm`, never by a spec.
+    engine_grafted=True,
 ))
 
 register_op(OpSpec("all_to_all",
@@ -3610,6 +3661,8 @@ register_op(OpSpec("all_to_all",
     ),
     required_dims=("d_model",),
     is_comm_op=True,
+    # Written by `materialize_comm`, never by a spec.
+    engine_grafted=True,
 ))
 
 register_op(OpSpec("send_recv",
@@ -3634,6 +3687,8 @@ register_op(OpSpec("send_recv",
     ),
     required_dims=("d_model",),
     is_comm_op=True,
+    # Written by `materialize_comm`, never by a spec.
+    engine_grafted=True,
 ))
 
 

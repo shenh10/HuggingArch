@@ -14,45 +14,25 @@ from typing import Any, List
 
 from .types import StructOp
 from backend.arch.op_names import op_names
-from backend.arch.ops import OP_REGISTRY, rotary_ops
+from backend.arch.ops import OP_REGISTRY
 
 
 # Ops that are pure tensor manipulation (never written as `self.xxx(...)`
 # in forward code — they're inline expressions like `a + b`, `a * b`,
-# `x[:, :limit]`, `F.silu(x)`). Exclude from "call" classification so the
-# comparator doesn't hunt for non-existent submodule calls in forward.
-# Ops that never appear as a named `self.xxx(...)` submodule in a forward, so
-# the structural comparator emits nothing for them.
+# `x[:, :limit]`, `F.silu(x)`), so the structural comparator emits nothing
+# for them.
 #
-# Hand-listed, and it should not be: this is a property of an op. The obvious
-# derivation — "owns no weight" — over-covers, naming 57 ops against these 28
-# by sweeping in collectives, `gather`, `topk` and `combine`, so the criterion
-# is the comparator's and has to come from it rather than from a proxy.
+# A QUERY over the registry, not a list: the forward form of an op is a
+# property of the OP (`OpSpec.has_forward_submodule`, which folds
+# `inline_in_forward`, `is_activation` and `rotary_position_axes`), and the
+# list this replaced read as the law while being the only statement of its
+# own membership — it held `swa_softmax` and neither of `swa_softmax`'s two
+# siblings, `concat` and not `kv_stream_concat`, `parameter_vector` and not
+# `parameter_tensor`. Each omission silently made the comparator hunt for a
+# submodule call no forward writes.
 _TENSOR_MATH_OPS = op_names(
-    # primitive tensor ops
-    "add", "mul",
-    # row scatters: `x.masked_scatter(mask, v)` / `x[mask, :] += v`
-    "scatter_rows_replace", "scatter_rows_add",
-    # view ops
-    "slice", "concat", "view_split", "view_merge", "transpose",
-    # attention-internal primitives
-    "attention_score", "attention_apply", "softmax", "softmax_with_sink",
-    "dsa_attention_score", "dsa_attention_apply", "dsa_softmax", "dsa_topk_mask",
-    "indexer_logits",
-    "swa_attention_score", "swa_attention_apply", "swa_softmax",
-    # activations: every op that declares itself one (`is_activation`) —
-    # written `F.silu(x)` / `self.act_fn(x)` / `torch.sigmoid(x)`, never as
-    # a submodule named after the spec node. Asked of the registry, not
-    # listed: a hand list of them covered six and missed the rest.
-    *(name for name, op in OP_REGISTRY.items() if op.is_activation),
-    # rotations: `apply_rotary_pos_emb(q, k, cos, sin)` is a function, not a
-    # submodule — every op that declares one (`rotary_position_axes`)
-    *rotary_ops(),
-    # bare-parameter ops
-    "parameter_vector",
-    # compute kernels that aren't named submodules
-    "gated_delta_rule", "conv1d",
-)
+    *(name for name, op in OP_REGISTRY.items()
+      if not op.has_forward_submodule()))
 
 
 def extract_spec_ops(block: Any) -> List[StructOp]:

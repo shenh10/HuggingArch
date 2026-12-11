@@ -14,6 +14,7 @@ from backend.arch.eval.transition import RedistributeSite
 from backend.arch.eval.layer import Layer
 from backend.arch.eval.program import Program
 from backend.arch.eval.values import Cost, Shape
+from backend.arch.ops import OP_REGISTRY
 from backend.arch.spec_tree import InputRef, SpecIRNode, SpecIRTree
 
 from .comm_volume import RouteFanout, collective_per_rank_bytes
@@ -603,9 +604,16 @@ def _comm_layers(
             # The reduction operator of a reducing collective. `op` alone
             # cannot say it: an all_reduce(max) and an all_reduce(sum) move
             # the same bytes at the same price and call different kernels,
-            # so the row carries which. "sum" on every non-reducing
-            # collective, which is the field's inert default.
-            "comm_reducer": event.reducer,
+            # so the row carries which.
+            #
+            # EMPTY on a collective that reduces nothing, rather than the
+            # inert "sum" this used to carry: WHETHER a collective reduces
+            # is the op's own declaration (`OpSpec.reduction`), and the only
+            # reader of this field is outside eval, where asking the
+            # registry is not allowed — so it re-derived the answer from a
+            # pair of op names it kept itself.
+            "comm_reducer": (event.reducer
+                             if OP_REGISTRY[event.op].reduction else ""),
             "flow_in_shape": [as_python(value_of(dim)) for dim in shape_in],
             "collective_in_shape": [as_python(value_of(dim))
                                     for dim in event.collective_in_shape],

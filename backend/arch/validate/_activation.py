@@ -47,13 +47,15 @@ from ._finding import Finding
 #: and testable — rather than an absent name, which is neither.
 _ACT_OPS = frozenset(n for n, o in OP_REGISTRY.items() if o.is_activation)
 
-# config scoring-func string → the spec op that models it.
-_SCORING_TO_OP = {
-    "sigmoid": "sigmoid",
-    "softmax": "softmax_act",
-    "sqrtsoftplus": "softplus",
-    "softplus": "softplus",
-}
+#: Every op that can be a MoE router's score normalizer — the same kind of
+#: QUERY as `_ACT_OPS` above it, over `OpSpec.scoring_function`. The map
+#: from a config's `scoring_func` string to the op is the ops' own
+#: `config_names` (`op_for_config_name`), which is where the FFN half of
+#: this check already read it: the table that used to be here held the three
+#: names a second time and the three ops a third, with nothing to notice if
+#: either copy drifted.
+_SCORING_OPS = frozenset(n for n, o in OP_REGISTRY.items()
+                         if o.scoring_function)
 
 
 def _config_field(fields: Any, keys) -> Any:
@@ -171,12 +173,13 @@ def run_activation_check(resolved, config) -> List[Dict[str, Any]]:
     # (b) MoE router scoring nonlinearity.
     scoring = _config_scoring_func(fields)
     if scoring:
-        expected = _SCORING_TO_OP.get(str(scoring).lower())
-        # The ops that CAN be a router's scoring function are exactly the
-        # ones `_SCORING_TO_OP` maps a config value onto. Spelled as its own
-        # set it was a second copy of the same three names, free to drift
-        # from the mapping that decides what `expected` is compared against.
-        router_ops = all_ops & frozenset(_SCORING_TO_OP.values())
+        expected = op_for_config_name(scoring)
+        if expected is not None and expected not in _SCORING_OPS:
+            # The config names an op that exists and is not a score
+            # normalizer — `scoring_func: silu` would be one. Nothing to
+            # compare; the FFN half of this check owns that name.
+            expected = None
+        router_ops = all_ops & _SCORING_OPS
         if expected and expected not in router_ops:
             if not router_ops:
                 detail = (

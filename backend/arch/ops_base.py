@@ -1218,6 +1218,17 @@ class OpSpec:
     # inference time, not at spec-engine time). False for every
     # compute op (the default).
     is_comm_op: bool = False
+    #: No spec ever writes this op: the ENGINE grafts it onto a program that
+    #: has already been walked — `materialize_comm` the collectives,
+    #: `materialize_cast` the activation cast — so the laws that place a
+    #: spec's own nodes (the layout walk's dispatch) never see it.
+    #:
+    #: A separate fact from `is_comm_op`, which the five collectives also
+    #: set: that one says what the op DOES to a sharded axis, this one says
+    #: who writes it. They coincide on five ops and part on the sixth, which
+    #: is why asking the first for the second left `quantise_activation`
+    #: looking like an op the layout walk had forgotten.
+    engine_grafted: bool = False
     #: Display name the renderer shows for this op (`RMSNorm`, `Q @ K^T`).
     #: The author's word; `rendering/_consts.OP_LABEL` is a projection of it.
     label: str = ""
@@ -1271,6 +1282,14 @@ class OpSpec:
     #: operand — `"divide"` (reduce_scatter), `"multiply"` (all_gather), or
     #: `""` (shape-preserving). Read through `sp_axis_effect`.
     sp_axis_effect: str = ""
+    #: For a collective: every rank of the group holds the WHOLE payload
+    #: afterwards (all_gather, all_reduce), so a rank may take its own slice
+    #: out of what arrived (`materializer.PostTransform.LOCAL_SLICE`). False
+    #: for the ones that leave each rank a different piece (reduce_scatter,
+    #: all_to_all) and for a point-to-point hand-off, which replicates
+    #: across no group. Not readable off the shapes: an all_reduce and a
+    #: send_recv both preserve them and only one of the two is group-wide.
+    output_is_replicated: bool = False
     #: For a collective: it is a REDUCTION — its output combines the members'
     #: values (`all_reduce`, `reduce_scatter` sum partial results) rather
     #: than moving them (`all_gather`, `all_to_all`, `send_recv` deliver each
@@ -1317,14 +1336,42 @@ class OpSpec:
     #: replaced: it named three activations that do not exist, and missed
     #: `relu_squared` and `situ`, which do.
     is_activation: bool = False
-    #: The names a Hugging Face config gives exactly this function in
-    #: `hidden_act` / `hidden_activation` (transformers `ACT2FN` keys):
-    #: `gelu` is the erf form, `gelu_pytorch_tanh` / `gelu_new` / `gelu_fast`
-    #: the tanh approximation, which is a different op. Declared on the op so
-    #: that reading a config's activation is a lookup, not a family guess;
-    #: an activation no config names (neg_exp, softmax_act) leaves it empty.
-    #: `register_op` builds the reverse map and refuses a name two ops declare.
+    #: The op is written in a forward as an inline expression or a free
+    #: function — `a + b`, `x[:, :limit]`, `torch.cat(...)`,
+    #: `flash_attn_varlen_func(...)`, an `nn.Parameter` read — never as a
+    #: named `self.<node name>(...)` submodule. The structural comparator
+    #: looks for no call for such a node (`structural.spec_graph`).
+    #:
+    #: Author fact, and the author's alone: the shape-level proxy the
+    #: comparator's own list considered — "owns no weight" — names 57 ops
+    #: where this names 28, sweeping in the collectives, `gather`, `topk`
+    #: and `combine`, which a forward DOES call by name. An activation
+    #: (`F.silu(x)`) and a rotation (`apply_rotary_pos_emb(...)`) already
+    #: declare themselves inline, so they leave this False; ask
+    #: `has_forward_submodule` rather than this field.
+    inline_in_forward: bool = False
+    #: The names a Hugging Face config gives exactly this function, in
+    #: whichever field names an activation — `hidden_act` /
+    #: `hidden_activation` for an FFN gate (transformers `ACT2FN` keys),
+    #: `scoring_func` / `moe_router_activation` for a router's score
+    #: normalizer: `gelu` is the erf form, `gelu_pytorch_tanh` / `gelu_new`
+    #: / `gelu_fast` the tanh approximation, which is a different op.
+    #: Declared on the op so that reading a config's activation is a lookup,
+    #: not a family guess; an activation no config names (neg_exp) leaves it
+    #: empty. `register_op` builds the reverse map and refuses a name two
+    #: ops declare.
+    #:
+    #: One namespace for both fields, because the router's three spellings
+    #: were a SECOND copy of this map at the consumer
+    #: (`validate._activation._SCORING_TO_OP`), free to name an op that had
+    #: since been renamed.
     config_names: Tuple[str, ...] = ()
+    #: The op can serve as a MoE router's SCORE NORMALIZER — what a config's
+    #: `scoring_func` selects. True of the three normalizers (logistic,
+    #: softmax, softplus), false of the FFN gates: a `silu` in a spec is
+    #: never the router's scoring function, so a check comparing the config
+    #: against what the spec models must not read one as the other.
+    scoring_function: bool = False
     #: The real numbers this op's math takes beside its operands, by the
     #: symbol each is read under: `clamp` takes `clamp_limit`, SiTU
     #: `situ_beta` and `situ_linear_beta`. Each is a `dims.yaml` symbol of
@@ -1720,6 +1767,20 @@ class OpSpec:
     def has_weight(self) -> bool:
         """Whether this op puts a learnable tensor on disk."""
         return bool(self.weight_shape)
+
+    def has_forward_submodule(self) -> bool:
+        """Whether a forward calls this op by the spec node's own name —
+        `self.<node name>(...)` — so the structural comparator has a call to
+        look for.
+
+        Three ways to be inline, all of them already declared on the op: an
+        activation is `F.silu(x)`, a rotation is
+        `apply_rotary_pos_emb(q, k, cos, sin)`, and everything else that is
+        an operator or a free function says `inline_in_forward`. The
+        comparator used to carry the union as a hand list of names, which
+        held `swa_softmax` and not its two siblings."""
+        return not (self.inline_in_forward or self.is_activation
+                    or bool(self.rotary_position_axes))
 
     def price_lambdas(self) -> Tuple[Callable[[Dict[str, Any]], Any], ...]:
         """Every lambda this op prices itself with — the ones it declares,

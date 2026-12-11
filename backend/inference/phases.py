@@ -1628,11 +1628,10 @@ def compute_per_op_timing(
             # The reduction operator of a reducing collective, as the walk
             # published it. `comm_op` says all_reduce; it cannot say whether
             # that is ncclSum or ncclMax, which costs the same and is not
-            # the same kernel. "" for every non-reducing collective.
-            comm_reducer = (str(m.get("comm_reducer") or "")
-                            if is_comm and comm_op in ("all_reduce",
-                                                       "reduce_scatter")
-                            else "")
+            # the same kernel. The walk publishes "" for a collective that
+            # reduces nothing, so WHICH collectives reduce is not a pair of
+            # names kept here (`materialize_comm`, off `OpSpec.reduction`).
+            comm_reducer = str(m.get("comm_reducer") or "") if is_comm else ""
             # The payload as the emitter built it, one instance's, as the
             # walk's law.
             law_m = (law_comm_meta.values.get(uid) or {}
