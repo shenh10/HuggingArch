@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import re
 
+import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import (
@@ -1720,11 +1721,34 @@ class OpSpec:
         """Whether this op puts a learnable tensor on disk."""
         return bool(self.weight_shape)
 
+    def price_lambdas(self) -> Tuple[Callable[[Dict[str, Any]], Any], ...]:
+        """Every lambda this op prices itself with — the ones it declares,
+        in declaration order.
+
+        The roster comes from the fields' own annotations
+        (`PRICE_LAMBDA_FIELDS`), not from a list here, because "what makes
+        up this op's price" is a question the fields already answer and a
+        consumer re-listing them answers it a second time. A price lambda
+        added tomorrow is inside every law that folds over this."""
+        out = []
+        for name in PRICE_LAMBDA_FIELDS:
+            fn = getattr(self, name)
+            if fn is not None:
+                out.append(fn)
+        return tuple(out)
+
     def reads_mask(self) -> bool:
-        """Whether this op's cost depends on an attention mask — whether its
-        `flops_fn` reads the mask declaration `is_causal`. Asked of the
-        lambda itself (on the canonical symbols), so an op that prices a
-        masked matrix is found without a list of their names."""
+        """Whether this op's cost depends on an attention mask — whether ANY
+        of the lambdas it prices itself with reads the mask declaration
+        `is_causal`. Asked of the lambdas themselves (on the canonical
+        symbols), so an op that prices a masked matrix is found without a
+        list of their names.
+
+        Every one of them, not `flops_fn` alone: a banded attention declares
+        its masked pair count in `cost_pairs_fn` and leaves `flops_fn` a
+        function of that count, so asking one field made the answer depend
+        on WHICH field an author had happened to put the mask in — the four
+        `swa_*` ops answered False while their cost moved with the mask."""
         read: Set[str] = set()
 
         class _Reads(dict):
@@ -1736,13 +1760,16 @@ class OpSpec:
                 read.add(key)
                 return super().__getitem__(key)
 
-        try:
-            self.flops_fn(_Reads(_CANONICAL_DIMS))
-        except (KeyError, TypeError, AttributeError, ValueError):
-            # A lambda that needs a dim the canonical set lacks stops early;
-            # what it read before stopping is still what it reads.
-            return "is_causal" in read
-        return "is_causal" in read
+        for fn in self.price_lambdas():
+            try:
+                fn(_Reads(_CANONICAL_DIMS))
+            except (KeyError, TypeError, AttributeError, ValueError):
+                # A lambda that needs a dim the canonical set lacks stops
+                # early; what it read before stopping is still what it reads.
+                pass
+            if "is_causal" in read:
+                return True
+        return False
 
 
     def is_tensor_source(self) -> bool:
@@ -1848,6 +1875,38 @@ class OpSpec:
         if operands:
             return len(operands)
         return 0 if self.shape_kind is ShapeKind.SOURCE else 1
+
+
+def _price_lambda_fields() -> Tuple[str, ...]:
+    """The `OpSpec` fields holding a lambda the engine calls with a node's
+    dim frame to price the op, read off the field ANNOTATIONS.
+
+    The annotation is already the declaration: a field typed
+    `Callable[[Dict[str, Any]], Expr]` takes a dim frame and returns a
+    quantity, which is exactly what "prices this op" means. Derived rather
+    than listed so that nobody has to remember a consumer when adding the
+    next one — `cost_pairs_fn` was added and `reads_mask` kept asking
+    `flops_fn`.
+
+    Matched on the type, never on the name: a `*_fn` convention would sweep
+    in `input_contract`, which takes shapes and answers a sentence."""
+    want = "Callable[[Dict[str,Any]],Expr]"
+    out = [decl.name for decl in dataclasses.fields(OpSpec)
+           if "".join(str(decl.type).split()) in (want, f"Optional[{want}]")]
+    if "flops_fn" not in out:
+        # The annotations are the only route to this roster; a spelling
+        # change that empties it would make every price-reading law answer
+        # False for every op, silently. Loud instead.
+        raise AssertionError(
+            "OpSpec price-lambda fields could not be read off the "
+            f"annotations (got {out}); `reads_mask` and every other law "
+            "folding over an op's price depends on this roster")
+    return tuple(out)
+
+
+#: `OpSpec.price_lambdas`'s roster. Module level so it is computed once and
+#: so a reader can see the whole of what "this op's price" means.
+PRICE_LAMBDA_FIELDS: Tuple[str, ...] = _price_lambda_fields()
 
 
 # ---------------------------------------------------------------------------

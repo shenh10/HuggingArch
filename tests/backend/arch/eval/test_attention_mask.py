@@ -327,3 +327,51 @@ def test_a_mimo_config_with_a_value_scale_scales_v_in_every_attention():
                 f"{stem}: {node.display_path} reads {v and v.op}")
         checked += 1
     assert checked == 4
+
+
+# -- B2: which ops price a mask, oracled by their numbers ---------------------
+
+def _moves_with_the_mask(spec) -> bool:
+    """Whether flipping `is_causal` changes anything this op computes.
+
+    The SECOND ROUTE to `OpSpec.reads_mask`, and it shares neither half with
+    it. `reads_mask` traces which KEYS a lambda looks up, over the roster of
+    price fields the annotations name; this evaluates the op at the two mask
+    values and compares the RESULTS, over every callable the instance
+    happens to hold. A mask flag read and discarded would make the two
+    disagree, and so would a price lambda the roster misses — which is the
+    defect this exists for: `cost_pairs_fn` carried the whole masked pair
+    count of the four `swa_*` ops while `reads_mask` asked `flops_fn`, and
+    every check gated on it skipped them.
+    """
+    from backend.arch.ops_base import _CANONICAL_DIMS
+
+    def answers(causal: int):
+        frame = {**_CANONICAL_DIMS, "is_causal": causal}
+        out = []
+        for name, value in sorted(vars(spec).items()):
+            if not callable(value):
+                continue
+            try:
+                out.append((name, repr(value(frame))))
+            except Exception as e:  # a lambda this frame cannot satisfy
+                out.append((name, f"<{type(e).__name__}>"))
+        return out
+
+    return answers(1) != answers(0)
+
+
+def test_the_ops_whose_price_moves_with_the_mask_are_the_ops_that_read_it():
+    from backend.arch.ops import OP_REGISTRY
+
+    moves = {name for name, spec in OP_REGISTRY.items()
+             if _moves_with_the_mask(spec)}
+    says = {name for name, spec in OP_REGISTRY.items() if spec.reads_mask()}
+    assert moves == says, (
+        f"priced differently under the two masks but says it does not read "
+        f"one: {sorted(moves - says)}; says it reads one but prices the same "
+        f"either way: {sorted(says - moves)}")
+    # The four the two routes used to disagree about. Named so the oracle
+    # cannot go quiet by both routes agreeing on an empty answer.
+    assert {"swa_attention_score", "swa_attention_apply", "swa_softmax",
+            "swa_softmax_with_sink"} <= says
