@@ -335,6 +335,18 @@ def physical_access_shapes(
             continue
         node = analysis.program.by_uid(record.node)
         if node is None or node.op not in ATTENTION_KERNEL_OPS:
+            # A FUSED KERNEL is the whole reason for this correction, so this
+            # asks the port role (`OpSpec.attention_kernel`, projected by
+            # `ATTENTION_KERNEL_OPS`) and not whether the operand crosses the
+            # plan's seam (`axis_use.plan_seam`) — a different question with
+            # a different answer on the same edge. Other ops cross the seam
+            # too: a bias and a per-token sink enter the kernel's interior,
+            # and every one of their exchanges is a materialized collective
+            # node, whose output the consuming op then reads from memory at
+            # the shape the collective wrote. Only a kernel fused WITH the
+            # exchange streams the arriving buffer instead, so giving a
+            # non-fused consumer the pre-exchange access shape would price it
+            # for reading a buffer it never touches.
             continue
         global_shape = analysis.shapes.values.get(node.uid)
         local_shape = values.get(node.uid)
