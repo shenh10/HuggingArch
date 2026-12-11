@@ -12,7 +12,7 @@ from backend.arch.eval.dim import expr_of, value_of, whole_count
 from backend.arch.eval.occurrence import Occurrence
 from backend.arch.eval.program import Program
 from backend.arch.eval.transition import RedistributeSite, Redistribute
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.ops import OP_REGISTRY
 
 from .groups import same
@@ -94,7 +94,10 @@ _ROW_BUILDERS = op_keyed({
     "all_to_all": exchange_row,
     "all_gather": gather_row,
     "send_recv": send_row,
-}, covers=lambda name, spec: spec.is_comm_op)
+}, covers=membership_is(
+    "the collectives, which is `OpSpec.is_comm_op` — every one of them is "
+    "lowered to a row and nothing else is",
+    lambda name, spec: spec.is_comm_op))
 
 
 def _collective_geometry_ok(

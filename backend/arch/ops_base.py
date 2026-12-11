@@ -1595,6 +1595,37 @@ class OpSpec:
                                        Mapping[str, Any]],
                                       Optional[str]]] = None
 
+    # What a call site's `dims:` may and may not say at this op, as a
+    # sentence saying why what is written there does not fit — None when it
+    # fits, and None as a field when the question does not arise.
+    #
+    # It arises for the ops whose `dims:` belong to their own DimMap and to
+    # nothing else: a `slice` states the width it keeps (`out`) and the
+    # offset it starts at (`start`); a `view_split` names its two factors,
+    # in authored order, so it can name neither `in` (the composite axis it
+    # cuts, which its DimMap skips) nor `out` (which its DimMap would read
+    # as the OUTER FACTOR'S NAME); a `view_merge` needs no key at all, its
+    # width being the product of the two axes it merges. Everywhere else
+    # `dims:` binds axis symbols the ordinary way — a `linear`'s `out` /
+    # `in` are its weight's two axes, read by its `tensors` — and this op
+    # has nothing to say about them.
+    #
+    # Asked at LOAD, of every graph node and every model layer
+    # (`axis_propagation.call_site_dims_error`), because the cost of asking
+    # later is a sentence about the wrong node: a `view_split` whose stray
+    # `out:` became a factor name resolves, loads, walks, and then fails on
+    # the width a GEMM three nodes downstream expected.
+    #
+    # Declared here rather than listed at the law, because a list of op
+    # names kept beside `call_site_dims_error` is a set nothing can check:
+    # it held `view_merge` and `slice` and not `view_split`, whose DimMap
+    # reads `dims_raw` just as plainly. `tests/meta/test_op_name_tables.py`
+    # now derives the set the other way — it RUNS each DimMap over a
+    # recording `dims_raw` and demands a contract from every op that reads
+    # one.
+    call_site_dims_contract: Optional[
+        Callable[[Mapping[str, Any]], Optional[str]]] = None
+
     def __post_init__(self) -> None:
         self._check_layout_family()
         for declared in (self.output_dtype, self.input_dtype):

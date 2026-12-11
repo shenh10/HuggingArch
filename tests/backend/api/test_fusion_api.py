@@ -161,7 +161,7 @@ class TestFusionRegistryEndpoint(unittest.TestCase):
     def test_pattern_nodes_carry_the_compute_graph_style(self):
         # The page colours a node by the class the compute graph draws the
         # same op in, never by matching op names itself.
-        from backend.arch.ops import is_comm_op
+        from backend.arch.ops import OP_REGISTRY
         from backend.rendering._consts import STYLE_BY_OP
 
         data = self.client.get("/fusion/registry").json()
@@ -171,10 +171,20 @@ class TestFusionRegistryEndpoint(unittest.TestCase):
             {"attn"})
         for plan in data["plans"]:
             for node in (plan["naive_pattern"].get("nodes") or {}).values():
-                if node["op"]:
-                    want = ("comm" if is_comm_op(node["op"])
-                            else STYLE_BY_OP.get(node["op"], "op"))
-                    self.assertEqual(node["style"], want, node)
+                spec = OP_REGISTRY.get(node["op"] or "")
+                if spec is None:
+                    continue
+                # The declarations first — the route used to honour
+                # `is_comm_op` and not `is_view_op`, so a `transpose` in a
+                # pattern drew as the renderer's table said and a
+                # `kv_cache_view` drew as a plain op.
+                if spec.is_comm_op:
+                    self.assertEqual(node["style"], "comm", node)
+                elif spec.is_view_op:
+                    self.assertEqual(node["style"], "view", node)
+                else:
+                    self.assertEqual(node["style"],
+                                     STYLE_BY_OP.get(node["op"], "op"), node)
 
     def test_registry_states_the_paging_the_page_size_control_offers(self):
         # The default framework, each binding's own page, and the served

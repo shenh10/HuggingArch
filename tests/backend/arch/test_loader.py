@@ -892,10 +892,13 @@ class TestEdgeKinds(unittest.TestCase):
                 "topk_idx": GraphNode(
                     op="dsa_topk_mask", inputs=["scores"],
                     dims={"n_experts_active": "4"}),
+                # Both factor names, because `view_split` reads them
+                # from the call site in authored order and a lone name is
+                # read as none (the fixture used to lean on that fallback).
                 "q": GraphNode(op="view_split", inputs=["x"], axis=-1,
-                               dims={"n_heads": "2"}),
+                               dims={"n_heads": "2", "d_head": "64"}),
                 "k": GraphNode(op="view_split", inputs=["x"], axis=-1,
-                               dims={"n_heads": "2"}),
+                               dims={"n_heads": "2", "d_head": "64"}),
                 "score": GraphNode(
                     op="dsa_attention_score", inputs=["q", "k", "topk_idx"],
                     dims={"d_head": "64", "n_heads": "2",

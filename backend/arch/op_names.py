@@ -15,15 +15,26 @@ four of the five tables that key a layout law by op name; nothing said which
 one it was missing from.
 
 The second failure needs something the first does not: a SECOND ROUTE to the
-set. So `covers` is required — the rule, in terms the OPS THEMSELVES declare,
-that generates this membership. `verify_all()` then runs it both ways: a name
-that is not an op, and an op the rule covers that the set omits.
+set. So every set states a `Rule` — in terms the OPS THEMSELVES declare — and
+`verify_all()` runs it in whichever directions the rule states.
 
-Where absence is not a gap but a declared default — a key not in
-`HOMOMORPHISM_REGISTRY` has no passthrough law and its Partials finalize
-first, which is correct for every op that will ever exist — say so with
-`absence_is_declared(...)`. It is a positive claim about the consumer, not an
-exemption for an op, and the sentence is what a reviewer reads.
+A rule may bind in one direction only. `must_name` is the lower bound (every
+op satisfying it has to be in the set), which is what a dispatch table of
+hand-written rules can honestly say: a `view_split` whose templates state no
+output axis MUST have a hand-written DimMap, while an op that has one is not
+thereby wrong. `only_names` is the upper bound (every name in the set has to
+satisfy it), which is what an override table can say: a row whose value the
+declarations already generate is a patch.
+
+What a set may NOT do is state nothing. The predecessor of this module let it:
+`absence_is_declared(reason)` took a sentence, `verify_all` skipped the set,
+and a sentence nothing evaluates cannot be wrong. The one that was wrong —
+`_CALL_SITE_DIMS`'s "an op not named here puts no requirement on a call site's
+`dims:`" — stayed wrong for as long as it was only a sentence, while
+`view_split`'s DimMap read those very `dims:` and a stray `out:` there became
+the name of its outer axis. So a rule with neither bound is refused at
+registration, and a `must_name` that selects no registered op is reported: a
+claim about nothing is the same escape hatch wearing a predicate.
 
 Verification is deferred rather than done at construction because the universe
 is not fully known at import time: primitives come from `ops.OP_REGISTRY`,
@@ -38,10 +49,22 @@ import dataclasses
 import inspect
 import linecache
 from pathlib import Path
-from typing import Any, Callable, Dict, FrozenSet, List, Tuple
+from typing import Any, Callable, Dict, FrozenSet, List, Optional, Tuple
 
 #: A rule over the registry: `(name, spec) -> bool`.
 Covers = Callable[[str, Any], bool]
+
+
+@dataclasses.dataclass(frozen=True)
+class Rule:
+    """What a set of op names claims about the registry.
+
+    `why` is the sentence a reviewer reads. `must_name` and `only_names` are
+    the two directions it can be contradicted in; a rule states at least one.
+    """
+    why: str
+    must_name: Optional[Covers] = None
+    only_names: Optional[Covers] = None
 
 
 @dataclasses.dataclass(frozen=True)
@@ -50,7 +73,7 @@ class Declared:
     module: str
     label: str
     names: FrozenSet[str]
-    covers: Covers
+    rule: Rule
 
     @property
     def where(self) -> str:
@@ -61,30 +84,42 @@ class Declared:
 _DECLARED: List[Declared] = []
 
 
-def absence_is_declared(reason: str) -> Covers:
-    """A `covers` rule for a table whose ABSENCE is a declared default.
+def membership_is(why: str, rule: Covers) -> Rule:
+    """The set IS the ops `rule` selects — both bounds, the strongest form.
 
-    The set is then checked for dead names only, because there is nothing to
-    be missing from it: `reason` is the claim that an op this table does not
-    name gets a correct answer anyway, and names what that answer is. Use it
-    when the consumer's fallback is the whole story — a style class that
-    falls back to the node's role, a label that falls back to the op name, a
-    rank rule whose absence reports None rather than a guess.
-
-    Do NOT use it to park an op the law should handle: that is the failure
-    this module exists to report, and the fix is to name the op or to make
-    the rule derive it.
+    Use when the law's coverage is a declared property of the ops: the ops
+    with a layout handler are the ops the walk can place
+    (`not engine_grafted`), the ops `AXIS_USE` must tag are the ops that
+    declare a coupled axis and hand the HOW to nobody else.
     """
-    if not reason or not reason.strip():
-        raise ValueError(
-            "absence_is_declared needs the sentence that says what an op "
-            "this table does not name gets instead")
+    return Rule(why, must_name=rule, only_names=rule)
 
-    def covers(name: str, spec: Any) -> bool:
-        return False
 
-    covers.absence_reason = reason  # type: ignore[attr-defined]
-    return covers
+def must_cover(why: str, rule: Covers) -> Rule:
+    """Every op `rule` selects has to be named; a name it does not select is
+    not thereby wrong.
+
+    The lower bound is what a table of HAND-WRITTEN rules can honestly state.
+    `_EXPLICIT_DM` is the case: an op whose operand templates state no output
+    axis cannot have its DimMap derived, so it must have a hand-written one —
+    while an op whose templates do state it may still have a hand map,
+    because the templates can be right about the axes and wrong about where
+    they come from.
+    """
+    return Rule(why, must_name=rule)
+
+
+def may_only_cover(why: str, rule: Covers) -> Rule:
+    """Every name in the set has to satisfy `rule`; an op it selects that the
+    set omits is not thereby wrong.
+
+    The upper bound is what an OVERRIDE table over a declared fallback can
+    state: the renderer's `STYLE_BY_OP` may hold the words no declaration
+    generates, and a row that restates one (five rows said `view` for five
+    ops that declare `is_view_op`, while eleven other view ops got no row at
+    all) is a patch the fallback should be making.
+    """
+    return Rule(why, only_names=rule)
 
 
 def _caller(depth: int = 2) -> Tuple[str, str]:
@@ -104,28 +139,37 @@ def _caller(depth: int = 2) -> Tuple[str, str]:
     return module, (label or "<unnamed>")
 
 
-def _register(names: FrozenSet[str], covers: Covers, depth: int) -> None:
-    if not callable(covers):
+def _register(names: FrozenSet[str], rule: Rule, depth: int) -> None:
+    if not isinstance(rule, Rule):
         raise TypeError(
-            "covers must be a rule over the registry — `(name, spec) -> "
-            "bool` — or `absence_is_declared(reason)`")
+            "a set of op names states a Rule — `membership_is(why, rule)`, "
+            "`must_cover(why, rule)` or `may_only_cover(why, rule)`, each "
+            "rule being `(name, spec) -> bool` over the registry")
+    if rule.must_name is None and rule.only_names is None:
+        raise TypeError(
+            "a Rule binds in at least one direction: `must_name` so an op "
+            "the law misses can go red, `only_names` so a row the "
+            "declarations already generate can. A rule that binds in "
+            "neither is a sentence nothing evaluates")
+    if not rule.why or not rule.why.strip():
+        raise ValueError("a Rule carries the sentence a reviewer reads")
     module, label = _caller(depth + 1)
-    _DECLARED.append(Declared(module, label, names, covers))
+    _DECLARED.append(Declared(module, label, names, rule))
 
 
-def op_names(*names: str, covers: Covers) -> FrozenSet[str]:
+def op_names(*names: str, covers: Rule) -> FrozenSet[str]:
     """A set of op names, with the rule its membership comes from.
 
     Use for any constant whose members are matched against `node.op` — the
-    caller gets a plain `frozenset` and `verify_all` gets both directions to
-    check.
+    caller gets a plain `frozenset` and `verify_all` gets the rule to check
+    it against.
     """
     declared = frozenset(names)
     _register(declared, covers, depth=2)
     return declared
 
 
-def op_keyed(table: Dict[str, object], *, covers: Covers) -> Dict[str, object]:
+def op_keyed(table: Dict[str, object], *, covers: Rule) -> Dict[str, object]:
     """A dispatch table KEYED by op name, registered for the same check.
 
     Same two failures as a set — a key nobody registered dispatches for
@@ -234,16 +278,19 @@ def is_join_name(op: str) -> bool:
 
 def verify_all() -> Dict[str, List[str]]:
     """`{where: [one sentence per disagreement]}`, empty when every declared
-    set agrees with the registry in both directions.
+    set agrees with the registry in the directions its rule binds.
 
-    Three disagreements, all of them the same fact read differently — the set
+    Four disagreements, all of them the same fact read differently — the set
     and the rule that is supposed to generate it:
 
       * a name that is not an op at all (dead name);
-      * an op the set's own rule covers and the set does not name (the op is
-        silently outside the law);
-      * a name the set holds that its rule does not cover (the rule has
-        drifted from the set, so neither can be trusted).
+      * an op the set's `must_name` rule selects and the set does not name
+        (the op is silently outside the law);
+      * a name the set holds that its `only_names` rule does not select (the
+        rule has drifted from the set, so neither states the membership);
+      * a `must_name` rule that selects no registered op — it can never
+        contradict the set, which is the escape hatch this module's
+        predecessor had in prose form.
     """
     from backend.arch.ops import OP_REGISTRY
 
@@ -252,37 +299,45 @@ def verify_all() -> Dict[str, List[str]]:
     for entry in _DECLARED:
         out: List[str] = [f"{name!r} is not a registered op or component"
                           for name in sorted(entry.names - known)]
-        if hasattr(entry.covers, "absence_reason"):
-            # A table that declared what its absence means has no second
-            # route to compare against, by its own claim: there is nothing
-            # for an op to be missing from. Dead names are still checked.
-            if out:
-                bad.setdefault(entry.where, []).extend(out)
-            continue
-        covered = frozenset(
-            name for name, spec in OP_REGISTRY.items()
-            if entry.covers(name, spec))
-        out.extend(
-            f"{name!r} is an op this set's own rule covers, and the set does "
-            f"not name it — the op is outside this law and nothing but this "
-            f"check says so"
-            for name in sorted(covered - entry.names))
-        out.extend(
-            f"{name!r} is named here but this set's rule does not cover it — "
-            f"the rule and the set disagree, so neither states the membership"
-            for name in sorted(entry.names & frozenset(OP_REGISTRY) - covered))
+        rule = entry.rule
+        if rule.must_name is not None:
+            covered = frozenset(
+                name for name, spec in OP_REGISTRY.items()
+                if rule.must_name(name, spec))
+            if not covered:
+                out.append(
+                    "this set's `must_name` rule selects no registered op, "
+                    "so nothing it claims can be contradicted — state the "
+                    "rule the law really has")
+            out.extend(
+                f"{name!r} is an op this set's own rule covers, and the set "
+                f"does not name it — the op is outside this law and nothing "
+                f"but this check says so"
+                for name in sorted(covered - entry.names))
+        if rule.only_names is not None:
+            allowed = frozenset(
+                name for name, spec in OP_REGISTRY.items()
+                if rule.only_names(name, spec))
+            out.extend(
+                f"{name!r} is named here but this set's rule does not cover "
+                f"it — the rule and the set disagree, so neither states the "
+                f"membership"
+                for name in sorted(entry.names & frozenset(OP_REGISTRY)
+                                   - allowed))
         if out:
             bad.setdefault(entry.where, []).extend(out)
     return bad
 
 
-def inventory() -> List[Tuple[str, int, str]]:
-    """`(where, size, rule)` for every declared set — what a reviewer reads
-    to see which laws key themselves by op name and how each one's
-    membership is generated."""
+def inventory() -> List[Tuple[str, int, str, str]]:
+    """`(where, size, bounds, why)` for every declared set — what a reviewer
+    reads to see which laws key themselves by op name, in which directions
+    each one can be contradicted, and on what claim."""
     return [
         (entry.where, len(entry.names),
-         getattr(entry.covers, "absence_reason", None)
-         or getattr(entry.covers, "rule_text", "<derived>"))
+         "+".join(filter(None, (
+             "must_name" if entry.rule.must_name is not None else "",
+             "only_names" if entry.rule.only_names is not None else ""))),
+         entry.rule.why)
         for entry in _DECLARED
     ]

@@ -28,10 +28,15 @@ whoever registered the op had no way to know the law existed. `head_repeat`
 was declared in four of the five tables that key a layout law by op name, and
 absent from the one that places a node — so a spec using it would have been
 refused at publish with nothing saying which table was short. That direction
-needs a second route to the set, which is what `covers=` is: the rule, in
-terms the ops themselves declare, that generates the membership. A table whose
-absence is a declared default says so instead
-(`absence_is_declared`) and is checked for dead names only.
+needs a second route to the set, which is what the `Rule` is: in terms the
+ops themselves declare, what this set claims. A rule binds in one or both
+directions — `must_name` so an op the law misses can go red, `only_names` so
+a row the declarations already generate can — and a rule that binds in
+NEITHER is refused. That refusal is the point: the predecessor took a
+sentence (`absence_is_declared(reason)`), skipped the set, and a sentence
+nothing evaluates cannot be wrong. One was wrong for months —
+`_CALL_SITE_DIMS` claimed "an op not named here puts no requirement on a call
+site's `dims:`" while `view_split`'s DimMap read those very `dims:`.
 
 The check needs no list of its own: `op_names()` / `op_keyed()` register what
 they build, so importing the modules is what populates it. That tables
@@ -86,9 +91,12 @@ class TestDeclaredOpNames(unittest.TestCase):
         _import_backend()
         from backend.arch.op_names import Declared, _DECLARED as declared
 
+        from backend.arch.op_names import membership_is
+
         probe = Declared(
             module="test", label="PROBE", names=frozenset({"linear"}),
-            covers=lambda name, spec: bool(spec.has_weight()))
+            rule=membership_is("ops with a weight",
+                               lambda name, spec: bool(spec.has_weight())))
         declared.append(probe)
         try:
             complaints = verify_all().get("test.PROBE", [])
@@ -99,16 +107,49 @@ class TestDeclaredOpNames(unittest.TestCase):
                         f"expected the omitted weight-bearing ops, got "
                         f"{complaints}")
 
-    def test_some_table_is_checked_in_both_directions(self):
-        """At least one real table derives its membership, so the gate above
-        is not all dead-name checks wearing a rule's name."""
+    def test_every_set_can_be_contradicted_in_some_direction(self):
+        """No set states nothing. `_register` refuses a rule that binds
+        neither way, so this holds by construction — asserted because the
+        construction is the whole protection: the moment one set may say
+        "absence is fine" in prose, every set may."""
         _import_backend()
         from backend.arch.op_names import _DECLARED as declared
 
-        derived = [e.where for e in declared
-                   if not hasattr(e.covers, "absence_reason")]
-        self.assertIn("backend.arch.layout.propagation._HANDLERS", derived)
-        self.assertIn("backend.arch.layout.axis_use.AXIS_USE", derived)
+        unbound = [e.where for e in declared
+                   if e.rule.must_name is None and e.rule.only_names is None]
+        self.assertEqual(unbound, [])
+        both = [e.where for e in declared
+                if e.rule.must_name is not None
+                and e.rule.only_names is not None]
+        self.assertIn("backend.arch.layout.propagation._HANDLERS", both)
+        self.assertIn("backend.arch.layout.axis_use.AXIS_USE", both)
+
+    def test_a_rule_that_binds_in_neither_direction_is_refused(self):
+        """The escape hatch, closed at the door."""
+        from backend.arch.op_names import Rule, op_names
+
+        with self.assertRaisesRegex(TypeError, "at least one direction"):
+            op_names("linear", covers=Rule("absence is fine, trust me"))
+
+    def test_a_rule_that_selects_no_op_is_reported(self):
+        """The escape hatch's second form: a predicate that cannot select
+        anything is prose wearing a lambda, and it would make the set's
+        membership unfalsifiable exactly as the prose did."""
+        _import_backend()
+        from backend.arch.op_names import (
+            Declared, _DECLARED as declared, must_cover)
+
+        probe = Declared(
+            module="test", label="VACUOUS", names=frozenset({"linear"}),
+            rule=must_cover("no op is ever this",
+                            lambda name, spec: False))
+        declared.append(probe)
+        try:
+            complaints = verify_all().get("test.VACUOUS", [])
+        finally:
+            declared.remove(probe)
+        self.assertTrue(any("selects no registered op" in c
+                            for c in complaints), complaints)
 
     def test_the_universe_is_the_two_things_an_op_ref_can_be(self):
         """A spec node's `op` resolves to a registered primitive or a declared

@@ -123,9 +123,10 @@ class TestOpNameTablesRegister(unittest.TestCase):
             "through `op_names` / `op_keyed`, so the one gate on op-name "
             "membership cannot see them: "
             + "; ".join(f"{f}:{line} {names}" for f, line, names in found)
-            + ". Wrap them, and say with `covers=` which declaration "
-              "generates the membership — or with `absence_is_declared(...)` "
-              "what an op the table does not name gets instead.")
+            + ". Wrap them, and say with `covers=` the rule the membership "
+              "comes from: `membership_is` when the declarations generate "
+              "the set, `must_cover` when they only say what has to be in "
+              "it, `may_only_cover` when they only say what may not.")
 
     def test_the_scan_finds_a_table_that_hides_itself(self):
         """The check's own judgement, on source it is handed rather than on

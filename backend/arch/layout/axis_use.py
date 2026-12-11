@@ -36,7 +36,7 @@ from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map,
                                           signature_for)
-from backend.arch.op_names import absence_is_declared, op_keyed
+from backend.arch.op_names import membership_is, must_cover, op_keyed
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.ops_base import AXIS_USE_RECURRENT
 from backend.arch.schema.custom_ops import AXIS_USE_CATEGORIES
@@ -151,12 +151,34 @@ GEOMETRY_COUPLES = op_keyed({
     "kv_stream_concat": ("s_a", "s_b"),
     "slice": ("in", "out"),
     "view_split": ("in",),
-}, covers=absence_is_declared(
-    "an op not named here is not exempt: if it declares `couples_on` it "
-    "must be tagged in `AXIS_USE` or carry a `layout_family`, and "
-    "`registry_violations` refuses it otherwise. The exemption is an "
-    "explicit axis map, so a drift in an exempted op's `couples_on` fires "
-    "there too"))
+}, covers=membership_is(
+    "the exemption and `AXIS_USE` PARTITION the ops that declare a coupled "
+    "axis and carry no `layout_family`: whichever of the two an op is in, "
+    "the other's rule stops claiming it, and an op in neither is claimed by "
+    "both. The exemption is an explicit axis map, so a drift in an exempted "
+    "op's `couples_on` fires in `registry_violations` too",
+    lambda name, spec: bool(spec.couples_on) and spec.layout_family is None
+    and name not in AXIS_USE))
+def _merges_axes(spec: Any) -> bool:
+    """Whether this op's DimMap REGROUPS axes — folds two of the arriving
+    tensor's into one output axis.
+
+    Probed off the DimMap rather than named, because that is where the fact
+    lives: `_position_violations` reads the same map to check the positions
+    an entry declares, so the set that must have an entry and the check on
+    the entries it has come from one place.
+    """
+    for rank in range(2, 6):
+        try:
+            sources = dim_map(spec, ShapeProbe.probe(),
+                              in_ranks=(rank,) * max(1, len(spec.operand_shapes)))
+        except (ValueError, IndexError, KeyError, AttributeError):
+            continue
+        if any(source.kind == "merge" for source in sources or ()):
+            return True
+    return False
+
+
 #: Geometry ops that couple axes by POSITION of the arriving tensors, not by
 #: label: their `couples_on` is empty, and the positions are the op's own
 #: declaration (imported, never restated) — the axes its DimMap regroups, or,
@@ -168,12 +190,20 @@ GEOMETRY_POSITIONS = op_keyed({
     "spatial_merge": SPATIAL_MERGE_AXES,
     "scatter_rows_replace": ROW_SCATTER_AXES,
     "scatter_rows_add": ROW_SCATTER_AXES,
-}, covers=absence_is_declared(
+}, covers=must_cover(
     "an op not named here couples no axis it leaves unnamed: either it "
     "names its coupled axes in `couples_on` (and then `AXIS_USE` or "
     "`GEOMETRY_COUPLES` must cover it, which `registry_violations` demands "
     "in both directions) or it couples nothing. Each entry here is checked "
-    "against the op's own DimMap by `_position_violations`"))
+    "against the op's own DimMap by `_position_violations`. The bound is "
+    "the one the DimMap itself states: an op that MERGES axes regroups "
+    "them, and a regrouped axis is coupled by position and by nothing it "
+    "names — a row scatter, which merges nothing, is here on the other "
+    "half of `_position_violations`'s law and needs no bound to be right. "
+    "A processor step is excluded because its regrouping belongs to a "
+    "DIFFERENT law: `geometry.media_rows` places `patchify` and its "
+    "siblings off `_ITEM_OWN_AXES`, not off the transfer matrix",
+    lambda name, spec: _merges_axes(spec) and spec.processor_step is None))
 GEOMETRY_OPS = (*GEOMETRY_COUPLES, *GEOMETRY_POSITIONS)
 
 def _axis_use_covers(name: str, spec: Any) -> bool:
@@ -384,7 +414,11 @@ AXIS_USE = op_keyed({
     # without something no bound here can fetch. Re-partition, nothing to
     # reduce — `gather`'s own `in`.
     "reuse_target_topk_indices": {"target_rows": _R, "in": _R},
-}, covers=_axis_use_covers)
+}, covers=membership_is(
+    "every op that declares a coupled axis and hands the HOW to nobody "
+    "else — no `layout_family` of its own, and not the geometry exemption "
+    "whose coupling is the transfer matrix's",
+    _axis_use_covers))
 
 def coupled_axes(node: Any, rank: int, in_ranks: Optional[Tuple[int, ...]]
                  ) -> Optional[Tuple[Tuple[int, str], ...]]:

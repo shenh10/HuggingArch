@@ -26,7 +26,8 @@ from dataclasses import dataclass
 from itertools import permutations
 from typing import Optional, Tuple
 
-from backend.arch.op_names import absence_is_declared, op_keyed
+from backend.arch.op_names import must_cover, op_keyed
+from backend.arch.ops import OP_REGISTRY
 
 from .value import Partial, PENDING_MERGE_KINDS, UnknownValue
 
@@ -166,16 +167,33 @@ HOMOMORPHISM_REGISTRY = op_keyed({
         op="concat", reducer=ANY_REDUCER, carrier_slots=(ALL_INPUT_SLOTS,),
         parameter_conditions=(("segment_injections", INDEX_EQUIVARIANT),),
         schema_map="concat"),
-    # Views that move a pending payload without touching its algebra.
-    **{op: _view_law(op) for op in (
-        "slice", "view_split", "view_merge", "spatial_merge",
-        "transpose")},
-}, covers=absence_is_declared(
+    # Views that move a pending payload without touching its algebra —
+    # DERIVED, because which views those are is the ops' own declaration and
+    # was for a while a list of five names beside eleven view ops that had
+    # none. Two kinds of view are left out, and the sentence above says why:
+    #
+    #   * one that COPIES (`repeats_input`: `broadcast`'s stride-0 expand)
+    #     carries the Partial soundly and prices worse — measured, the
+    #     all-reduce moves past the expand and reduces n_heads times the
+    #     bytes. A framework reduces first, and so does this model;
+    #   * one that NAMES A CACHE STREAM (`kv_stream_marker`) is not a
+    #     dataflow reindex at all: the value it marks is written once and
+    #     read on later steps, and a pending reduction cannot cross that
+    #     boundary.
+    **{name: _view_law(name) for name, spec in OP_REGISTRY.items()
+       if spec.is_view_op and not spec.repeats_input
+       and not spec.kv_stream_marker},
+}, covers=must_cover(
     "an op not named here has NO passthrough law, and the default is the "
     "conservative one the module's header states: arriving Partials "
     "finalize first. An op missing from this table pays a collective it "
     "could have deferred — never a wrong number — so absence is a cost, "
-    "not a gap in a law"))
+    "not a gap in a law. The bound is the view family: a view moves a "
+    "pending payload without touching its algebra, which is what "
+    "`_view_law` says — minus the two kinds the comprehension above "
+    "excludes and says why",
+    lambda name, spec: spec.is_view_op and not spec.repeats_input
+    and not spec.kv_stream_marker))
 
 
 def may_defer_reduction(law: ReductionHomomorphism, inputs, coefficient_ok,

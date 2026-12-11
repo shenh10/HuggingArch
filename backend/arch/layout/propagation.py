@@ -13,7 +13,7 @@ if TYPE_CHECKING:
 
 
 from backend.arch import dims
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.ops_base import LINEAR_FAMILY, RECURRENT_FAMILY
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.eval.analysis import TensorRow
@@ -1430,7 +1430,10 @@ _HANDLERS = op_keyed({
     "rotary_inv_freq_buffer": _linear.buffer,
     "parameter_vector": _linear.buffer,
     "parameter_tensor": _linear.buffer,
-}, covers=lambda name, spec: not spec.engine_grafted)
+}, covers=membership_is(
+    "every op the walk can place — which is every registered op but the "
+    "ones the engine grafts after the walk (`OpSpec.engine_grafted`)",
+    lambda name, spec: not spec.engine_grafted))
 
 
 def family_handler(family: Optional[str]):

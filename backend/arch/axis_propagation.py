@@ -34,7 +34,7 @@ from backend.arch.ops import (
     ShapeKind,
     elementwise_broadcast_axes,
 )
-from backend.arch.op_names import absence_is_declared, op_keyed
+from backend.arch.op_names import membership_is, must_cover, op_keyed
 from backend.arch.shape_node import ShapeProbe
 
 
@@ -289,41 +289,21 @@ def _dm_stack_append(node, r_in0, rout) -> List[DimSource]:
             DimSource("from", ((0, 3), (1, 2)))][:rout]
 
 
-def _view_merge_dims(dims: Mapping[str, Any]) -> Optional[str]:
-    if "out" in dims:
-        return ("`view_merge` merges the two axes at "
-                f"{list(VIEW_MERGE_AXES)} of the tensor it reads, and its "
-                "width is their product; delete `out:` from its `dims:`")
-    return None
-
-
-def _slice_dims(dims: Mapping[str, Any]) -> Optional[str]:
-    if "out" not in dims and "start" not in dims:
-        return ("`slice` keeps a window of one axis and states it at the "
-                "call site: `dims: { out: <kept width> }`, with `start: "
-                "<offset>` beside it for a window that does not begin at 0")
-    return None
-
-
-#: What a call site's `dims:` must and must not say to the DimMap of the
-#: ops whose DimMap reads the call site's own `dims:` (`_dm_slice`) or
-#: derives an extent a call site could restate (`_dm_view_merge`). Asked at
-#: load (`call_site_dims_error`) of every graph node and model layer.
-_CALL_SITE_DIMS = op_keyed({
-    "view_merge": _view_merge_dims,
-    "slice": _slice_dims,
-}, covers=absence_is_declared(
-    "an op not named here puts no requirement on a call site's `dims:` — "
-    "right for every op whose DimMap reads only its operands' shapes, which "
-    "is all of them but these two"))
-
-
 def call_site_dims_error(op: Optional[str],
                          dims: Mapping[str, Any]) -> Optional[str]:
     """Why the `dims:` a call site of `op` writes do not fit that op's
-    DimMap, or None."""
-    check = _CALL_SITE_DIMS.get(op or "")
-    return None if check is None else check(dims)
+    DimMap, or None.
+
+    The op answers (`OpSpec.call_site_dims_contract`), because which ops
+    this question arises for is the ops' own fact and not a set kept here:
+    the set kept here held `view_merge` and `slice` and not `view_split`,
+    whose DimMap reads `dims_raw` just as plainly — so a stray `out:` at a
+    `view_split` became the name of its outer axis, loaded, and failed on a
+    GEMM three nodes downstream.
+    """
+    spec = OP_REGISTRY.get(op or "")
+    contract = None if spec is None else spec.call_site_dims_contract
+    return None if contract is None else contract(dims)
 
 
 def _dm_slice(node, r_in0, rout) -> List[DimSource]:
@@ -797,12 +777,16 @@ _EXPLICIT_DM = op_keyed({
     "stack_init": _dm_stack_init,
     "stack_append": _dm_stack_append,
     "slice": _dm_slice,
-}, covers=absence_is_declared(
+}, covers=must_cover(
     "an op not named here gets the DimMap its own declared operand "
     "templates generate (the EXPLICIT branch of `signature_for`); a hand "
     "map is for the ops whose geometry those templates cannot state. The "
     "default is the safer of the two — the hand maps that used to sit here "
-    "for `permute` / `combine` were the ones that were wrong"))
+    "for `permute` / `combine` were the ones that were wrong. The bound "
+    "runs the other way: templates that name no output axis cannot "
+    "generate anything, so such an op HAS to be here",
+    lambda name, spec: spec.shape_kind is ShapeKind.EXPLICIT
+    and not spec.shape_out))
 
 
 # ---------------------------------------------------------------------------
@@ -845,10 +829,11 @@ _EXPLICIT_RANK = op_keyed({
     "swa_softmax_key0_bias": lambda ir, node: ir[0] if ir else None,
     "softmax_with_sink": lambda ir, node: ir[0] if ir else None,
     # DSA sparse family: leading axes carry through, the last axis is the op's
-    # own sparse/latent feature — rank is preserved either way.
+    # own sparse/latent feature. Only the SCORE needs saying — its shape_kind
+    # is EXPLICIT; `dsa_softmax` (PRESERVE) and `dsa_attention_apply`
+    # (CONTRACT) have their rank off their kind, and the two rows that used
+    # to restate it here said exactly what the kind says.
     "dsa_attention_score": lambda ir, node: ir[0] if ir else None,
-    "dsa_softmax": lambda ir, node: ir[0] if ir else None,
-    "dsa_attention_apply": lambda ir, node: ir[0] if ir else None,
     # Output rank equals the copied input.
     "gated_delta_rule": lambda ir, node: ir[2] if len(ir) > 2 else None,
     "mamba2_scan": lambda ir, node: ir[0] if ir else None,
@@ -874,10 +859,13 @@ _EXPLICIT_RANK = op_keyed({
     # `[B, draft_rows, out]`. The labels are `shape_out`'s; only the rank
     # relation belongs here.
     "reuse_target_topk_indices": lambda ir, node: ir[0] if ir else None,
-}, covers=absence_is_declared(
-    "an op not named here has its rank read off its `shape_kind`, or — for "
-    "an EXPLICIT op whose rank depends on a dim VALUE — reports None, which "
-    "`rank_out` documents as `ask the engine` and never as a guess"))
+}, covers=membership_is(
+    "the ops whose `shape_kind` is EXPLICIT, which is the kind that says "
+    "nothing about rank — every other kind gives `rank_out` the rank, and a "
+    "row here would restate it. An EXPLICIT op whose rank depends on a dim "
+    "VALUE is still here and still reports None, which `rank_out` documents "
+    "as `ask the engine` and never as a guess",
+    lambda name, spec: spec.shape_kind is ShapeKind.EXPLICIT))
 
 
 def rank_out(op, node, in_ranks: Tuple[int, ...]) -> Optional[int]:

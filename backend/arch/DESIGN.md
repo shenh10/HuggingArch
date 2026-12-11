@@ -117,9 +117,13 @@ not string conventions. Key invariants the schema enforces:
   evaluated against bound config values at load time
 - Every BlockGraph validates: all `inputs:` references resolve, `outputs:`
   names at least one node and every one exists, a call site's `dims:` fit its
-  op's DimMap (`axis_propagation.call_site_dims_error`: a `slice` states the
-  window it keeps; a `view_merge` states no width — it is the product of the
-  two axes it merges, `VIEW_MERGE_AXES`)
+  op's DimMap — which ops that question arises for is the ops' own
+  declaration (`OpSpec.call_site_dims_contract`, asked by
+  `axis_propagation.call_site_dims_error`): a `slice` states the window it
+  keeps; a `view_merge` states no width, it being the product of the two axes
+  it merges (`VIEW_MERGE_AXES`); a `view_split` names both of its factors or
+  neither and never `out:`, which its DimMap would read as the outer axis's
+  name
 
 The schema turns specs from **documents** into **executable graphs**: the
 engine traverses them directly, no Python reflection, no model-specific

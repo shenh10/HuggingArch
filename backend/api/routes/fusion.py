@@ -34,7 +34,6 @@ from backend import analyzer
 from backend.arch.eval.precision import ResolvedPrecision
 from backend.arch.eval.program import Program
 from backend.arch.loader import SpecLoader
-from backend.arch.ops import is_comm_op
 from backend.arch.sharding import DECODE, PREFILL
 from backend.inference.framework_bindings import (
     DEFAULT_FRAMEWORK, FRAMEWORK_BINDINGS, get_binding)
@@ -42,7 +41,7 @@ from backend.inference.fusion_plans import FUSION_SCHEMES
 from backend.inference.gpu_specs import NoPeakForDtype
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.pipeline import analyze
-from backend.rendering._consts import STYLE_BY_OP
+from backend.rendering._consts import style_for_op
 
 from .._app import app
 from ..offload import offload_response
@@ -93,12 +92,12 @@ def _leading_comment_block(yaml_path: str) -> str:
 
 def _pattern_style(op: Optional[str], op_choices) -> str:
     """The style class a pattern node draws in, as the compute graph draws
-    the same op: a collective as `comm` (its declaration), else the
-    renderer's op table (`STYLE_BY_OP`), else `op`. A node that takes one of
-    several ops draws in the style they agree on, ignoring the plain `op`
-    style; when they disagree it is a plain `op`."""
+    the same op — one function answers for both (`rendering._consts.
+    style_for_op`). A node that takes one of several ops draws in the style
+    they agree on, ignoring the plain `op` style; when they disagree it is a
+    plain `op`."""
     def one(name: str) -> str:
-        return "comm" if is_comm_op(name) else STYLE_BY_OP.get(name, "op")
+        return style_for_op(name)
     if op:
         return one(op)
     styles = {one(name) for name in (op_choices or ())} - {"op"}

@@ -41,6 +41,7 @@ from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.spec_tree import iter_tree
 from backend.inference.fusion_plans import FUSION_SCHEMES
 from . import _operands
+from ._consts import style_for_op
 from ._shapes import apply_report_fields, dim_glossary
 
 
@@ -202,7 +203,7 @@ class NodeBuilder:
                           for r in roles.lineage(comp_role)
                           if r in self.style_by_role), "op")
         else:
-            style = self.style_by_op.get(op_name, "op")
+            style = style_for_op(op_name, self.style_by_op)
 
         # Use the IR's resolved input refs — structured (spec_id, port)
         # tuples with wrapper-input aliases walked up to their caller-
@@ -298,11 +299,6 @@ class NodeBuilder:
                     if (at < len(op_spec.input_kinds)
                             and op_spec.input_kinds[at] != "activation"):
                         operand["kind"] = op_spec.input_kinds[at]
-                # A collective draws as one, whatever the op table says:
-                # the declaration is the fact, and it overrides the style
-                # set from `style_by_op` above.
-                if op_spec.is_comm_op:
-                    n["style"] = "comm"
                 # Fold candidates are nodes that only SOURCE a weight (no
                 # inputs, not a buffer) — the same predicate eval.traffic uses
                 # to bill such a read to its consumer. Not

@@ -9,7 +9,7 @@ if TYPE_CHECKING:
 
 from backend.arch import dims
 from backend.arch.axis_propagation import dim_map
-from backend.arch.op_names import op_keyed
+from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.eval.dim import (
     floored,
     is_whole,
@@ -647,7 +647,11 @@ _ITEM_OWN_AXES = op_keyed({
     "pad_rows": lambda rank: (1,),
     "unpad": lambda rank: (1,),
     "group_items": lambda rank: (0, 1),
-}, covers=lambda name, spec: spec.processor_step is not None)
+}, covers=membership_is(
+    "the processor steps, which is `OpSpec.processor_step` — a fifth one "
+    "registered tomorrow reaches this law and has to say which axes are "
+    "one item's own",
+    lambda name, spec: spec.processor_step is not None))
 
 
 def media_rows(rule: LayoutPropagation, node: Any,

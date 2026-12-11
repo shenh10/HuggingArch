@@ -820,7 +820,10 @@ order (outer, inner) and their product must equal the split axis:
 `(B, s_ctx, n_heads*d_head)` into `(B, s_ctx, n_heads, d_head)`;
 `axis: 1, dims: { s_slots: "floor(s_ctx / m)", window: m }` folds the
 sequence into windows after a `slice` to the complete-window prefix
-`floor(s_ctx / m) * m`. Never round inside the split. `identity` preserves shape. A decode twin is a real graph
+`floor(s_ctx / m) * m`. Never round inside the split. Those two names ARE
+the new axes, so a `view_split` names both or neither (neither splits into
+`n_heads` / `d_head`) and never names `out:` — `out` there is read as the
+outer axis's name, and the spec loads and then fails further downstream. `identity` preserves shape. A decode twin is a real graph
 with at least one node — empty `outputs: [x]` is rejected.
 
 Analyze inserts `sample` before every `boundary_role: output_head`. A

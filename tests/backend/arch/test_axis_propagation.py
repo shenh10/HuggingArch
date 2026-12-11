@@ -984,5 +984,90 @@ class TestDimThroughAuthoredShape(unittest.TestCase):
         self.assertIn("dim", merged[2].names)
 
 
+class TestCallSiteDimsAreOwnedByTheOps(unittest.TestCase):
+    """Which ops put a requirement on a call site's `dims:` is the OPS'
+    fact, measured off their own DimMaps.
+
+    This used to be a two-name table beside `call_site_dims_error`
+    (`view_merge`, `slice`) whose stated reason was that every other op's
+    DimMap "reads only its operands' shapes". `view_split`'s does not: it
+    takes the names of the two axes it cuts into from the call site's
+    `dims:`, in authored order, so a stray `out:` there became the outer
+    axis's NAME. The spec loaded, resolved and walked, and failed three
+    nodes later on the width a `linear` expected.
+
+    The route here is structurally different from the declaration it
+    checks: it RUNS each op's DimMap over a `dims_raw` that records what
+    was read, and demands a contract from every op that read one. A new
+    reshape op that reads its call site's dims and declares no contract
+    goes red here with nothing else saying so.
+    """
+
+    def _reading_ops(self):
+        from backend.arch.ops import OP_REGISTRY
+
+        found = set()
+        for name, spec in sorted(OP_REGISTRY.items()):
+            read = []
+
+            class _Recording(dict):
+                def __iter__(self):
+                    read.append(True)
+                    return super().__iter__()
+
+                def __contains__(self, key):
+                    read.append(True)
+                    return super().__contains__(key)
+
+                def get(self, key, default=None):
+                    read.append(True)
+                    return super().get(key, default)
+
+                def __getitem__(self, key):
+                    read.append(True)
+                    return super().__getitem__(key)
+
+            probe = ShapeProbe.probe()
+            object.__setattr__(probe, "dims_raw",
+                               _Recording({"out": 8, "start": 0}))
+            for rank in range(2, 6):
+                try:
+                    dim_map(spec, probe,
+                            in_ranks=(rank,) * max(1, len(spec.operand_shapes)))
+                except (ValueError, IndexError, KeyError, TypeError,
+                        AttributeError):
+                    continue
+            if read:
+                found.add(name)
+        return found
+
+    def test_an_op_whose_dimmap_reads_the_call_site_declares_a_contract(self):
+        from backend.arch.ops import OP_REGISTRY
+
+        reading = self._reading_ops()
+        self.assertTrue(reading, "the probe recorded nothing — it stopped "
+                                 "reaching any DimMap")
+        missing = sorted(name for name in reading
+                         if OP_REGISTRY[name].call_site_dims_contract is None)
+        self.assertEqual(missing, [], (
+            "these ops' DimMaps read the call site's `dims:` and the ops say "
+            "nothing about what may be written there, so an author's stray "
+            "key is read as data: " + ", ".join(missing)))
+        self.assertLessEqual({"view_split", "slice"}, reading,
+                             "the two DimMaps that read `dims_raw` today")
+
+    def test_a_view_split_refuses_the_key_it_would_read_as_a_name(self):
+        from backend.arch.axis_propagation import call_site_dims_error
+
+        self.assertIn("out", call_site_dims_error(
+            "view_split", {"out": 512, "d_head": 128}) or "")
+        self.assertIsNone(call_site_dims_error(
+            "view_split", {"n_heads": 4, "d_head": 128}))
+        self.assertIsNone(call_site_dims_error(
+            "view_split", {"in": 512, "n_kv_heads": 4, "d_head": 128}))
+        self.assertIn("both", call_site_dims_error(
+            "view_split", {"n_heads": 4}) or "")
+
+
 if __name__ == "__main__":
     unittest.main()

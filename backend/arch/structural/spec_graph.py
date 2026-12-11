@@ -13,7 +13,7 @@ from __future__ import annotations
 from typing import Any, List
 
 from .types import StructOp
-from backend.arch.op_names import op_names
+from backend.arch.op_names import membership_is, op_names
 from backend.arch.ops import OP_REGISTRY
 
 
@@ -33,7 +33,11 @@ from backend.arch.ops import OP_REGISTRY
 _TENSOR_MATH_OPS = op_names(
     *(name for name, op in OP_REGISTRY.items()
       if not op.has_forward_submodule()),
-    covers=lambda name, spec: not spec.has_forward_submodule(),
+    covers=membership_is(
+        "the ops that never appear as `self.<name>(...)` in a forward, "
+        "which is `OpSpec.has_forward_submodule()` read off the ops "
+        "themselves",
+        lambda name, spec: not spec.has_forward_submodule()),
 )
 
 

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
 import dataclasses
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Mapping, Optional, Sequence
 
 from sympy import Expr, Integer, Rational
 
@@ -968,7 +968,48 @@ register_op(dataclasses.replace(OP_REGISTRY["rope"],
 # Matches the convention of ONNX / PyTorch FX / MLIR where slice / concat are
 # first-class ops. Keep names operation-oriented (e.g. `q_nope_slice`, not `q_nope`).
 
+# The three reshape ops whose `dims:` belong to their own DimMap
+# (`OpSpec.call_site_dims_contract`), each saying what a call site may write
+# there. Asked at load of every graph node and model layer.
+
+
+def _slice_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    if "out" not in dims and "start" not in dims:
+        return ("`slice` keeps a window of one axis and states it at the "
+                "call site: `dims: { out: <kept width> }`, with `start: "
+                "<offset>` beside it for a window that does not begin at 0")
+    return None
+
+
+def _view_split_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    if "out" in dims:
+        return ("`view_split` cuts its `axis:` into two and takes the two "
+                "new axes' NAMES from its `dims:`, in authored order — so "
+                "`out` here would become the outer axis's name rather than "
+                "a width. Name the factors (`dims: { n_heads: <count>, "
+                "d_head: <width> }`) and delete `out:`")
+    factors = [key for key in dims if key != "in"]
+    if len(factors) not in (0, 2):
+        return (f"`view_split` cuts one axis into exactly two and takes "
+                f"their names from its `dims:`, in authored order; this "
+                f"call site names {len(factors)} "
+                f"({', '.join(repr(key) for key in factors)}). Write both "
+                f"names, or neither — a lone name is read as none and the "
+                f"split falls back to `n_heads` / `d_head`, and a third "
+                f"name is read as nothing at all")
+    return None
+
+
+def _view_merge_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    if "out" in dims:
+        return ("`view_merge` merges the last two axes of the tensor it "
+                "reads (`axis_propagation.VIEW_MERGE_AXES`), and its width "
+                "is their product; delete `out:` from its `dims:`")
+    return None
+
+
 register_op(OpSpec("slice",
+    call_site_dims_contract=_slice_dims,
     inline_in_forward=True,
     # Taking a window of an axis already cut across ranks is a re-partition:
     # which ranks hold the requested range depends on where the cut fell.
@@ -1111,6 +1152,7 @@ register_op(OpSpec("concat",
 #   head-merge  ≡  transpose [0,2,1,3]              →  view_merge (last-2 → out)
 # The fused split_heads / merge_heads ops were removed in favor of these.
 register_op(OpSpec("view_split",
+    call_site_dims_contract=_view_split_dims,
     inline_in_forward=True,
     # `in` is the composite axis being split; a shard of it does not survive
     # the reshape as a shard of either half.
@@ -1455,6 +1497,7 @@ _scatter_rows_op(
 
 
 register_op(OpSpec("view_merge",
+    call_site_dims_contract=_view_merge_dims,
     inline_in_forward=True,
     # Couples no axis by label: the two axes it merges are POSITIONS of the
     # tensor that arrives (`axis_propagation.VIEW_MERGE_AXES`), and the
