@@ -2170,7 +2170,6 @@ def _conv1d_weight_elements(d):
     return n
 
 register_op(OpSpec("conv1d",
-    inline_in_forward=True,
     tp_axis_placement=True,
     # `s_ctx` because a kernel of width k reads the k-1 tokens before it, so a
     # sequence cut needs a halo. `C_in` because it is the contraction whenever
