@@ -696,16 +696,142 @@ class TestArrivingRanksAreNotOptional(unittest.TestCase):
         with self.assertRaises(TypeError):
             signature_for(OP_REGISTRY["dsa_attention_score"], _Node(4), 4, None)
 
+    def test_signature_for_rejects_unwired_empty_in_ranks_on_non_source_ops(self):
+        """An unwired empty tuple `()` is only valid arriving ranks for a
+        zero-arity `ShapeKind.SOURCE` op; non-source ops must never fall back
+        to first-declared-wins when given `()`."""
+        from backend.arch.axis_propagation import signature_for
+        from backend.arch.ops import OP_REGISTRY
 
-class TestSignatureForBeforeWalk(unittest.TestCase):
+        for op in ("dsa_attention_score", "attention_score", "rmsnorm", "permute"):
+            self.assertIsNone(
+                signature_for(OP_REGISTRY[op], _Node(4), 4, ()), op)
+
+    def test_signature_for_multi_form_op_does_not_fallback_on_unmatched_arity(self):
+        """A multi-form op wired at an arity no form declares (`(4,)` for
+        2/3-operand `dsa_attention_score`) returns `None` instead of picking
+        form 0, while a single-form op (`permute` wired with 2 operands,
+        declaring 1) keeps its single declared form."""
+        from backend.arch.axis_propagation import signature_for
+        from backend.arch.ops import OP_REGISTRY
+
+        self.assertIsNone(
+            signature_for(OP_REGISTRY["dsa_attention_score"], _Node(4), 4, (4,)))
+        perm_sig = signature_for(
+            OP_REGISTRY["permute"], _Node(3, in_ranks=(3, 3)), 3, (3, 3))
+        self.assertIsNotNone(perm_sig)
+        self.assertEqual(perm_sig.out, ("n_expert_copies", "M", "d_model"))
+
+    def test_coupled_axes_and_hold_coupled_whole_reject_none_in_ranks(self):
+        from dataclasses import dataclass
+        from backend.arch.layout import axis_use as au
+
+        @dataclass(frozen=True)
+        class _OpProbe(ShapeProbe):
+            op: str = ""
+            display_path: str = ""
+
+        class _State:
+            layout = (0, 1, 2, 3)
+
+        class _Rule:
+            def whole_axis(self, node, state, index, use=None, what=""):
+                return state
+
+        node = _OpProbe(
+            op="dsa_attention_score",
+            display_path="<test>.score",
+            out_shape=tuple(range(4)),
+            inputs_obj=(_Ref(4), _Ref(4), _Ref(3)),
+        )
+        with self.assertRaises(TypeError):
+            au.coupled_axes(node, 4, None)
+        with self.assertRaises(TypeError):
+            au.hold_coupled_whole(_Rule(), node, _State(), "test", None)
+
+
+class TestCheckingModeVsPreWalk(unittest.TestCase):
+    """Checking-mode `dim_map` and `_node_in_ranks` are strictly separated
+    from pre-walk queries:
+
+    * Unwired nodes (`inputs_obj=()`) carry no arriving ranks for non-source
+      ops and never trigger `signature_for(..., ())` first-declared fallback.
+    * Partial upstream shapes (a wired source missing `out_shape`) produce
+      `None` input ranks and do not fall back to pre-walk queries.
+    * Zero-arity `ShapeKind.SOURCE` ops still succeed with empty `inputs_obj`.
+    * `shape_consistency_errors` passes its own `in_shapes` directly into
+      `dim_map` instead of relying on checking-mode back-lookup.
+    """
+
+    def test_unwired_non_source_node_does_not_fall_back_to_signature(self):
+        # `permute` has no fallback branch after `signature_for` (EXPLICIT,
+        # not in `_EXPLICIT_DM`), so it directly witnesses whether checking
+        # mode bypassed `_node_in_ranks` into `signature_for(..., ())` or a
+        # pre-walk fallback.
+        unwired = _Node(3)  # inputs_obj == ()
+        self.assertIsNone(dim_map("permute", unwired))
+
+        # Partial upstream shapes: one resolved input, one unresolved source.
+        partial = ShapeProbe(
+            out_shape=tuple(range(3)),
+            inputs_obj=(_Ref(3), _ShapeRef(src=ShapeProbe())),
+        )
+        self.assertIsNone(dim_map("permute", partial))
+
+        # Complete wired inputs (even 2 wired vs 1 declared): checking mode
+        # resolves concrete `in_ranks=(3, 3)` and succeeds.
+        wired = _Node(3, in_ranks=(3, 3))
+        dm = dim_map("permute", wired)
+        self.assertIsNotNone(dm)
+        self.assertEqual([s.kind for s in dm], ["new", "new", "from"])
+
+    def test_zero_arity_source_op_works_with_empty_inputs(self):
+        dm = dim_map("parameter_tensor", _Node(2))
+        self.assertIsNotNone(dm)
+        self.assertEqual([s.kind for s in dm], ["new", "new"])
+
+    def test_shape_consistency_errors_uses_in_shapes_on_unwired_node(self):
+        """`shape_consistency_errors` already holds `in_shapes`; even when
+        `node` carries no `inputs_obj`, it must derive `dim_map` from
+        `in_shapes` and catch mismatches."""
+        unwired_apply = ShapeProbe(out_shape=tuple(range(4)))
+        self.assertEqual(
+            shape_consistency_errors(
+                "attention_apply",
+                unwired_apply,
+                [(1, 8, 4, 16), (1, 8, 16, 32)],
+                (1, 8, 4, 32),
+            ),
+            [],
+        )
+        errs = shape_consistency_errors(
+            "attention_apply",
+            unwired_apply,
+            [(1, 8, 4, 16), (1, 8, 16, 32)],
+            (1, 8, 4, 64),
+        )
+        self.assertEqual(len(errs), 1)
+        self.assertIn("in[1][3]=32 != out=64", errs[0])
+
+
+class TestBeforeWalkQueries(unittest.TestCase):
     """Before the walk no arriving operand ranks exist yet.
-    `signature_for_before_walk(..., reads=...)` answers only when every
-    fitting declared form agrees on the positions the caller reads, and
-    refuses (`None`) otherwise rather than letting the first-declared form win.
+
+    Two constructively safe queries replace the unguarded full-signature
+    return:
+    * `operand_labels_before_walk(spec, node, rank_out, input_index)` returns
+      ONLY that operand's `Tuple[str, ...]` (structurally incapable of leaking
+      unagreed sibling operands).
+    * `agreed_signature_before_walk(spec, node, rank_out)` returns a full
+      `IndexSignature` ONLY when every fitting form agrees across ALL operands
+      and the entire output half (no `reads=()` bypass).
     """
 
     def test_disagreeing_selection_operand_returns_none(self):
-        from backend.arch.axis_propagation import signature_for_before_walk
+        from backend.arch.axis_propagation import (
+            agreed_signature_before_walk,
+            operand_labels_before_walk,
+        )
         from backend.arch.ops import OP_REGISTRY
 
         for op in ("dsa_attention_score", "attention_score"):
@@ -714,74 +840,92 @@ class TestSignatureForBeforeWalk(unittest.TestCase):
             # and with an unwired probe (all 3 fitting forms).
             for node in (_Node(4, in_ranks=(4, 4, 3)), ShapeProbe()):
                 self.assertIsNone(
-                    signature_for_before_walk(spec, node, 4, reads=(2,)),
+                    operand_labels_before_walk(spec, node, 4, 2),
+                    (op, node))
+                self.assertIsNone(
+                    agreed_signature_before_walk(spec, node, 4),
                     (op, node))
 
-    def test_agreed_operands_match_ranked_signatures(self):
+    def test_single_operand_returns_only_agreed_labels_tuple(self):
         from backend.arch.axis_propagation import (
+            operand_labels_before_walk,
             signature_for,
-            signature_for_before_walk,
         )
         from backend.arch.ops import OP_REGISTRY
 
         spec = OP_REGISTRY["dsa_attention_score"]
         node = _Node(4, in_ranks=(4, 4, 3))
-        before = signature_for_before_walk(spec, node, 4, reads=(0, 1))
-        self.assertIsNotNone(before)
-        for ranks in ((4, 4, 3), (4, 4, 4)):
-            ranked = signature_for(spec, node, 4, ranks)
-            self.assertEqual(before.ins[:2], ranked.ins[:2])
-            self.assertEqual(before.out, ranked.out)
+        for idx in (0, 1):
+            labels = operand_labels_before_walk(spec, node, 4, idx)
+            self.assertIsInstance(labels, tuple)
+            for ranks in ((4, 4, 3), (4, 4, 4)):
+                ranked = signature_for(spec, node, 4, ranks)
+                self.assertEqual(labels, ranked.ins[idx])
+        # Negative index is refused.
+        self.assertIsNone(operand_labels_before_walk(spec, node, 4, -1))
 
-    def test_reads_past_declared_operands_returns_none(self):
-        from backend.arch.axis_propagation import signature_for_before_walk
+    def test_wired_arity_narrowing_disambiguates_two_operand_score(self):
+        from backend.arch.axis_propagation import (
+            agreed_signature_before_walk,
+            operand_labels_before_walk,
+            signature_for,
+        )
         from backend.arch.ops import OP_REGISTRY
 
         spec = OP_REGISTRY["dsa_attention_score"]
         two_in = _Node(4, in_ranks=(4, 4))
-        self.assertIsNone(
-            signature_for_before_walk(spec, two_in, 4, reads=(2,)))
+        # Only one 2-operand form exists -> full agreed signature succeeds,
+        # matches ranked `signature_for(..., (4, 4))`, and operand 2 is None.
+        agreed = agreed_signature_before_walk(spec, two_in, 4)
+        self.assertEqual(agreed, signature_for(spec, two_in, 4, (4, 4)))
+        self.assertIsNone(operand_labels_before_walk(spec, two_in, 4, 2))
 
-    def test_oracle_agreement_over_entire_registry(self):
-        """Independently enumerate every fitting form of every registered op:
-        `signature_for_before_walk(..., reads=(i,))` returns a signature iff
-        all fitting forms agree on the output half and on operand `i`."""
+    def test_before_walk_queries_are_sound_against_ranked_signature_for(self):
+        """Independent contract over the whole registry (using only public
+        `signature_for` and `spec.declared_forms`, no private internals):
+        whenever `operand_labels_before_walk` or `agreed_signature_before_walk`
+        returns an answer at `(spec, rank_out)`, every ranked `signature_for`
+        for any declared form fitting `rank_out` must agree with it."""
         from backend.arch.axis_propagation import (
-            _signature_from_template,
-            signature_for_before_walk,
+            agreed_signature_before_walk,
+            operand_labels_before_walk,
+            signature_for,
         )
         from backend.arch.ops import OP_REGISTRY
 
         probe = ShapeProbe()
         checked = 0
         for name, spec in sorted(OP_REGISTRY.items()):
+            if not spec.declared_forms:
+                continue
             for rout in range(1, 7):
-                fitting = [
-                    sig for cand in (spec.declared_forms or ((),))
-                    if (sig := _signature_from_template(
-                        spec, probe, rout, cand)) is not None
-                ]
-                if not fitting:
+                ranked_sigs = []
+                for form in spec.declared_forms:
+                    ranks = tuple(len(t) for t in form)
+                    if not ranks or any(r == 0 for r in ranks):
+                        continue
+                    sig = signature_for(spec, probe, rout, ranks)
+                    if sig is not None and sig not in ranked_sigs:
+                        ranked_sigs.append(sig)
+                if not ranked_sigs:
                     continue
-                max_in = max(len(sig.ins) for sig in fitting)
-                for i in range(max_in):
+                agreed = agreed_signature_before_walk(spec, probe, rout)
+                if len(ranked_sigs) > 1:
+                    self.assertIsNone(agreed, (name, rout))
+                else:
+                    self.assertEqual(agreed, ranked_sigs[0], (name, rout))
+                max_in = max(len(s.ins) for s in ranked_sigs)
+                for idx in range(max_in):
                     checked += 1
-                    got = signature_for_before_walk(
-                        spec, probe, rout, reads=(i,))
-                    views = {
-                        (sig.out, sig.concat,
-                         tuple(sorted(sig.selects.items())),
-                         tuple(sorted(sig.sizes.items())),
-                         tuple(sorted(sig.products.items())),
-                         sig.ins[i] if i < len(sig.ins) else None)
-                        for sig in fitting
-                    }
-                    all_have_i = all(i < len(sig.ins) for sig in fitting)
-                    if len(views) == 1 and all_have_i:
-                        self.assertIsNotNone(got, (name, rout, i))
-                        self.assertEqual(got.ins[i], fitting[0].ins[i])
+                    got = operand_labels_before_walk(spec, probe, rout, idx)
+                    all_have = all(idx < len(s.ins) for s in ranked_sigs)
+                    distinct = (
+                        {s.ins[idx] for s in ranked_sigs} if all_have else set()
+                    )
+                    if all_have and len(distinct) == 1:
+                        self.assertEqual(got, next(iter(distinct)), (name, rout, idx))
                     else:
-                        self.assertIsNone(got, (name, rout, i))
+                        self.assertIsNone(got, (name, rout, idx))
         self.assertGreater(checked, 0)
 
 
@@ -916,6 +1060,186 @@ class TestDimMapValidator(unittest.TestCase):
             self.assertEqual(
                 issues, [], f"{name}: dim-map mismatches {issues[:4]}")
         self.assertTrue(seen, "no snapshots present")
+
+    def test_symbolic_operand_preserves_slots_and_checks_sympy_integers(self):
+        """A 3-operand node whose operand 1 has a symbolic extent must keep
+        operand 2 at index 2 (not shift it down to index 1), and `sympy.Integer`
+        extents must still be checked rather than erased to None."""
+        import sympy as sp
+        from types import SimpleNamespace
+        from backend.arch.eval.projection.result import NodeReport
+        from backend.arch.ops import OP_REGISTRY
+        from backend.arch.validate._shapes import run_dim_map_consistency_check
+
+        s_kv = sp.Symbol("s_kv")
+
+        def _report(ins, out):
+            nr = NodeReport(
+                name="qk_score",
+                op="dsa_attention_score",
+                flops=0,
+                params=0,
+                declaration=OP_REGISTRY["dsa_attention_score"],
+                shape_in=ins,
+                shape_out=out,
+            )
+            return [("blk", 1, SimpleNamespace(nodes=[nr]))]
+
+        # Valid 3-operand score with symbolic K sequence length -> clean.
+        valid_ins = [[1, 64, 7, 576], [1, 1, s_kv, 576], [1, 7, 2048]]
+        self.assertEqual(
+            run_dim_map_consistency_check(
+                None, _report(valid_ins, [1, 64, 7, 2048])),
+            [],
+        )
+
+        # Mutate operand 2 to rank 2 -> refused on INPUT 2 (not shifted to 1).
+        bad_sel_ins = [[1, 64, 7, 576], [1, 1, s_kv, 576], [1, 2048]]
+        (finding,) = run_dim_map_consistency_check(
+            None, _report(bad_sel_ins, [1, 64, 7, 2048]))
+        self.assertEqual(finding.kind, "edge_rank_mismatch")
+        self.assertIn("input 2 has rank 2", finding.detail)
+
+        # Mutate concrete axis using sympy.Integer -> still caught as
+        # dim_map_mismatch (sympy.Integer is NOT a Python int subclass).
+        bad_q_sympy = [
+            [sp.Integer(1), sp.Integer(64), sp.Integer(9), sp.Integer(576)],
+            [1, 1, s_kv, 576],
+            [1, 7, 2048],
+        ]
+        (dim_finding,) = run_dim_map_consistency_check(
+            None, _report(bad_q_sympy, [1, 64, 7, 2048]))
+        self.assertEqual(dim_finding.kind, "dim_map_mismatch")
+        self.assertIn("in[0][2]=9 != out=7", dim_finding.detail)
+
+    def test_symbolic_broadcast_accepts_valid_and_refuses_mutated_concrete_axis(self):
+        """Symbolic axes in a broadcast op must stay symbolic (never erased
+        to None with a whole-node bypass) so concrete axis mismatches are
+        still refused."""
+        import sympy as sp
+        from types import SimpleNamespace
+        from backend.arch.eval.projection.result import NodeReport
+        from backend.arch.ops import OP_REGISTRY
+        from backend.arch.validate._shapes import run_dim_map_consistency_check
+
+        s_ctx = sp.Symbol("s_ctx")
+
+        def _broadcast_report(ins, out):
+            nr = NodeReport(
+                name="resid",
+                op="add",
+                flops=0,
+                params=0,
+                declaration=OP_REGISTRY["add"],
+                shape_in=ins,
+                shape_out=out,
+            )
+            return [("blk", 1, SimpleNamespace(nodes=[nr]))]
+
+        # Valid trailing broadcast with symbolic s_ctx -> clean.
+        self.assertEqual(
+            run_dim_map_consistency_check(
+                None, _broadcast_report([[1, s_ctx, 512], [512]], [1, s_ctx, 512])),
+            [],
+        )
+        # Negative mutation 1: incompatible concrete trailing dim [512] vs [256].
+        (bad_in,) = run_dim_map_consistency_check(
+            None, _broadcast_report([[1, s_ctx, 512], [256]], [1, s_ctx, 512]))
+        self.assertEqual(bad_in.kind, "dim_map_mismatch")
+        self.assertIn("512", bad_in.detail)
+        self.assertIn("256", bad_in.detail)
+
+        # Negative mutation 2: output concrete axis disagrees with broadcast result.
+        (bad_out,) = run_dim_map_consistency_check(
+            None, _broadcast_report([[1, s_ctx, 512], [512]], [1, s_ctx, 256]))
+        self.assertEqual(bad_out.kind, "dim_map_mismatch")
+        self.assertIn("broadcast output", bad_out.detail)
+
+    def test_custom_op_checked_via_materialized_declaration(self):
+        """`run_dim_map_consistency_check` consumes `NodeReport.declaration`
+        for `CustomOpSpec` just like `OpSpec`: exact-rank custom ops check
+        ranks without AttributeError on `spec.name`, and broadcast custom ops
+        validate broadcast extents."""
+        from dataclasses import replace
+        from types import SimpleNamespace
+        from backend.arch.eval.projection import project_model
+        from backend.arch.loader import SpecLoader
+        from backend.arch.schema import (
+            ArchSpec, BlockGraph, CustomOpSpec, GraphNode, ModelLayer,
+        )
+        from backend.arch.validate._shapes import run_dim_map_consistency_check
+
+        exact_op = CustomOpSpec(
+            signature={
+                "a": ["B", "s_ctx", "d_model"],
+                "b": ["B", "s_ctx", "d_model"],
+            },
+            shape_kind="preserve",
+            input_rank_is_exact=True,
+            couples_on=[],
+            description="test exact-rank custom op",
+        )
+        bcast_op = CustomOpSpec(
+            signature={
+                "x": ["B", "s_ctx", "d_model"],
+                "scale": ["B", "s_ctx", "d_model"],
+            },
+            shape_kind="broadcast",
+            couples_on=[],
+            description="test broadcast custom op",
+        )
+        spec = ArchSpec(
+            name="custom_dimmap_test",
+            model_inputs={"input_ids": {"kind": "tokens"}},
+            dims={"d_model": "config.hidden_size", "n_vocab": "32"},
+            custom_ops={"exact_mix": exact_op, "bcast_scale": bcast_op},
+            blocks={
+                "blk": BlockGraph(
+                    graph={
+                        "y": GraphNode(op="exact_mix", inputs=["x", "x"]),
+                        "s": GraphNode(op="parameter_vector", inputs=[],
+                                       dims={"dim": "d_model"}),
+                        "z": GraphNode(op="bcast_scale", inputs=["y", "s"]),
+                    },
+                    outputs=["z"],
+                ),
+            },
+            model=[
+                ModelLayer(name="embed", op="embedding", inputs=["input_ids"],
+                           boundary_role="input_embedding",
+                           dims={"n_vocab": "n_vocab", "d_model": "d_model"}),
+                ModelLayer(name="layers", template="blk", repeat="1",
+                           inputs=["embed"]),
+            ],
+        )
+        resolved = SpecLoader().resolve(
+            spec, {"hidden_size": 16, "torch_dtype": "bfloat16"})
+        report = project_model(resolved, batch=1, input_tokens=4)
+        self.assertEqual(
+            run_dim_map_consistency_check(resolved, report.block_results), [])
+
+        # Find the real projected `NodeReport` leaves (carrying real
+        # `CustomOpSpec` on `nr.declaration`).
+        leaves = {nr.name: nr for _t, _c, br in report.block_results for nr in br.nodes}
+        self.assertIs(leaves["y"].declaration, exact_op)
+        self.assertIs(leaves["z"].declaration, bcast_op)
+
+        # Negative mutation 1: wrong rank on exact_mix input 1 -> edge_rank_mismatch
+        # naming `exact_mix` (no AttributeError on CustomOpSpec lacking `.name`).
+        bad_rank_y = replace(leaves["y"], shape_in=[[1, 4, 16], [1, 16]])
+        findings = run_dim_map_consistency_check(
+            resolved, [("blk", 1, SimpleNamespace(nodes=[bad_rank_y]))])
+        edge_findings = [f for f in findings if f.kind == "edge_rank_mismatch"]
+        self.assertEqual(len(edge_findings), 1)
+        self.assertIn("exact_mix input 1 has rank 2", edge_findings[0].detail)
+
+        # Negative mutation 2: incompatible broadcast on bcast_scale -> dim_map_mismatch.
+        bad_bcast_z = replace(leaves["z"], shape_in=[[1, 4, 16], [8]])
+        (bcast_finding,) = run_dim_map_consistency_check(
+            resolved, [("blk", 1, SimpleNamespace(nodes=[bad_bcast_z]))])
+        self.assertEqual(bcast_finding.kind, "dim_map_mismatch")
+        self.assertIn("16", bcast_finding.detail)
+        self.assertIn("8", bcast_finding.detail)
 
 
 class TestDimThroughAuthoredShape(unittest.TestCase):

@@ -35,8 +35,8 @@ from backend.arch import dims
 from backend.arch.axis_propagation import (ROW_SCATTER_AXES,
                                           SPATIAL_MERGE_AXES,
                                           VIEW_MERGE_AXES, dim_map,
-                                          signature_for,
-                                          signature_for_before_walk)
+                                          operand_labels_before_walk,
+                                          signature_for)
 from backend.arch.op_names import membership_is, must_cover, op_keyed
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.ops_base import AXIS_USE_RECURRENT
@@ -530,10 +530,11 @@ def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
     softmax handed it.
 
     The question is about the op's DECLARED shape — the plan reads it before
-    the walk, where no operand has arrived yet — so `signature_for_before_walk`
-    answers only when every fitting form agrees on `input_index`, and refuses
-    otherwise (a score op's selection at operand 2 comes at two ranks under
-    one output rank, so reading operand 2 before the walk returns `None`).
+    the walk, where no operand has arrived yet — so
+    `operand_labels_before_walk` returns ONLY `input_index`'s labels when
+    every fitting form agrees on it, and refuses otherwise (a score op's
+    selection at operand 2 comes at two ranks under one output rank, so
+    reading operand 2 before the walk returns `None`).
     """
     uses = AXIS_USE.get(node.op or "")
     if not uses or not any(use.plan == plan for use in uses.values()):
@@ -541,11 +542,10 @@ def plan_seam(node: Any, input_index: int, plan: str) -> Optional[Seam]:
     spec = OP_REGISTRY.get(node.op)
     if spec is None or not spec.shape_out:
         return None
-    sig = signature_for_before_walk(
-        spec, node, len(spec.shape_out), reads=(input_index,))
-    if sig is None or not 0 <= input_index < len(sig.ins):
+    labels = operand_labels_before_walk(
+        spec, node, len(spec.shape_out), input_index)
+    if labels is None:
         return None
-    labels = sig.ins[input_index]
     heads = [axis for axis, label in enumerate(labels)
              if axis_kind(label) == "head_count"]
     rows = [axis for axis, label in enumerate(labels)

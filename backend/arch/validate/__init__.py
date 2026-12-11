@@ -29,6 +29,7 @@ from ._matching import (
     spec_vs_tensors_check,
 )
 from ._orchestrator import INFRASTRUCTURE, validate
+from ._shapes import iter_dim_map_leaves
 from ._type_contracts import (
     check_field_contracts,
     run_type_contract_checks,
@@ -42,6 +43,7 @@ __all__ = [
     "_flatten_block_nodes",
     "bind_leaves_to_hf",
     "check_field_contracts",
+    "iter_dim_map_leaves",
     "run_module_exec_checks",
     "run_type_contract_checks",
     "spec_vs_tensors_check",

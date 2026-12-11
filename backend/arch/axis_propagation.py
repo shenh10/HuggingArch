@@ -95,10 +95,16 @@ def _input_rank(node, input_index: int,
     return None
 
 
-def _node_in_ranks(node) -> Optional[Tuple[int, ...]]:
-    """Input ranks carried on `node.inputs_obj` (checking mode), or None if
-    any wired operand has no resolved shape on its source."""
+def _node_in_ranks(node, spec=None) -> Optional[Tuple[int, ...]]:
+    """Input ranks carried on `node.inputs_obj` (checking mode), or None when
+    arriving operand shapes are unavailable.
+
+    An unwired node (`inputs_obj` empty) carries no arriving ranks unless the
+    op itself is a zero-arity `ShapeKind.SOURCE`; otherwise returning `()`
+    would pass empty `in_ranks` into `signature_for`."""
     refs = tuple(node.inputs_obj or ())
+    if not refs:
+        return () if _shape_kind(spec) is ShapeKind.SOURCE else None
     ranks = tuple(_input_rank(node, index) for index in range(len(refs)))
     if any(rank is None for rank in ranks):
         return None
@@ -513,17 +519,23 @@ def signature_for(spec, node, rank_out: Optional[int],
 
     `in_ranks` is required and non-None: a caller that holds arriving operand
     ranks hands them over here. A caller running BEFORE the walk — where no
-    operands have arrived yet — calls `signature_for_before_walk(...,
-    reads=...)` instead, which refuses whenever fitting forms disagree on a
-    position it reads rather than letting the first-declared form win.
+    operands have arrived yet — calls `operand_labels_before_walk` (for a
+    single operand's labels) or `agreed_signature_before_walk` (when every
+    fitting form must agree on the full signature) instead, rather than
+    letting the first-declared form win.
     """
     if in_ranks is None:
         raise TypeError(
             "signature_for requires arriving operand ranks (`in_ranks`); "
-            "use signature_for_before_walk before the walk")
+            "use operand_labels_before_walk or agreed_signature_before_walk "
+            "before the walk")
     if rank_out is None:
         return None
     wired = tuple(in_ranks)
+    if not wired and _shape_kind(spec) is not ShapeKind.SOURCE:
+        # Empty `in_ranks` on a non-source op is not a wired call; refuse
+        # rather than falling through to a first-declared form.
+        return None
     fitting = []
     for sig in _fitting_signatures(spec, node, rank_out):
         if len(sig.ins) == len(wired) and all(
@@ -534,50 +546,98 @@ def signature_for(spec, node, rank_out: Optional[int],
     for counts, sig in fitting:
         if counts:
             return sig
-    return fitting[0][1] if fitting else None
+    return fitting[0][1] if len(fitting) == 1 else None
 
 
-def signature_for_before_walk(spec, node, rank_out: Optional[int], *,
-                              reads: Tuple[int, ...]
-                              ) -> Optional[IndexSignature]:
-    """Derive the signature before the walk, where no arriving operand ranks
-    exist yet, restricted to the operand positions `reads` the caller inspects.
+def _before_walk_pool(spec, node, rank_out: int) -> List[IndexSignature]:
+    """Fitting declared forms narrowed by wired operand count when wired."""
+    fitting = _fitting_signatures(spec, node, rank_out)
+    if not fitting:
+        return []
+    count = len(tuple(node.inputs_obj or ()))
+    if count > 0:
+        by_arity = [sig for sig in fitting if len(sig.ins) == count]
+        if by_arity:
+            return by_arity
+    return fitting
 
-    Returns a signature only when EVERY declared form that fits `rank_out`
-    (narrowed to the node's wired operand count when any form matches it)
-    agrees on the output half and on every operand position in `reads`, and
-    each position in `reads` exists on that signature. When two fitting forms
-    disagree on a position the caller reads — `attention_score` and
-    `dsa_attention_score` declare two selection shapes at operand 2 under one
-    output rank — this returns `None` rather than letting the first-declared
-    form win.
+
+def operand_labels_before_walk(spec, node, rank_out: Optional[int],
+                               input_index: int
+                               ) -> Optional[Tuple[str, ...]]:
+    """Declared axis labels for one operand BEFORE the walk, where no arriving
+    operand ranks exist yet.
+
+    Returns ONLY that operand's `Tuple[str, ...]` — never a full
+    `IndexSignature` that could leak unagreed sibling operands — and only when
+    every fitting form (narrowed to the node's wired operand count when wired)
+    carries `input_index` with identical labels. When fitting forms disagree
+    on `input_index` (e.g. `attention_score` / `dsa_attention_score` operand 2
+    declares two selection ranks under one output rank), returns `None` rather
+    than letting the first-declared form win.
+    """
+    if rank_out is None or input_index < 0:
+        return None
+    pool = _before_walk_pool(spec, node, rank_out)
+    if not pool:
+        return None
+    if any(input_index >= len(sig.ins) for sig in pool):
+        return None
+    first = pool[0].ins[input_index]
+    if any(sig.ins[input_index] != first for sig in pool[1:]):
+        return None
+    return first
+
+
+def agreed_signature_before_walk(spec, node, rank_out: Optional[int]
+                                 ) -> Optional[IndexSignature]:
+    """Full `IndexSignature` BEFORE the walk, only when EVERY fitting form
+    (narrowed to the node's wired operand count when wired) agrees on every
+    operand and the entire output half.
+
+    Constructively safe: any caller inspecting `sig.positions(...)`,
+    `sig.consumed()`, `sig.ins`, or `sig.out` receives a signature only when
+    every fitting candidate is identical across all slots; any disagreement
+    returns `None` rather than letting the first-declared form win.
     """
     if rank_out is None:
         return None
-    fitting = _fitting_signatures(spec, node, rank_out)
-    if not fitting:
+    pool = _before_walk_pool(spec, node, rank_out)
+    if not pool:
         return None
-    count = len(tuple(node.inputs_obj or ()))
-    by_arity = [sig for sig in fitting if len(sig.ins) == count]
-    pool = by_arity or fitting
+    first = pool[0]
+    if any(other != first for other in pool[1:]):
+        return None
+    return first
 
-    def _agreed(sig: IndexSignature):
-        return (
-            sig.out,
-            sig.concat,
-            sig.selects,
-            sig.sizes,
-            sig.products,
-            tuple(sig.ins[i] if 0 <= i < len(sig.ins) else None
-                  for i in reads),
-        )
 
-    first = _agreed(pool[0])
-    if any(_agreed(other) != first for other in pool[1:]):
-        return None
-    if any(not 0 <= i < len(pool[0].ins) for i in reads):
-        return None
-    return pool[0]
+def _uses_template_signature(spec) -> bool:
+    """Whether `dim_map` resolves this op through `signature_for` rather than
+    an explicit `_EXPLICIT_DM` handler or broadcast axis matching."""
+    if isinstance(spec, OpSpec) and spec.name in _EXPLICIT_DM:
+        return False
+    return _shape_kind(spec) is not ShapeKind.BROADCAST
+
+
+def template_refused(op, node, rank_out: Optional[int],
+                     in_ranks: Optional[Tuple[int, ...]]) -> bool:
+    """Whether a registered primitive's declared templates refuse this node.
+
+    Single authoritative predicate for the P7 index-signature refusal pin,
+    sharing `_uses_template_signature` and `signature_for` with `dim_map`.
+    Ops handled outside template signatures (`_EXPLICIT_DM`, `BROADCAST`) and
+    non-registry ops are not template refusals; any other `OpSpec` at a known
+    `rank_out` is refused iff `in_ranks` is unavailable or `signature_for`
+    returns `None`.
+    """
+    spec = _lookup(op)
+    if not isinstance(spec, OpSpec) or rank_out is None:
+        return False
+    if not _uses_template_signature(spec):
+        return False
+    if in_ranks is None:
+        return True
+    return signature_for(spec, node, rank_out, in_ranks) is None
 
 
 def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
@@ -970,11 +1030,10 @@ def _derive_dim_map(
     # and gives cross-input identity for free, which the dispatch cannot. Falls
     # through when the templates do not fit, because a signature that does not
     # fit is not evidence.
-    sig = (signature_for(spec, node, rout, in_ranks)
-           if in_ranks is not None
-           else signature_for_before_walk(
-               spec, node, rout,
-               reads=tuple(range(len(tuple(node.inputs_obj or ()))))))
+    # Checking mode never falls back to pre-walk queries: without concrete
+    # arriving ranks, the signature path declines and leaves `sig = None`
+    # rather than conflicting with multi-wired single-declared ops (`permute`).
+    sig = signature_for(spec, node, rout, in_ranks) if in_ranks is not None else None
     if sig is not None:
         return dim_map_from_signature(sig)
 
@@ -1084,7 +1143,7 @@ def dim_map(op, node, *,
     if in_ranks is None and in_shapes is not None:
         in_ranks = tuple(len(s) if s else 0 for s in in_shapes)
     if in_ranks is None:
-        in_ranks = _node_in_ranks(node)
+        in_ranks = _node_in_ranks(node, spec)
     rout = _rank_out(node)
     if rout is None:
         rout = rank_out(op, node, in_ranks or ())
@@ -1282,7 +1341,8 @@ def _scaled_extent(src: DimSource, in_shapes, dims) -> Any:
 
 
 def edge_consistency_errors(op, node, in_shapes,
-                            rank_out: Optional[int]) -> List[str]:
+                            rank_out: Optional[int],
+                            *, op_name: Optional[str] = None) -> List[str]:
     """Connectivity check: for a RANK-SENSITIVE op (one whose logic reads
     specific axis positions — the EXPLICIT attention / CONTRACT families), each
     wired input must arrive at the rank the op declares FOR THAT OPERAND. A
@@ -1322,13 +1382,18 @@ def edge_consistency_errors(op, node, in_shapes,
         return []
     in_ranks = tuple(len(shape) for shape in in_shapes)
     sig = signature_for(spec, node, rank_out, in_ranks)
+    label = (
+        op_name
+        or (spec.name if isinstance(spec, OpSpec) else None)
+        or (op if isinstance(op, str) else "custom_op")
+    )
     if sig is None:
-        return [f"{spec.name} is wired with {len(in_ranks)} inputs at ranks "
+        return [f"{label} is wired with {len(in_ranks)} inputs at ranks "
                 f"{list(in_ranks)} under an output of rank {rank_out}, which "
                 f"no form the op declares describes (mis-wired edge / missing "
                 f"reshape)"]
     return [
-        f"{spec.name} input {index} has rank {len(in_shapes[index])}, op "
+        f"{label} input {index} has rank {len(in_shapes[index])}, op "
         f"expects {len(template)} (mis-wired edge / missing reshape)"
         for index, template in enumerate(sig.ins)
         if index < len(in_shapes) and len(in_shapes[index]) != len(template)
@@ -1375,17 +1440,25 @@ def shape_consistency_errors(op, node, in_shapes, out_shape) -> List[str]:
     cannot exceed its input extent. `new` / `concat` are skipped."""
     spec = _lookup(op)
     if spec is not None and _shape_kind(spec) is ShapeKind.BROADCAST:
+        from backend.arch.eval.dim import value_of
         from backend.arch.ops import elementwise_broadcast_shape
-        if any(x is None for s in (*in_shapes, out_shape) for x in s):
-            return []
         try:
             expected = elementwise_broadcast_shape(in_shapes)
         except ValueError as error:
             return [str(error)]
-        return ([] if expected == tuple(out_shape) else [
-            f"broadcast output {tuple(out_shape)} != expected {expected}"
-        ])
-    dm = dim_map(op, node)
+        if (expected is None
+                or len(expected) != len(out_shape)
+                or any(value_of(e) != value_of(o)
+                       for e, o in zip(expected, out_shape, strict=True))):
+            return [
+                f"broadcast output {tuple(out_shape)} != expected {expected}"
+            ]
+        return []
+    dm = dim_map(
+        op, node,
+        in_ranks=tuple(len(s) for s in in_shapes),
+        in_shapes=in_shapes,
+    )
     if dm is None:
         return []
     errs: List[str] = []

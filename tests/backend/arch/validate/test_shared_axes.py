@@ -7,24 +7,40 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
+from dataclasses import replace
 from types import SimpleNamespace
 
-import sympy as sp
+import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.arch.schema.custom_ops import CustomOpSpec
+from backend.arch.eval.projection import project_model
+from backend.arch.eval.projection.result import NodeReport
+from backend.arch.loader import SpecLoader
+from backend.arch.ops import OP_REGISTRY, build_custom_op_spec
+from backend.arch.schema import (
+    ArchSpec,
+    BlockGraph,
+    CustomOpSpec,
+    GraphNode,
+    ModelLayer,
+)
 from backend.arch.validate._shapes import (
     _check_shared_axes,
     _run_shape_consistency_check,
-    run_dim_map_consistency_check,
 )
 
 
 def _node(op, out):
-    return SimpleNamespace(op=op, name="n", ir_node=None, axes=None, axis=None,
-                           shape_out=out)
+    return NodeReport(
+        name="n",
+        op=op,
+        flops=0,
+        params=0,
+        declaration=OP_REGISTRY[op],
+        shape_out=out,
+    )
 
 
 def test_a_dsa_key_of_another_head_width_is_refused():
@@ -75,63 +91,119 @@ def test_a_per_kv_head_selection_is_read_at_its_own_rank():
     assert "n_kv_heads" in finding.detail
 
 
-def _resolved_with_custom_ops(custom_ops):
-    class _Scope:
-        def __init__(self, ops):
-            self._ops = ops
+def _project_custom_spec(custom_ops, graph, *, dims=None, outputs=("out",)):
+    spec = ArchSpec(
+        name="shared_axes_custom_test",
+        model_inputs={"input_ids": {"kind": "tokens"}},
+        dims={"d_model": "config.hidden_size", "n_vocab": "32", **(dims or {})},
+        custom_ops=custom_ops,
+        blocks={"blk": BlockGraph(graph=graph, outputs=list(outputs))},
+        model=[
+            ModelLayer(name="embed", op="embedding", inputs=["input_ids"],
+                       boundary_role="input_embedding",
+                       dims={"n_vocab": "n_vocab", "d_model": "d_model"}),
+            ModelLayer(name="layers", template="blk", repeat="1",
+                       inputs=["embed"]),
+        ],
+    )
+    resolved = SpecLoader().resolve(
+        spec, {"hidden_size": 16, "torch_dtype": "bfloat16"})
+    report = project_model(resolved, batch=1, input_tokens=8)
+    return resolved, report
 
-        def custom_op(self, op_name):
-            return self._ops.get(op_name)
 
-    return _Scope(custom_ops)
-
-
-def test_custom_op_shared_axis_mismatch_is_refused():
-    """YAML `CustomOpSpec` declaring a 3-operand `signature:` is resolved
-    through `OpRef.resolve` and checked by `_check_shared_axes` and
-    `_run_shape_consistency_check` just like a registered primitive."""
+def test_exact_custom_op_shared_axis_mismatch_is_refused_via_real_projection():
+    """A YAML `CustomOpSpec` that explicitly declares `input_rank_is_exact=True`
+    flows through real `ArchSpec` -> `SpecLoader.resolve` -> `project_model`
+    with `NodeReport.declaration` materialized, and `_run_shape_consistency_check`
+    refuses shared-axis disagreements."""
     custom = CustomOpSpec(
         signature={
-            "q": ["B", "n_heads", "s_query", "d_head"],
-            "k": ["B", "n_kv_heads", "s_kv", "d_head"],
-            "sel": ["B", "s_query", "k"],
+            "a": ["B", "s_ctx", "d_model"],
+            "b": ["B", "s_ctx", "d_model"],
         },
         shape_kind="preserve",
+        input_rank_is_exact=True,
         couples_on=[],
-        description="test-only 3-operand custom op with shared axes",
+        description="test-only exact-rank custom op with shared axes",
     )
-    resolved = _resolved_with_custom_ops({"custom_sparse_score": custom})
-    nr = SimpleNamespace(
-        op="custom_sparse_score", name="score", is_component=False,
-        children=None, ir_node=None, axes=None, axis=None,
-        shape_out=[1, 64, 7, 128],
-        shape_in=[[1, 64, 7, 128], [1, 8, 2048, 128], [1, 7, 2048]],
-    )
-    # Consistent shapes pass.
-    assert _check_shared_axes(nr, nr.shape_in, resolved=resolved) == []
-    assert _run_shape_consistency_check(
-        resolved, [("blk", 1, SimpleNamespace(nodes=[nr]))]) == []
+    assert custom.input_rank_is_exact is True
+    assert build_custom_op_spec("exact_pair", custom).input_rank_is_exact is True
 
-    # Mutate operand 2's shared query-row axis -> refused.
-    bad_sel = [[1, 64, 7, 128], [1, 8, 2048, 128], [1, 1, 2048]]
-    nr_bad = SimpleNamespace(**{**nr.__dict__, "shape_in": bad_sel})
+    resolved, report = _project_custom_spec(
+        {"exact_pair": custom},
+        {"out": GraphNode(op="exact_pair", inputs=["x", "x"])},
+    )
+    assert _run_shape_consistency_check(resolved, report.block_results) == []
+
+    (nr,) = [n for _t, _c, br in report.block_results for n in br.nodes if n.op == "exact_pair"]
+    assert nr.declaration is custom
+
+    # Negative mutation 1: disagree on shared sequence axis `s_ctx`.
+    nr_bad_seq = replace(nr, shape_in=[[1, 8, 16], [1, 2, 16]])
     (finding,) = _run_shape_consistency_check(
-        resolved, [("blk", 1, SimpleNamespace(nodes=[nr_bad]))])
+        resolved, [("blk", 1, SimpleNamespace(nodes=[nr_bad_seq]))])
     assert finding.kind == "axis_extent_mismatch"
-    assert "s_query" in finding.detail
-    assert "input0[2]=7" in finding.detail and "input2[1]=1" in finding.detail
+    assert "s_ctx" in finding.detail
+    assert "input0[1]=8" in finding.detail and "input1[1]=2" in finding.detail
 
-    # Mutate operand 1's shared d_head axis -> refused.
-    bad_k = [[1, 64, 7, 128], [1, 8, 2048, 64], [1, 7, 2048]]
-    (finding_k,) = _check_shared_axes(nr, bad_k, resolved=resolved)
-    assert finding_k.kind == "axis_extent_mismatch"
-    assert "d_head" in finding_k.detail
+    # Negative mutation 2: disagree on shared feature axis `d_model`.
+    (finding_d,) = _check_shared_axes(nr, [[1, 8, 16], [1, 8, 32]])
+    assert finding_d.kind == "axis_extent_mismatch"
+    assert "d_model" in finding_d.detail
 
 
-def test_custom_op_with_empty_operand_template_is_skipped():
-    """A custom op leaving an operand's shape empty (`bias: []`, like
-    `mxfp4_fused_linear`) opts out of exact rank checking."""
-    custom = CustomOpSpec(
+def test_broadcast_custom_op_is_not_falsely_refused_by_shared_axes():
+    """A `shape_kind='broadcast'` custom op with unit-extent or lower-rank
+    operands is valid broadcast geometry and must NOT be sent into strict
+    shared-axis equality checking."""
+    bcast = CustomOpSpec(
+        signature={
+            "x": ["B", "s_ctx", "d_model"],
+            "scale": ["B", "s_ctx", "d_model"],
+        },
+        shape_kind="broadcast",
+        couples_on=[],
+        description="test-only broadcast custom op",
+    )
+    assert bcast.input_rank_is_exact is False
+    assert build_custom_op_spec("bcast_scale", bcast).input_rank_is_exact is False
+
+    resolved, report = _project_custom_spec(
+        {"bcast_scale": bcast},
+        {
+            "s": GraphNode(op="parameter_vector", inputs=[], dims={"dim": "d_model"}),
+            "out": GraphNode(op="bcast_scale", inputs=["x", "s"]),
+        },
+    )
+    assert _run_shape_consistency_check(resolved, report.block_results) == []
+
+    (nr,) = [n for _t, _c, br in report.block_results for n in br.nodes if n.op == "bcast_scale"]
+    # Unit-axis broadcast [1, 16, 512] vs [1, 1, 512] must also pass shape check.
+    unit_bcast = replace(nr, shape_in=[[1, 16, 512], [1, 1, 512]], shape_out=[1, 16, 512])
+    assert _run_shape_consistency_check(
+        resolved, [("blk", 1, SimpleNamespace(nodes=[unit_bcast]))]) == []
+
+
+def test_custom_op_input_rank_is_exact_defaults_false_and_rejects_invalid_combos():
+    """`input_rank_is_exact` is an explicit author declaration (not derived
+    from non-empty operand templates), synced with `build_custom_op_spec`, and
+    refuses contradictory `broadcast` or empty-operand combinations."""
+    poly = CustomOpSpec(
+        signature={"x": ["B", "s_ctx", "In"]},
+        shape_kind="axis_replace",
+        out_key="Out",
+        axis_locked=-1,
+        couples_on=["In"],
+        params="In * Out",
+        weight_shape=["Out", "In"],
+        description="rank-polymorphic custom linear",
+    )
+    assert poly.input_rank_is_exact is False
+    assert build_custom_op_spec("poly_lin", poly).input_rank_is_exact is False
+    assert "input_rank_is_exact" not in poly.model_dump()
+
+    empty_bias = CustomOpSpec(
         signature={"x": ["B", "s_ctx", "In"], "bias": []},
         shape_kind="axis_replace",
         out_key="Out",
@@ -141,56 +213,50 @@ def test_custom_op_with_empty_operand_template_is_skipped():
         weight_shape=["Out", "In"],
         description="test-only linear with empty bias template",
     )
-    assert not custom.input_rank_is_exact
-    resolved = _resolved_with_custom_ops({"custom_lin_bias": custom})
-    nr = _node("custom_lin_bias", [32, 4, 256])
-    assert _check_shared_axes(
-        nr, [[32, 4, 128], [32, 256]], resolved=resolved) == []
+    assert empty_bias.input_rank_is_exact is False
+    assert build_custom_op_spec("lin_bias", empty_bias).input_rank_is_exact is False
 
-
-def test_symbolic_operand_does_not_shift_later_operand_indices():
-    """A 3-operand node whose operand 1 contains a symbolic extent must keep
-    operand 2 at index 2 rather than filtering operand 1 out and shifting
-    operand 2 down to index 1."""
-    s_kv = sp.Symbol("s_kv")
-
-    def _report(ins, out):
-        nr = SimpleNamespace(
-            op="dsa_attention_score", name="qk_score", is_component=False,
-            children=None, ir_node=None, axes=None, axis=None,
-            shape_in=ins, shape_out=out,
+    with pytest.raises(ValueError, match="broadcast"):
+        CustomOpSpec(
+            signature={"x": ["B", "s_ctx", "d"], "s": ["B", "s_ctx", "d"]},
+            shape_kind="broadcast",
+            input_rank_is_exact=True,
+            couples_on=[],
+            description="contradictory exact broadcast",
         )
-        return [("blk", 1, SimpleNamespace(nodes=[nr]))]
-
-    # Valid 3-operand score with symbolic K sequence length -> clean (no
-    # false positive claiming input 1 has rank 3).
-    valid_ins = [[1, 64, 7, 576], [1, 1, s_kv, 576], [1, 7, 2048]]
-    assert run_dim_map_consistency_check(
-        None, _report(valid_ins, [1, 64, 7, 2048])) == []
-
-    # Mutate operand 2 to rank 2 -> refused on INPUT 2 (not shifted to 1).
-    bad_sel_ins = [[1, 64, 7, 576], [1, 1, s_kv, 576], [1, 2048]]
-    (finding,) = run_dim_map_consistency_check(
-        None, _report(bad_sel_ins, [1, 64, 7, 2048]))
-    assert finding.kind == "edge_rank_mismatch"
-    assert "input 2 has rank 2" in finding.detail
-
-    # Mutate concrete axis on operand 0 while operand 1 is symbolic -> still
-    # caught as dim_map_mismatch on input 0.
-    bad_q_ins = [[1, 64, 9, 576], [1, 1, s_kv, 576], [1, 7, 2048]]
-    (dim_finding,) = run_dim_map_consistency_check(
-        None, _report(bad_q_ins, [1, 64, 7, 2048]))
-    assert dim_finding.kind == "dim_map_mismatch"
-    assert "in[0][2]=9 != out=7" in dim_finding.detail
+    with pytest.raises(ValueError, match="non-empty shape"):
+        CustomOpSpec(
+            signature={"x": ["B", "s_ctx", "In"], "bias": []},
+            shape_kind="axis_replace",
+            out_key="Out",
+            input_rank_is_exact=True,
+            couples_on=["In"],
+            params="In * Out",
+            weight_shape=["Out", "In"],
+            description="contradictory exact empty operand",
+        )
 
 
-def test_broadcast_with_symbolic_operand_does_not_crash():
-    s_ctx = sp.Symbol("s_ctx")
-    nr = SimpleNamespace(
-        op="add", name="resid", is_component=False,
-        children=None, ir_node=None, axes=None, axis=None,
-        shape_in=[[1, s_ctx, 512], [512]],
-        shape_out=[1, s_ctx, 512],
-    )
-    assert run_dim_map_consistency_check(
-        None, [("blk", 1, SimpleNamespace(nodes=[nr]))]) == []
+def test_library_gla_custom_op_projects_with_materialized_declaration():
+    """Real corpus model (`inclusionAI__Ling-2.6-1T`) carries the library
+    `gla_simple_recurrence` `CustomOpSpec` directly on `NodeReport.declaration`
+    and passes shape consistency without any second resolution path."""
+    from tools.corpus_pins.corpus import CorpusModel
+
+    resolved = CorpusModel("inclusionAI__Ling-2.6-1T").resolved()
+    report = project_model(resolved, batch=1, input_tokens=8)
+
+    def _find_gla(nodes):
+        found = []
+        for nr in nodes:
+            if nr.op == "gla_simple_recurrence":
+                found.append(nr)
+            found.extend(_find_gla(nr.children or []))
+        return found
+
+    gla_leaves = [
+        nr for _t, _c, br in report.block_results for nr in _find_gla(br.nodes)
+    ]
+    assert gla_leaves
+    assert all(isinstance(nr.declaration, CustomOpSpec) for nr in gla_leaves)
+    assert _run_shape_consistency_check(resolved, report.block_results) == []

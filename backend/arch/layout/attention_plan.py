@@ -6,7 +6,11 @@ from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tupl
 
 import sympy as sp
 
-from backend.arch.axis_propagation import dim_map, signature_for_before_walk
+from backend.arch.axis_propagation import (
+    agreed_signature_before_walk,
+    dim_map,
+    operand_labels_before_walk,
+)
 from backend.arch.eval.dim import (Dim, common_divisor, equal, expr_of,
                                    require_multiple, value_of)
 from backend.arch.eval.transition import KernelGeometry
@@ -256,35 +260,35 @@ def _sequence_axis(spec: Any, node: Any,
     as a sequence; batch, head-count, and feature axes are the other kinds.
     """
     # The plan runs before the walk, where arriving operand ranks do not exist
-    # yet. `signature_for_before_walk` answers only when every fitting form
-    # agrees on `input_index`, and refuses otherwise.
-    signature = signature_for_before_walk(
-        spec, node, len(spec.shape_out or ()), reads=(input_index,))
-    if signature is None or input_index >= len(signature.ins):
+    # yet. `operand_labels_before_walk` returns ONLY `input_index`'s labels
+    # and refuses whenever fitting forms disagree on that operand.
+    labels = operand_labels_before_walk(
+        spec, node, len(spec.shape_out or ()), input_index)
+    if labels is None:
         return None
     found = [
-        axis for axis, label in enumerate(signature.ins[input_index])
+        axis for axis, label in enumerate(labels)
         if axis_kind(label) == "sequence"
     ]
-    return (found[0], len(signature.ins[input_index])) if len(found) == 1 else None
+    return (found[0], len(labels)) if len(found) == 1 else None
 
 
 def _head_axis(spec: Any, node: Any,
                input_index: int) -> Optional[Tuple[int, int, str]]:
     """The operand's head axis and the extent the node's frame binds it to
     (`SpecIRNode.bound`): this runs before the walk."""
-    signature = signature_for_before_walk(
-        spec, node, len(spec.shape_out or ()), reads=(input_index,))
-    if signature is None or input_index >= len(signature.ins):
+    labels = operand_labels_before_walk(
+        spec, node, len(spec.shape_out or ()), input_index)
+    if labels is None:
         return None
     found = [
-        axis for axis, label in enumerate(signature.ins[input_index])
+        axis for axis, label in enumerate(labels)
         if axis_kind(label) == "head_count"
     ]
     if len(found) != 1:
         return None
     axis = found[0]
-    label = signature.ins[input_index][axis]
+    label = labels[axis]
     extent = node.bound(label)
     if extent is None:
         return None
@@ -318,9 +322,7 @@ def _backward_sequence_sources(
     keeps each row local. A coupled sequence axis (softmax, recurrence,
     selection, contraction) has no backward row correspondence and stops.
     """
-    signature = signature_for_before_walk(
-        spec, node, output_rank,
-        reads=tuple(range(len(tuple(node.inputs_obj or ())))))
+    signature = agreed_signature_before_walk(spec, node, output_rank)
     if signature is not None:
         label = signature.out[output_axis]
         if not label or label in signature.concat or label in signature.selects:

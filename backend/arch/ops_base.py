@@ -842,12 +842,12 @@ class OpView(Protocol):
     and a spec-scoped custom op (`CustomOpSpec`) present — the "one protocol,
     two implementations" that `eval.op_ref.OpRef` resolves once at the node.
 
-    `OpSpec` carries every member as a field. `CustomOpSpec` carries the first
-    eight as fields and the rest (which a YAML op genuinely lacks) as honest
-    read-only `@property`. Conformance is STRUCTURAL — neither type inherits
-    this Protocol. `name` and `shape_in` are deliberately NOT members: a custom
-    op's identity is the node's `op:` string and its input template lives in
-    `signature:`, not on the type.
+    `OpSpec` carries every member as a field. `CustomOpSpec` carries the
+    declared YAML members as fields and the rest (which a YAML op genuinely
+    lacks) as honest read-only `@property`. Conformance is STRUCTURAL — neither
+    type inherits this Protocol. `name` and `shape_in` are deliberately NOT
+    members: a custom op's identity is the node's `op:` string and its input
+    template lives in `signature:`, not on the type.
     """
 
     shape_kind: Any
@@ -858,6 +858,7 @@ class OpView(Protocol):
     axis_locked: Optional[int]
     carries_recurrent_state: bool
     input_roles: Any
+    input_rank_is_exact: bool
     is_view_op: bool
     is_buffer: bool
     processor_step: Optional[str]
@@ -2321,6 +2322,7 @@ def build_custom_op_spec(name: str, cop) -> Any:
         carries_recurrent_state=cop.carries_recurrent_state,
         couples_on=tuple(cop.couples_on),
         input_roles=tuple(cop.input_roles or ()),
+        input_rank_is_exact=cop.input_rank_is_exact,
     )
 
 

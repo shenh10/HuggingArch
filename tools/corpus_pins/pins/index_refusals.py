@@ -14,7 +14,6 @@ at or under its count and the corpus total within 20 of the sum.
 from __future__ import annotations
 
 import collections
-import os
 from dataclasses import dataclass
 from typing import Any, Dict, Iterator, List, Tuple
 
@@ -30,75 +29,36 @@ def family(op: str, rank: int) -> str:
     return f"{op}@{rank}"
 
 
-class RefusalCounter:
-    """Counts the refusals `validate(model)` meets, by family.
+def refusals_in_block_results(block_results: Any) -> Dict[str, int]:
+    """Count index-signature template refusals across projected block results.
 
-    The walk asks `dim_map` in forward mode (with `in_ranks` / `in_shapes`)
-    as well as in checking mode; a refusal is counted once, in checking
-    mode, where it means a template does not fit the node."""
+    Walks the exact leaf sequence `run_dim_map_consistency_check` inspects
+    (`iter_dim_map_leaves`) and queries `axis_propagation.template_refused`
+    directly — no monkey-patching of `dim_map`, no duplicated private
+    dispatch, and no `_guarded` wrapper that could swallow an exception into
+    a zero count."""
+    from backend.arch.axis_propagation import template_refused
+    from backend.arch.validate import iter_dim_map_leaves
 
-    def __init__(self) -> None:
-        self.families: collections.Counter = collections.Counter()
-
-    def __enter__(self) -> "RefusalCounter":
-        import backend.arch.axis_propagation as ax
-        original = ax.dim_map
-        self._original = original
-
-        def counting(op, node, *args, **kwargs):
-            if kwargs.get("in_ranks") is not None or kwargs.get("in_shapes") is not None:
-                return original(op, node, *args, **kwargs)
-            spec = ax._lookup(op)
-            rank_out = ax._rank_out(node)
-            if (spec is not None and rank_out is not None
-                    and spec.name not in ax._EXPLICIT_DM):
-                in_ranks = ax._node_in_ranks(node)
-                sig = (ax.signature_for(spec, node, rank_out, in_ranks)
-                       if in_ranks is not None
-                       else ax.signature_for_before_walk(
-                           spec, node, rank_out,
-                           reads=tuple(range(len(tuple(node.inputs_obj or ()))))))
-                if sig is None:
-                    self.families[family(spec.name, rank_out)] += 1
-            return original(op, node, *args, **kwargs)
-
-        ax.dim_map = counting
-        return self
-
-    def __exit__(self, *exc: Any) -> None:
-        import backend.arch.axis_propagation as ax
-        ax.dim_map = self._original
+    counts: collections.Counter = collections.Counter()
+    for _parent, nr, _raw_ins, _raw_out, ins, out, node in iter_dim_map_leaves(
+        block_results
+    ):
+        in_ranks = tuple(len(s) for s in ins)
+        if template_refused(nr.declaration, node, len(out), in_ranks):
+            counts[family(nr.op, len(out))] += 1
+    return dict(sorted(counts.items()))
 
 
 def refusals(model: CorpusModel) -> Dict[str, int]:
-    """`{family: count}` for one model. A model whose validate raises is a
-    failure of the corpus, and it is raised."""
-    from backend.arch.validate._orchestrator import validate
-    # This pin counts template fits, not model-card prose. Keep the corpus
-    # lane hermetic: an offline Hub read uses a cached card when one exists
-    # and reports "no card" otherwise, instead of timing out behind every
-    # model while a full regression run contends for network/proxy.
-    old_offline = os.environ.get("HF_HUB_OFFLINE")
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    try:
-        with RefusalCounter() as counter:
-            result = validate(model.model_id)
-    finally:
-        if old_offline is None:
-            os.environ.pop("HF_HUB_OFFLINE", None)
-        else:
-            os.environ["HF_HUB_OFFLINE"] = old_offline
-    checks = result.get("checks")
-    if checks is None:
-        raise RuntimeError(
-            f"{model.model_id}: validate did not complete checks: "
-            f"{result.get('errors') or result!r}")
-    crashed = checks.get("crashed") or []
-    if crashed:
-        raise RuntimeError(
-            f"{model.model_id}: validate check(s) crashed during refusal "
-            f"measurement: {crashed}")
-    return dict(sorted(counter.families.items()))
+    """`{family: count}` for one model, measured directly on its checkpoint
+    projection. Any error during resolution, projection, or template matching
+    propagates directly instead of being masked by unrelated validate checks."""
+    from backend.arch.eval.projection import project_model
+
+    resolved = model.resolved()
+    report = project_model(resolved, checkpoint=True)
+    return refusals_in_block_results(report.block_results)
 
 
 def unexplained(families: Dict[str, int], known: Iterator[str]) -> List[str]:

@@ -146,6 +146,14 @@ class CustomOpSpec(BaseModel):
     # for the linear family (a `[Out, In]` weight) it is derived — the in
     # axis contracts by sum, like every linear — and must not be repeated.
     axis_use: Dict[str, AxisUseDecl] = {}
+    # Whether `signature:` states exact binding operand ranks and shared-axis
+    # identities (see `ops.OpSpec.input_rank_is_exact`), rather than an
+    # illustrative template. Only the op's author can say which; defaults to
+    # False (left out of the dump when False so existing specs' serialized form
+    # stays unchanged). Incompatible with `shape_kind: broadcast` or an empty
+    # operand template.
+    input_rank_is_exact: bool = Field(
+        default=False, exclude_if=lambda exact: not exact)
 
     # --- OpView totalisation -------------------------------------------------
     # A custom op is a YAML-declared compute kernel: no Python lambdas, no
@@ -215,15 +223,6 @@ class CustomOpSpec(BaseModel):
     @property
     def permute_to(self) -> Optional[Tuple[int, ...]]:
         return None  # not a permute-axes op
-
-    @property
-    def input_rank_is_exact(self) -> bool:
-        """A spec-scoped YAML custom op declares the shapes of the operands it
-        is written for (`signature:`), not a cross-model illustration — when
-        every operand in `signature:` states a shape, those ranks and shared
-        labels are binding. An op that leaves an operand's shape empty (e.g. a
-        trailing bias `bias: []`) has opted out of a full rank signature."""
-        return bool(self.signature) and all(bool(s) for s in self.signature.values())
 
     @property
     def linear_labels(self) -> Optional[Tuple[str, str]]:
@@ -342,6 +341,16 @@ class CustomOpSpec(BaseModel):
                 "CustomOpSpec.secondary_outputs uses invalid port name(s) "
                 f"{invalid_ports}; names must be non-empty and `out` is the "
                 "reserved main-output port")
+        if self.input_rank_is_exact:
+            if self.shape_kind == "broadcast":
+                raise ValueError(
+                    "CustomOpSpec: `input_rank_is_exact=True` is incompatible "
+                    "with `shape_kind='broadcast'` (broadcast allows "
+                    "lower-rank and unit-extent operands)")
+            if any(not s for s in self.signature.values()):
+                raise ValueError(
+                    "CustomOpSpec: `input_rank_is_exact=True` requires every "
+                    "operand in `signature` to declare a non-empty shape")
         return self
 
     @model_validator(mode="after")

@@ -23,12 +23,12 @@ from ._finding import Finding
 
 def _input_shapes_of(report) -> list:
     """Coerce NodeReport.shape_in into a list of input shapes (one per
-    upstream input). Single-input ops carry a flat list, multi
-    carry list-of-lists."""
+    upstream input). Single-input ops carry a flat sequence, multi
+    carry a sequence-of-sequences."""
     si = report.shape_in
     if si is None:
         return []
-    if si and isinstance(si[0], list):
+    if si and isinstance(si[0], (list, tuple)):
         return [list(s) for s in si]
     return [list(si)]
 
@@ -38,24 +38,6 @@ def _equal_dim(a, b) -> bool:
     `Dim` / number this package makes; a symbol that never resolved is
     compared as itself and is not equal to a number."""
     return a == b or value_of(a) == value_of(b)
-
-
-class _NoCustomOps:
-    """Scope with no spec-scoped custom ops, for unit callers of
-    `_check_shared_axes` that pass no `ResolvedSpec`."""
-
-    @staticmethod
-    def custom_op(_op_name: str) -> None:
-        return None
-
-
-def _resolve_op(resolved, op_name: str, *, axis=None):
-    """Resolve `op_name` through `OpRef.resolve` across both registered
-    primitives and the spec's `custom_ops` table."""
-    from backend.arch.eval.op_ref import OpRef
-
-    return OpRef.resolve(
-        op_name, resolved if resolved is not None else _NoCustomOps, axis=axis)
 
 
 def _check_axis_concat(nr, shapes) -> list:
@@ -90,16 +72,16 @@ def _check_axis_concat(nr, shapes) -> list:
     return issues
 
 
-def _check_shared_axes(nr, shapes, resolved=None) -> list:
+def _check_shared_axes(nr, shapes, *, op_spec=None) -> list:
     """Every axis the op's signature says two of its inputs SHARE has one
     extent on both. Which axes those are is read from the op's own signature
     (`signature_for`: the `shape_in` einsum template plus `shape_kind`) — a
     label at two or more input positions. Only where the op declares that
-    template exact (`OpSpec.input_rank_is_exact` /
-    `CustomOpSpec.input_rank_is_exact`, resolved uniformly through
-    `OpRef.resolve`); an illustrative template says nothing about which axes
-    meet. A template that does not fit the wired ranks is
-    `edge_consistency_errors`' finding, not this one.
+    template exact (`OpView.input_rank_is_exact`, read from the materialized
+    `NodeReport.declaration`); an illustrative template says nothing about
+    which axes meet, and `ShapeKind.BROADCAST` ops use broadcast semantics
+    rather than strict equality. A template that does not fit the wired ranks
+    is `edge_consistency_errors`' finding, not this one.
 
     Sharing a label IS the signature's statement that two axes are the same
     index, so this holds for every shared label and not only for the ones
@@ -116,12 +98,13 @@ def _check_shared_axes(nr, shapes, resolved=None) -> list:
     the new extent from the node's dims.
     """
     from backend.arch.axis_propagation import signature_for
+    from backend.arch.ops import ShapeKind
 
-    op_ref = _resolve_op(resolved, nr.op, axis=nr.axis)
-    if op_ref is None:
+    if op_spec is None:
+        op_spec = nr.declaration
+    if op_spec is None or not op_spec.input_rank_is_exact:
         return []
-    op_spec = op_ref.spec
-    if not op_spec.input_rank_is_exact:
+    if op_spec.shape_kind and ShapeKind(op_spec.shape_kind) is ShapeKind.BROADCAST:
         return []
     rank_out = len(nr.shape_out) if nr.shape_out is not None else None
     in_ranks = tuple(len(s) for s in shapes)
@@ -162,19 +145,19 @@ def _check_shared_axes(nr, shapes, resolved=None) -> list:
     return []
 
 
-def _check_node(resolved, nr, parent, issues) -> None:
+def _check_node(nr, parent, issues) -> None:
     """Cross-input geometry rules for one node; recurses into components."""
     from backend.arch.ops import ShapeKind
 
     path = f"{parent}.{nr.name}" if parent else nr.name
     if nr.is_component or not nr.op:
         for c in (nr.children or []):
-            _check_node(resolved, c, path, issues)
+            _check_node(c, path, issues)
         return
-    op_ref = _resolve_op(resolved, nr.op, axis=nr.axis)
-    if op_ref is None or not op_ref.shape_kind:
+    op_spec = nr.declaration
+    if op_spec is None or not op_spec.shape_kind:
         return
-    kind = ShapeKind(op_ref.shape_kind)
+    kind = ShapeKind(op_spec.shape_kind)
     # Rank / dim agreement only matters cross-input. Single-input
     # ops can't have an inconsistency by themselves.
     shapes = _input_shapes_of(nr)
@@ -183,16 +166,20 @@ def _check_node(resolved, nr, parent, issues) -> None:
 
     # AXIS_CONCAT: non-axis dims must match (or broadcast) — catches
     # concatenated tensors from different head-rank paths (the MLA k_pe
-    # broadcast bug). Everything else: the axes the op's own signature says
-    # two inputs SHARE must agree across them — catches a K whose d_head is
-    # not Q's (a k_eq_v path bypassing head_broadcast on DSv4-Pro), a score
-    # read on a selection built over another stack's query rows, and the
-    # same on every attention variant whose template is exact.
+    # broadcast bug). BROADCAST: unit-extent / trailing-rank broadcast rules
+    # belong to `elementwise_broadcast_shape` in `run_dim_map_consistency_check`,
+    # never strict shared-axis equality. Everything else: the axes the op's own
+    # signature says two inputs SHARE must agree across them — catches a K
+    # whose d_head is not Q's (a k_eq_v path bypassing head_broadcast on
+    # DSv4-Pro), a score read on a selection built over another stack's query
+    # rows, and the same on every attention variant whose template is exact.
 
     if kind is ShapeKind.AXIS_CONCAT:
         found = _check_axis_concat(nr, shapes)
+    elif kind is ShapeKind.BROADCAST:
+        found = []
     else:
-        found = _check_shared_axes(nr, shapes, resolved=resolved)
+        found = _check_shared_axes(nr, shapes, op_spec=op_spec)
     issues.extend(replace(issue, template=parent) for issue in found)
 
 
@@ -220,7 +207,7 @@ def _run_shape_consistency_check(resolved, block_results) -> list:
     issues: list = []
     for tmpl_name, _count, br in block_results:
         for nr in br.nodes:
-            _check_node(resolved, nr, parent=tmpl_name, issues=issues)
+            _check_node(nr, parent=tmpl_name, issues=issues)
     return issues
 
 
@@ -252,6 +239,39 @@ def _declared_rank_node(nr, out_rank, in_ranks) -> ShapeProbe:
     return _rank_node(out_rank, axes, axis, in_ranks)
 
 
+def iter_dim_map_leaves(block_results):
+    """Yield `(parent, nr, raw_ins, raw_out, ins, out, rank_node)` for every
+    primitive leaf in `block_results` that carries non-empty input and output
+    shapes.
+
+    Extents keep their `value_of` representation (Python `int`, `sympy.Integer`,
+    or symbolic `sympy.Expr`) so neither operand positions nor symbolic
+    broadcast checks are dropped. Shared by `run_dim_map_consistency_check`
+    and the P7 index-signature refusal pin so both inspect the exact same
+    leaves."""
+
+    def _walk(nr, parent):
+        if nr.is_component or not nr.op:
+            sub = f"{parent}.{nr.name}" if parent else nr.name
+            for c in (nr.children or []):
+                yield from _walk(c, sub)
+            return
+        if not nr.shape_out:
+            return
+        raw_out = list(nr.shape_out)
+        raw_ins = _input_shapes_of(nr)
+        if not raw_ins or any(not s for s in raw_ins):
+            return
+        out = [value_of(x) for x in raw_out]
+        ins = [[value_of(x) for x in s] for s in raw_ins]
+        node = _declared_rank_node(nr, len(out), [len(s) for s in ins])
+        yield parent, nr, raw_ins, raw_out, ins, out, node
+
+    for tmpl, _count, br in block_results:
+        for nr in br.nodes:
+            yield from _walk(nr, tmpl)
+
+
 def run_dim_map_consistency_check(resolved, block_results) -> list:
     """For every primitive op, verify the per-op DimMap's size relations
     against the engine-resolved shapes — a `from` copies its input dim, a
@@ -269,48 +289,19 @@ def run_dim_map_consistency_check(resolved, block_results) -> list:
     )
 
     issues: list = []
-
-    def _int_or_none(x):
-        """Concrete integer extent, or None when an axis stayed symbolic.
-
-        Kept per-axis instead of dropping the whole operand: filtering out an
-        operand with one symbolic axis shifted every later operand's index down
-        and matched a 3-operand node against a 2-operand form."""
-        v = value_of(x)
-        return int(v) if isinstance(v, int) and not isinstance(v, bool) else None
-
-    def _ins(nr):
-        si = nr.shape_in
-        if si is None:
-            return []
-        if si and isinstance(si[0], (list, tuple)):
-            return [list(s) for s in si]
-        return [list(si)]
-
-    def _check(nr, parent):
-        if nr.is_component or not nr.op:
-            for c in (nr.children or []):
-                _check(c, f"{parent}.{nr.name}" if parent else nr.name)
-            return
-        if not nr.shape_out:
-            return
-        raw_out = list(nr.shape_out)
-        out = [_int_or_none(x) for x in raw_out]
-        raw_ins = _ins(nr)
-        if not raw_ins or any(not s for s in raw_ins):
-            return
-        ins = [[_int_or_none(x) for x in s] for s in raw_ins]
-        node = _declared_rank_node(nr, len(out), [len(s) for s in ins])
+    for parent, nr, raw_ins, raw_out, ins, out, node in iter_dim_map_leaves(
+        block_results
+    ):
+        op_spec = nr.declaration
+        if op_spec is None:
+            continue
         issues.extend(Finding(
             kind="dim_map_mismatch", template=parent, node=nr.name, op=nr.op,
             shapes=[*raw_ins, raw_out], detail=e,
-        ) for e in shape_consistency_errors(nr.op, node, ins, out))
+        ) for e in shape_consistency_errors(op_spec, node, ins, out))
         issues.extend(Finding(
             kind="edge_rank_mismatch", template=parent, node=nr.name,
             op=nr.op, shapes=raw_ins, detail=e,
-        ) for e in edge_consistency_errors(nr.op, node, ins, len(out)))
-
-    for tmpl, _count, br in block_results:
-        for nr in br.nodes:
-            _check(nr, parent=tmpl)
+        ) for e in edge_consistency_errors(
+            op_spec, node, ins, len(out), op_name=nr.op))
     return issues

@@ -353,13 +353,6 @@ class ResolvedSpec:
                             declared_by=self.declared_by,
                             checkpoint=self.checkpoint)
 
-    def custom_op(self, op_name: str) -> Optional[Any]:
-        """Spec-scoped custom op declared on this resolution, or None.
-
-        Matches `Program.custom_op` so `OpRef.resolve` reads a `ResolvedSpec`
-        and a `Program` through the same interface."""
-        return (self.spec.custom_ops or {}).get(op_name)
-
     @property
     def model_type(self) -> str:
         """The checkpoint's declared architecture id — read here, where the
