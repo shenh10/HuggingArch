@@ -1366,6 +1366,28 @@ class OpSpec:
     #: (`F.silu(x)`) and a rotation (`apply_rotary_pos_emb(...)`) already
     #: declare themselves inline, so they leave this False; ask
     #: `has_forward_submodule` rather than this field.
+    #:
+    #: A PRIOR, not the fact itself, and the difference matters: how an op
+    #: is written is a property of the (MODEL, op) pair, and this compresses
+    #: it to the op by majority. Two measured counterexamples, both from
+    #: `tools/op_declaration_probes.py forward-form` over the frozen
+    #: snapshots: of the nine corpus models whose spec walks `conv1d`, seven
+    #: write `self.<name>conv1d(...)` and two — Qwen3.8-2.4T-A95B and
+    #: GLM-5.3-Flash — write only the free function (`F.conv1d`,
+    #: `causal_conv1d_fn`), so the majority value makes the comparator hunt
+    #: for a submodule those two forwards do not have; and `rope` leaves
+    #: this False for the 62 models that inline it while Step-5-Preview
+    #: writes `self.rope(...)`, so there the call is real and goes
+    #: uncompared. The honest form is for the comparator to READ THE FORWARD
+    #: TEXT, which it already holds (`structural.forward_ast` locates the
+    #: layer's `forward` before this field is ever consulted): per node,
+    #: "is there a `self.<node name>(...)` in this forward" is a question
+    #: with an answer, where "do ops of this kind usually get one" is a
+    #: guess. Until that derivation exists, note which way a wrong value
+    #: fails: True wrongly CLOSES the comparison on those nodes, and nothing
+    #: goes red — `conv1d`'s wrong True left every conv node in six mixer
+    #: models uncompared with no warning moving at all — while False wrongly
+    #: opens a warning for a call no forward writes, which a reader sees.
     inline_in_forward: bool = False
     #: The names a Hugging Face config gives exactly this function, in
     #: whichever field names an activation — `hidden_act` /

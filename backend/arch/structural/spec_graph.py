@@ -30,6 +30,18 @@ from backend.arch.ops import OP_REGISTRY
 # siblings, `concat` and not `kv_stream_concat`, `parameter_vector` and not
 # `parameter_tensor`. Each omission silently made the comparator hunt for a
 # submodule call no forward writes.
+#
+# Still one answer per OP, though, and the question is per (MODEL, op): of
+# the nine corpus models whose spec walks `conv1d`, two write it as a free
+# function and seven as `self.<name>(...)`, and `rope` is inlined by all but
+# Step-5-Preview (measured by `tools/op_declaration_probes.py forward-form`).
+# This module is the one place that could answer it properly — `compare()`
+# is handed the located `forward`, so "does this forward contain a
+# `self.<node name>(...)`" is askable right here, per node, instead of being
+# predicted from the op. Open item: until it is asked, `OpSpec`'s majority
+# value stands in, and the models in the minority are compared against the
+# wrong expectation (see the `inline_in_forward` field doc for which way
+# each wrong value fails).
 _TENSOR_MATH_OPS = op_names(
     *(name for name, op in OP_REGISTRY.items()
       if not op.has_forward_submodule()),
