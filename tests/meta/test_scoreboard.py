@@ -8,6 +8,12 @@ than a gate: the module runs with the `regression` marker (the manual
 review (`python -m tools.scoreboard --list <counter>`), not a red build.
 A commit that removes sites may lower the baseline (`--rebaseline`); one
 that does not is not red for it.
+
+Counters promoted to regular default gates live in dedicated non-`regression`
+meta test modules — in particular, `name_lists` (baseline 0) is enforced on
+every push/PR by `tests/meta/test_name_lists.py` (and symbolic-domain checks
+live in `tests/meta/test_symbolic_decisions.py`), while this module itself
+remains `regression`-marked as the full counter/fact report.
 """
 from __future__ import annotations
 

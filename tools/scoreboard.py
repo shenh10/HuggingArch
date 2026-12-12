@@ -40,8 +40,11 @@ resolutions, which no walk can answer. Every number here carries the commit
 it was measured on, for the reason two of these rows drifted unnoticed
 before: a count compared against a tree other than the one it was measured
 on says nothing. `tests/meta/test_scoreboard.py`
-holds every counter to its baseline; running this module prints the page,
-rendered from the same counts the test reads.
+holds every counter to its baseline as a `regression`-marked report; running
+this module prints the page, rendered from the same counts the test reads.
+Counters promoted to regular default push/PR gates live in dedicated
+non-`regression` meta tests — notably `name_lists` (baseline 0, enforced by
+`tests/meta/test_name_lists.py`).
 
 Exemptions are declared per counter, each with a reason, and are excluded
 from the count. Adding one is a reviewed decision, not a comment.
@@ -1662,7 +1665,7 @@ COUNTERS: Tuple[Counter, ...] = (
             "`backend/` 里 handler body 只有 pass / continue / return 空值（可先打一行 debug 日志）的 except（CLAUDE.md §1 静默兜底）",
             silent_except_sites),
     Counter("name_lists", "名单常量",
-            "`backend/` + `kernel_bench/` 模块级 `UPPER_SNAKE` 字符串集合/元组/字典字面量（CLAUDE.md §1 第二张表）",
+            "`backend/` + `kernel_bench/` 模块级 `UPPER_SNAKE` 字符串集合/元组/字典字面量（CLAUDE.md §1 第二张表；历史债已归零，常规门见 `tests/meta/test_name_lists.py`）",
             name_list_sites),
     Counter("width_defaults", "宽度字面量默认",
             "`backend/` 里 dtype 名字面量（词表取自 `arch/dtypes.accepted_dtype_names()`）或 dtype 声明宽度列（`DTYPE_BYTES`）里的数字被当默认值：函数签名的形参默认、函数体里的 `x or \"bf16\"` / `d.get(k, \"bf16\")`；数字只在形参名 / 键名带 dtype/bytes/width/bpe 时算（`degree or 1` 不算）（CLAUDE.md §2.4 缺声明不给默认）",
@@ -1731,7 +1734,10 @@ def render(measured: Dict[str, List[str]], baseline: dict) -> str:
     head = (
         "# 记分板\n\n"
         f"起点 {START_DATE}。生成自 `python -m tools.scoreboard`，"
-        "`tests/meta/test_scoreboard.py`（`regression`，不卡推送和部署）核对这页与计数一致。计数按模式匹配，是规则的代理指标：新增条目在评审时用 `--list` 判断是真问题还是误报。\n\n"
+        "`tests/meta/test_scoreboard.py`（`regression`，不卡推送和部署）核对全量计数与事实账本；"
+        "其中历史债已清零的 `name_lists` 已升格为常规默认门 `tests/meta/test_name_lists.py`（每次推送/PR 运行），"
+        "其余计数器在记分板测试中仍为 `regression` 报告（`undecided_decisions` / `symbol_skipping_gates` 另见 `tests/meta/test_symbolic_decisions.py`）。"
+        "计数按模式匹配，是规则的代理指标：新增条目在评审时用 `--list` 判断是真问题还是误报。\n\n"
         "每个计数器是一种**永远不接受新增**的债的形状（CLAUDE.md §1/§2 的规则，写成 AST 查询）。"
         "\"越来越好\" = 这几列往下走；\"好了\" = 到目标。降一个数字的方式只有一种：删掉那个实例，并在同一个 commit 里把 baseline 改小。"
         "唯一例外是**重新计数**：计数器的定义被修正、看见了原先漏数的实例时，在同一个 commit 里一次性把 baseline 抬到修正后的数（`--rebaseline --allow-raise`），并在提交说明里逐条交代新看见的实例。"
@@ -1772,9 +1778,10 @@ def render(measured: Dict[str, List[str]], baseline: dict) -> str:
         "`_a() + _b()` 拼装、字典推导、按 `.items()` 查、同名绑定两次，六种写法一行就能绕开它——"
         "把 baseline 钉在这样一个数上，等于把门交给拼法。这一项的验收标准落到下半张**事实账本**的一行"
         "（一处声明、零处复述、一道门），不是把计数器的数凑小；要留住一处正当的表，用按站点的豁免 + 理由。"
-        f"同一个原因，name_lists 现在 {len(measured['name_lists'])}、门 "
-        f"{baseline['name_lists']['baseline']}：正当的表按站点豁免并写明理由；"
-        "要抬这个门，必须连同上面那本盲区账一起做。\n"
+        f"同一个原因，name_lists 模块级历史债现已清零（现在 {len(measured['name_lists'])}、门 "
+        f"{baseline['name_lists']['baseline']}）并由常规门 `tests/meta/test_name_lists.py` 守住零基线："
+        "新增站点需声明 owner/派生门，正当的唯一词表按站点登记 `NAME_LIST_EXEMPT` 并附理由；"
+        "上述非模块级拼法盲区仍须由事实账本与专项门兜底。\n"
         "\n**一个登记在册、而且任何计数器都看不见的代理条件：** `naive_pattern.runs(\"hadamard_transform\")`"
         "（`kernel_bench/providers/indexer.py:551`、`backend/inference/op_signatures_catalog.py:1740`）"
         "拿「plan 里有没有 Hadamard」当「框架这次 launch 省掉了 plan 的哪个成员」的开关，正是 CLAUDE.md §1.3 说的代理条件："
