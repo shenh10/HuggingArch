@@ -1235,45 +1235,39 @@ class TestQkRmsnormRopeGate:
                                      "weight": "bf16", "kv": kv,
                                      "output": activation})
 
-    def test_both_writings_bind_and_the_real_launches_claim_them(self):
+    def test_plan_binds_and_the_real_launches_claim_it(self):
         from backend.inference.op_signatures import op_bindings
         bound = op_bindings()
         assert bound["fused_qk_rmsnorm_rope_gate"] == self.SIG
-        assert bound["fused_qk_rmsnorm_rope_gate_split_gain"] == self.SIG
+        assert "fused_qk_rmsnorm_rope_gate_split_gain" not in bound
         ps = _providers(self.SIG)
         assert {p.library for p in ps} == {"torch", "vllm", "sglang"}
-        # One provider serves both plans: the plan sibling is the same
-        # launch over another spelling of the norm, so `fused_op` names the
-        # signature's own span.
         assert all(p.fused_op == self.SIG for p in ps)
         sgl = next(p for p in ps if p.library == "sglang")
         assert sgl.kernel_impl == "sglang_fused_qk_gemma_rmsnorm_rope_gate"
 
-    def test_both_writings_key_one_partial_rotation_cell(self):
-        """The engine's operands as each plan hands them: q|gate head-split
-        at twice the head, then k (one-node norm) or the q gain then k
-        (split gain). Both key the cell at the head width, with the
-        rotation width read off the leaf."""
+    def test_plan_keys_one_partial_rotation_cell(self):
+        """The engine's operands as the plan hands them: q|gate head-split
+        at twice the head, then k (for both `rmsnorm` and `rmsnorm_one_plus`).
+        Keys the cell at the head width, with the rotation width read off the
+        leaf."""
         import json
         from backend.inference.benchmark_identity import (
             identity_shape_from_shape_in)
         want = {"B": 2, "s_query": 1024, "n_heads": 24, "n_kv_heads": 2,
                 "d_head": 256, "d_rope": 64}
-        for op, shape_in, ports in (
-                ("fused_qk_rmsnorm_rope_gate",
-                 [[2, 24, 1024, 512], [2, 2, 1024, 256]],
-                 _ports("q_gate", "k")),
-                ("fused_qk_rmsnorm_rope_gate_split_gain",
-                 [[2, 24, 1024, 512], [256], [2, 2, 1024, 256], [256]],
-                 _ports("q_gate", "q_weight", "k", "k_weight"))):
-            got = identity_shape_from_shape_in(
-                op, shape_in, shape_out=[2, 24, 1024, 256],
-                spec_dims={"d_rope": 64}, operand_ports=ports)
-            assert got is not None and json.loads(got) == want, op
-            # No rotation width on the leaf: no cell, not a guessed one.
-            assert identity_shape_from_shape_in(
-                op, shape_in, shape_out=[2, 24, 1024, 256],
-                spec_dims={}, operand_ports=ports) is None, op
+        shape_in = [[2, 24, 1024, 512], [2, 2, 1024, 256]]
+        ports = _ports("q_gate", "k")
+        got = identity_shape_from_shape_in(
+            "fused_qk_rmsnorm_rope_gate", shape_in,
+            shape_out=[2, 24, 1024, 256],
+            spec_dims={"d_rope": 64}, operand_ports=ports)
+        assert got is not None and json.loads(got) == want
+        # No rotation width on the leaf: no cell, not a guessed one.
+        assert identity_shape_from_shape_in(
+            "fused_qk_rmsnorm_rope_gate", shape_in,
+            shape_out=[2, 24, 1024, 256],
+            spec_dims={}, operand_ports=ports) is None
 
     def test_the_launch_facts_are_declared_not_hidden_in_build(self):
         ps = [p for p in _providers(self.SIG) if p.library != "torch"]

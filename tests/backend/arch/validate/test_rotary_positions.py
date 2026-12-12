@@ -118,8 +118,8 @@ def test_output_gated_qwen_attention_runs_one_prologue_kernel():
     launch in both frameworks on CUDA (vLLM `fused_qk_rmsnorm_rope_gate`,
     sglang `fused_qk_gemma_rmsnorm_rope_gate`), so no `fused_qk_mrope` and
     no `fused_qk_rope` remains on their attention. The QSA layers of
-    Qwen3.8-Flash-Next spell the norm's gain as its own multiply and match
-    the second plan. Their indexer rotates its query every step and its
+    Qwen3.8-Flash-Next use `rmsnorm_one_plus` and match the same one plan
+    via `op_choices`. Their indexer rotates its query every step and its
     pooled key once per block, when the block is cached — two rotations at
     different times, not a q/k pair — and neither is a rotary launch of its
     own on CUDA: the query's norm + rope is `qsa_index_q_norm_rope` and, in
@@ -138,7 +138,7 @@ def test_output_gated_qwen_attention_runs_one_prologue_kernel():
     flash = Program.of(_resolved("Qwen__Qwen3.8-Flash-Next"))
     for framework in ("vllm", "sglang"):
         assert _fused_rotations(flash, framework) == {
-            "fused_qk_rmsnorm_rope_gate_split_gain", "qsa_index_q_norm_rope",
+            "fused_qk_rmsnorm_rope_gate", "qsa_index_q_norm_rope",
             "rope_2d"}
     coder_next = Program.of(_resolved("Qwen__Qwen3-Coder-Next"))
     assert _fused_rotations(coder_next, "vllm") == one_launch

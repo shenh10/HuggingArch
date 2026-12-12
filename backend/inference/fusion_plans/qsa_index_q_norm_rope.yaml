@@ -4,7 +4,7 @@
 # Naive subgraph (qwen_qsa_attention, the indexer's query after its head
 # split):
 #
-#   q = rmsnorm_unscaled(q) * w          # indexer.q_layernorm
+#   q = rmsnorm_one_plus(q)              # indexer.q_layernorm
 #   q = concat(mrope(q[..., :d_rope]), q[..., d_rope:])
 #
 #   vLLM (audited at v0.32.0): with `use_fused_qsa_prepare`
@@ -17,7 +17,7 @@
 #     attention's q/k norm + rope + gate and K/V cache write. The spec spells
 #     those in three scopes: this chain, the `qwen_qsa_key_pool` sub-component
 #     (`qsa_index_k_compress_store`) and the main q/k chain that
-#     `fused_qk_rmsnorm_rope_gate_split_gain` takes, so vLLM is billed three
+#     `fused_qk_rmsnorm_rope_gate` takes, so vLLM is billed three
 #     launches for its one — bytes right, they share no intermediate.
 #     `_supports_fused_pre_indexer` also asks NeoX rope, MRoPE interleaved with
 #     sum(section) = rotary_dim / 2 (or none), one index KV head and a
@@ -34,11 +34,11 @@
 #     (`_forward_impl` :695).
 #
 # The same chain is the main attention's q in the same layer; there the
-# larger `fused_qk_rmsnorm_rope_gate_split_gain` (both frameworks, same model
+# larger `fused_qk_rmsnorm_rope_gate` (both frameworks, same model
 # class and device) has already taken it.
 #
 # `feeds: q` is what keeps it off the indexer KEY's norm → rope → re-join,
-# which is the same six ops: the query's rotation reaches the indexer score's
+# which is the same five ops: the query's rotation reaches the indexer score's
 # `q` operand, while the key's output goes to the compressed cache and reaches
 # no operand at all. Without it the key chain is this plan's match wherever
 # the wider `qsa_index_k_compress_store` does not run first (sglang decode).
@@ -47,13 +47,11 @@ fused_op: qsa_index_q_norm_rope
 
 naive_pattern:
   nodes:
-    rmsnorm:      { op: rmsnorm_unscaled, inputs: [external.q] }
-    norm:         { op: mul,              inputs: [rmsnorm.out, external.weight] }
+    norm:         { op: rmsnorm_one_plus, inputs: [external.q] }
     rope_slice:   { op: slice,            inputs: [norm.out] }
     norope_slice: { op: slice,            inputs: [norm.out] }
     rope:         { op: mrope,            inputs: [rope_slice.out], feeds: q }
     concat:       { op: concat,           inputs: [rope.out, norope_slice.out] }
   io_mapping:
     q:      external.q
-    weight: external.weight
     output: concat.out

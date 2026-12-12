@@ -7,11 +7,11 @@
 #   gated  = g * value                (broadcast over copies)
 #   normed = rms_g(gated) * (1 + w_c)
 #
-# Naive subgraph (qwen_ple): k_split, k_rmsnorm, k_merge, k_norm, q_split,
-# q_rmsnorm, q_merge, q_norm, kq_product, kq_split, gate_sum, gate_scale,
-# gate_sqrt, gate_act, gate_broadcast, value_broadcast, gated_value,
-# gated_flat, conv_rmsnorm, conv_merge, conv_norm. Outputs: the gated value
-# (the short conv's residual) and the conv input.
+# Naive subgraph (qwen_ple): k_norm (`rmsnorm_one_plus`), q_norm
+# (`rmsnorm_one_plus`), kq_product, kq_split, gate_sum, gate_scale, gate_sqrt,
+# gate_act, gate_broadcast, value_broadcast, gated_value, gated_flat, conv_norm
+# (`rmsnorm_one_plus`). Outputs: the gated value (the short conv's residual)
+# and the conv input.
 #
 # vLLM (v0.32.0), both phases: `ple_gate` (models/qwen4_exp/common/ops/
 #   ple.py:304, kernel `_ple_gate_kernel` :186; norms :219-220, gate
@@ -28,14 +28,8 @@ fused_op: ple_gate
 
 naive_pattern:
   nodes:
-    k_split:         { op: view_split,       inputs: [external.key] }
-    k_rmsnorm:       { op: rmsnorm_unscaled, inputs: [k_split.out] }
-    k_merge:         { op: view_merge,       inputs: [k_rmsnorm.out] }
-    k_norm:          { op: mul,              inputs: [k_merge.out, external.key_weight] }
-    q_split:         { op: view_split,       inputs: [external.query] }
-    q_rmsnorm:       { op: rmsnorm_unscaled, inputs: [q_split.out] }
-    q_merge:         { op: view_merge,       inputs: [q_rmsnorm.out] }
-    q_norm:          { op: mul,              inputs: [q_merge.out, external.query_weight] }
+    k_norm:          { op: rmsnorm_one_plus, inputs: [external.key] }
+    q_norm:          { op: rmsnorm_one_plus, inputs: [external.query] }
     kq_product:      { op: mul,              inputs: [k_norm.out, q_norm.out] }
     kq_split:        { op: view_split,       inputs: [kq_product.out] }
     gate_sum:        { op: sum_reduce,       inputs: [kq_split.out] }
@@ -46,15 +40,10 @@ naive_pattern:
     value_broadcast: { op: broadcast,        inputs: [external.value] }
     gated_value:     { op: mul,              inputs: [value_broadcast.out, gate_broadcast.out] }
     gated_flat:      { op: view_merge,       inputs: [gated_value.out] }
-    conv_rmsnorm:    { op: rmsnorm_unscaled, inputs: [gated_value.out] }
-    conv_merge:      { op: view_merge,       inputs: [conv_rmsnorm.out] }
-    conv_norm:       { op: mul,              inputs: [conv_merge.out, external.conv_weight] }
+    conv_norm:       { op: rmsnorm_one_plus, inputs: [gated_flat.out] }
   io_mapping:
     key:          external.key
     query:        external.query
     value:        external.value
-    key_weight:   external.key_weight
-    query_weight: external.query_weight
-    conv_weight:  external.conv_weight
     gated_out:    gated_flat.out
     output:       conv_norm.out

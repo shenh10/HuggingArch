@@ -41,12 +41,8 @@ graph:
   v_split_heads:   { op: head_split, in: v_proj, dims: { n_heads: n_kv_heads, d_head: d_head } }
   # q_norm / k_norm are Qwen4ExpTextRMSNorm (modeling_qwen4_exp.py:843, class
   # :152-173): weight initialised to zeros (:156), output = norm(x) · (1 + w) (:171).
-  q_norm.rms:      { op: rmsnorm_unscaled, in: q_slice, dim: d_head }
-  q_norm.weight:   { op: parameter_vector, dim: d_head, weight_axes: [{ replicated: true }] }
-  q_norm:          { op: mul, in: [q_norm.rms, q_norm.weight], dim: d_head, formula: "y = norm · (1 + w)" }
-  k_norm.rms:      { op: rmsnorm_unscaled, in: k_split_heads, dim: d_head }
-  k_norm.weight:   { op: parameter_vector, dim: d_head, weight_axes: [{ replicated: true }] }
-  k_norm:          { op: mul, in: [k_norm.rms, k_norm.weight], dim: d_head, formula: "y = norm · (1 + w)" }
+  q_norm:          { op: rmsnorm_one_plus, in: q_slice, dim: d_head, weight_axes: [{ replicated: true }] }
+  k_norm:          { op: rmsnorm_one_plus, in: k_split_heads, dim: d_head, weight_axes: [{ replicated: true }] }
   q_pe_slice:      { op: slice, in: q_norm, dims: { in: d_head, out: d_rope } }
   q_nope_slice:    { op: slice, in: q_norm, dims: { in: d_head, out: d_nope } }
   k_pe_slice:      { op: slice, in: k_norm, dims: { in: d_head, out: d_rope } }
@@ -68,9 +64,7 @@ graph:
   # Source: modeling_qwen4_exp.py Qwen4ExpTextQSAIndexer.forward (:706-764).
   indexer.q_split: { op: head_split, in: indexer.q_slice, dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   # q_layernorm / k_layernorm: same Qwen4ExpTextRMSNorm, y = norm · (1 + w) (:171)
-  indexer.q_layernorm.rms:    { op: rmsnorm_unscaled, in: indexer.q_split, dim: d_indexer_head }
-  indexer.q_layernorm.weight: { op: parameter_vector, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
-  indexer.q_layernorm:        { op: mul, in: [indexer.q_layernorm.rms, indexer.q_layernorm.weight], dim: d_indexer_head, formula: "y = norm · (1 + w)" }
+  indexer.q_layernorm:        { op: rmsnorm_one_plus, in: indexer.q_split, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
   # :714 — q = rope(q_layernorm(q)); partial rotary (cos width d_rope, rest passes through)
   index_q_pe:      { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: d_rope } }
   index_q_nope:    { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope" } }

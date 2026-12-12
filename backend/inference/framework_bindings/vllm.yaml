@@ -1238,8 +1238,7 @@ op_implementations:
   # `Qwen3NextAttention`: Qwen3-Next, Qwen3.5 / 3.5-MoE (qwen3_5.py:158) and
   # Qwen4Exp (models/qwen4_exp/nvidia/model.py:245; its QSA layer subclasses it
   # with the same gate, models/qwen4_exp/nvidia/qsa.py:450-456, and calls
-  # `_project_qkv_gate` at :634 only when `use_fused_qsa_prepare` (:496-498) is off — otherwise the norm/RoPE/gate runs inside `qsa_prepare`, ops/qsa_prepare.py:504, with the indexer prepare and the K/V insert). The QSA spec spells the norm as an unscaled
-  # RMSNorm times (1 + w), hence the second plan on the same kernel.
+  # `_project_qkv_gate` at :634 only when `use_fused_qsa_prepare` (:496-498) is off — otherwise the norm/RoPE/gate runs inside `qsa_prepare`, ops/qsa_prepare.py:504, with the indexer prepare and the K/V insert). Both `rmsnorm` and `rmsnorm_one_plus` match this one plan via `op_choices`.
   # Where this entry runs it absorbs the rotations, so `fused_qk_mrope` no
   # longer fires for these classes on CUDA: the larger plan matches first
   # (specificity order). Off its `when:` the unfused path rotates through
@@ -1250,12 +1249,6 @@ op_implementations:
       architectures: [Qwen3NextForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM,
                       Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
                       Qwen4ExpForCausalLM, Qwen4ExpForConditionalGeneration]
-      activation_dtype: [bf16, fp16]
-      device: [cuda]
-  fused_qk_rmsnorm_rope_gate_split_gain:
-    source_anchor: "vllm.model_executor.layers.fused_qk_norm_rope.fused_qk_rmsnorm_rope_gate (vllm/model_executor/layers/fused_qk_norm_rope.py:138)"
-    when:
-      architectures: [Qwen4ExpForCausalLM, Qwen4ExpForConditionalGeneration]
       activation_dtype: [bf16, fp16]
       device: [cuda]
   # MiniMax-M3 attention prologue, vLLM v0.32.0: per-head Gemma QK-RMSNorm +
@@ -1326,7 +1319,7 @@ op_implementations:
   # :296-...), and the main attention's q/k norm + rope + gate and K/V cache
   # write. The spec spells these in three scopes (the attention, its
   # `qwen_qsa_key_pool` sub-component, and the main q/k chain that
-  # `fused_qk_rmsnorm_rope_gate_split_gain` takes), so three plans: billed two
+  # `fused_qk_rmsnorm_rope_gate` takes), so three plans: billed two
   # launches too many, bytes right (they share no intermediate). Prefill and
   # decode alike; a key work item exists only for a completed block, as the
   # decode key-pool form prices it. QSA runs BF16 only (qsa.py:354-355).

@@ -51,9 +51,7 @@ graph:
   index_k_sum:     { op: sum_reduce, in: index_k_win, axis: 2, dims: { in: compress_ratio } }
   index_k_pooled:  { op: scale_const, in: index_k_sum, dims: { in: d_indexer_head }, formula: "y = x / compress_ratio   (block sum → mean, :734)" }
   # k_layernorm is Qwen4ExpTextRMSNorm: y = norm(x) · (1 + w).
-  indexer.k_layernorm.rms:    { op: rmsnorm_unscaled, in: index_k_pooled, dim: d_indexer_head }
-  indexer.k_layernorm.weight: { op: parameter_vector, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
-  indexer.k_layernorm:        { op: mul, in: [indexer.k_layernorm.rms, indexer.k_layernorm.weight], dim: d_indexer_head, formula: "y = norm · (1 + w)" }
+  indexer.k_layernorm:        { op: rmsnorm_one_plus, in: index_k_pooled, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
   # Roped at the block's first-token position (:745-750), with the text
   # model's three-stream rotation.
   index_k_pe:      { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: d_rope } }

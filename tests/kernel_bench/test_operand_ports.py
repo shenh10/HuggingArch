@@ -21,9 +21,9 @@ HC_COMBINE = {
     "op": "hc_combine_norm", "signature": "hc_combine_norm",
     "dims": {"B": 1, "s_query": 2048, "n_hidden_copies": 4, "d_model": 2560},
     "dtype_env": {"activation": "bf16"}, "phase": "prefill",
-    "shape_in": [[1, 2048, 4], [1, 2048, 2560], [1, 2048, 4, 2560], [10240]],
+    "shape_in": [[1, 2048, 4], [1, 2048, 2560], [1, 2048, 4, 2560]],
 }
-PORTS = [["injection"], ["block"], ["residual"], ["weight"]]
+PORTS = [["injection"], ["block"], ["residual"]]
 
 
 def test_a_multi_port_job_reads_its_operands_by_the_ports_it_names() -> None:

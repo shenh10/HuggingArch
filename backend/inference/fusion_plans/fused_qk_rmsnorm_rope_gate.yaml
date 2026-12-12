@@ -27,8 +27,8 @@
 # reader (the sigmoid output gate) is outside the kernel.
 #
 # The same kernel serves the Qwen3.8-Flash-Next QSA layers, whose spec spells
-# the per-head norm as `rmsnorm_unscaled` times `(1 + w)`; that spelling is
-# `fused_qk_rmsnorm_rope_gate_split_gain.yaml`.
+# the per-head zero-centered norm as `rmsnorm_one_plus`; `op_choices` on
+# `q_norm` / `k_norm` matches both `rmsnorm` and `rmsnorm_one_plus` directly.
 #
 # The rotations are told apart by the operand they become (`feeds`), the
 # norms and slices by the edges between them.
@@ -39,8 +39,8 @@ naive_pattern:
   nodes:
     q_slice:        { op: slice,   inputs: [external.q_gate] }
     gate_slice:     { op: slice,   inputs: [external.q_gate] }
-    q_norm:         { op: rmsnorm, inputs: [q_slice.out] }
-    k_norm:         { op: rmsnorm, inputs: [external.k] }
+    q_norm:         { op_choices: [rmsnorm, rmsnorm_one_plus], inputs: [q_slice.out] }
+    k_norm:         { op_choices: [rmsnorm, rmsnorm_one_plus], inputs: [external.k] }
     q_rope_slice:   { op: slice,   inputs: [q_norm.out] }
     q_norope_slice: { op: slice,   inputs: [q_norm.out] }
     k_rope_slice:   { op: slice,   inputs: [k_norm.out] }

@@ -197,10 +197,8 @@ model:
   # hc_norm is a GROUPED Qwen4ExpTextRMSNorm(hc*d, group_size=d_model)
   # (modeling_qwen4_exp.py:1009, class :152-170): per-copy RMS over d_model on
   # the [B,S,hc,d] stream, flattened, then × (1 + weight[hc*d]).
-  - { name: model.language_model.hyper_connection_mixer.hc_norm_rms, op: rmsnorm_unscaled, in: model.language_model.layers, dim: d_model }
-  - { name: model.language_model.hyper_connection_mixer.merge, op: view_merge, in: model.language_model.hyper_connection_mixer.hc_norm_rms }
-  - { name: model.language_model.hyper_connection_mixer.hc_norm.weight, op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  - { name: model.language_model.hyper_connection_mixer.hc_norm, op: mul, in: [model.language_model.hyper_connection_mixer.merge, model.language_model.hyper_connection_mixer.hc_norm.weight], dim: "n_hidden_copies * d_model" }   # y = norm · (1 + w)
+  - { name: model.language_model.hyper_connection_mixer.merge, op: view_merge, in: model.language_model.layers }
+  - { name: model.language_model.hyper_connection_mixer.hc_norm, op: rmsnorm_one_plus, in: model.language_model.hyper_connection_mixer.merge, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   - { name: model.language_model.hyper_connection_mixer.input_mix_weight_down, op: linear, in: model.language_model.hyper_connection_mixer.hc_norm, dims: { in: "n_hidden_copies * d_model", out: d_hc_mix }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # Same Qwen4ExpTextGatedResidual (use_combine=False) as the in-block HCs
   # (modeling_qwen4_exp.py:1021-1029): silu(down(normed)/hc) → up → sigmoid,
@@ -241,11 +239,11 @@ model:
     inputs: [model.language_model.layers]
     layers:
       # --- MTP entry: embedding branch (mtp.py:293-294) ---
-      - { name: mtp.pre_fc_norm_embedding, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], in: model.language_model.embed_tokens }
+      - { name: mtp.pre_fc_norm_embedding, op: rmsnorm_one_plus, dim: d_model, weight_axes: [{ replicated: true }], in: model.language_model.embed_tokens }
       - { name: mtp.fc_embedding, op: linear, in: mtp.pre_fc_norm_embedding, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       # --- MTP entry: hidden branch (mtp.py:300-306) ---
       - { name: mtp.pre_fc_norm_hidden_merge, op: view_merge, in: model.language_model.layers }
-      - { name: mtp.pre_fc_norm_hidden, op: rmsnorm, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }], in: mtp.pre_fc_norm_hidden_merge }
+      - { name: mtp.pre_fc_norm_hidden, op: rmsnorm_one_plus, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }], in: mtp.pre_fc_norm_hidden_merge }
       - { name: mtp.pre_fc_norm_hidden_split, op: view_split, in: mtp.pre_fc_norm_hidden, axis: -1, dims: { n_heads: n_hidden_copies, d_head: d_model } }
       - { name: mtp.fc_hidden, op: linear, in: mtp.pre_fc_norm_hidden_split, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       # --- the embedding joins every copy with unit weight (sglang qwen4_exp_mtp.py:116) ---
@@ -259,10 +257,8 @@ model:
       # --- MTP exit: the final mixer, GatedResidual(use_combine=False) with
       # hc_per_branch_norm (mtp.py:230-243), the same module as the backbone's
       # exit mixer, then the target's lm_head (mtp.py:425-428) ---
-      - { name: mtp.hyper_connection_mixer.hc_norm_rms, op: rmsnorm_unscaled, in: mtp.layers, dim: d_model }
-      - { name: mtp.hyper_connection_mixer.merge, op: view_merge, in: mtp.hyper_connection_mixer.hc_norm_rms }
-      - { name: mtp.hyper_connection_mixer.hc_norm.weight, op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-      - { name: mtp.hyper_connection_mixer.hc_norm, op: mul, in: [mtp.hyper_connection_mixer.merge, mtp.hyper_connection_mixer.hc_norm.weight], dim: "n_hidden_copies * d_model" }   # y = norm · (1 + w)
+      - { name: mtp.hyper_connection_mixer.merge, op: view_merge, in: mtp.layers }
+      - { name: mtp.hyper_connection_mixer.hc_norm, op: rmsnorm_one_plus, in: mtp.hyper_connection_mixer.merge, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
       - { name: mtp.hyper_connection_mixer.input_mix_weight_down, op: linear, in: mtp.hyper_connection_mixer.hc_norm, dims: { in: "n_hidden_copies * d_model", out: d_hc_mix }, weight_axes: [{ replicated: true }, { replicated: true }] }
       - { name: mtp.hyper_connection_mixer.mix_scale, op: scale_const, in: mtp.hyper_connection_mixer.input_mix_weight_down, dims: { in: d_hc_mix } }   # y = x / n_hidden_copies
       - { name: mtp.hyper_connection_mixer.mix_act, op: silu, in: mtp.hyper_connection_mixer.mix_scale, dim: d_hc_mix }

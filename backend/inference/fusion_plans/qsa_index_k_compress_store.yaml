@@ -6,7 +6,7 @@
 # qwen_qsa_key_pool_decode):
 #
 #   s        = sum(view_split(raw_key))      # index_k_sum — the ring's carrier
-#   k        = rmsnorm_unscaled(s / m) * w
+#   k        = rmsnorm_one_plus(s / m)
 #   k        = concat(mrope(k[..., :d_rope]), k[..., d_rope:])
 #   compress = token_pool_compressor(k)      # the cached entry
 #
@@ -44,8 +44,7 @@ naive_pattern:
     key_window:   { op: view_split,            inputs: [external.raw_key] }
     key_sum:      { op: sum_reduce,            inputs: [key_window.out] }
     key_mean:     { op: scale_const,           inputs: [key_sum.out] }
-    rmsnorm:      { op: rmsnorm_unscaled,      inputs: [key_mean.out] }
-    norm:         { op: mul,                   inputs: [rmsnorm.out, external.weight] }
+    norm:         { op: rmsnorm_one_plus,      inputs: [key_mean.out] }
     rope_slice:   { op: slice,                 inputs: [norm.out] }
     norope_slice: { op: slice,                 inputs: [norm.out] }
     rope:         { op: mrope,                 inputs: [rope_slice.out] }
@@ -53,5 +52,4 @@ naive_pattern:
     compress:     { op: token_pool_compressor, inputs: [concat.out] }
   io_mapping:
     raw_key: external.raw_key
-    weight:  external.weight
     output:  compress.out

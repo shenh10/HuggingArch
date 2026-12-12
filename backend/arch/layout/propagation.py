@@ -1481,6 +1481,7 @@ _HANDLERS = op_keyed({
     "gated_delta_rule": _recurrent.gated_delta_rule,
     "headwise_gate": _recurrent.headwise_gate,
     "rmsnorm": _linear.rmsnorm,
+    "rmsnorm_one_plus": _linear.rmsnorm,
     "rmsnorm_unscaled": _linear.rmsnorm_unscaled,
     "l2norm": _linear.l2norm,
     # Every output channel mixes the whole trailing axis and there is no

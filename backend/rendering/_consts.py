@@ -19,7 +19,7 @@ from backend.arch.ops import is_comm_op, op_labels
 # `op_keyed` registers the keys for verification — the pre-registration
 # table carried `activation` and `expand`, which no op answers to.
 STYLE_BY_OP: Dict[str, str] = op_keyed({
-    "rmsnorm": "norm", "layernorm": "norm",
+    "rmsnorm": "norm", "rmsnorm_one_plus": "norm", "layernorm": "norm",
     "linear": "op", "embedding": "embed", "add": "res",
     "mul": "op", "rope": "op",
     "softmax": "attn", "attention_score": "attn", "attention_apply": "attn",
@@ -112,4 +112,3 @@ OP_LABEL: Dict[str, str] = op_keyed(
 # Byte widths come from `backend.arch.dtypes` — one table, and a miss
 # raises there rather than defaulting.
 from backend.arch.dtypes import DTYPE_BYTES  # noqa: F401
-

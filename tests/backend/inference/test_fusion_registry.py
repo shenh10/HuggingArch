@@ -96,7 +96,6 @@ class TestShippedSchemesLoad(unittest.TestCase):
                 "fused_qk_norm_partial_rope",
                 "fused_qk_norm_rope",
                 "fused_qk_rmsnorm_rope_gate",
-                "fused_qk_rmsnorm_rope_gate_split_gain",
                 "fused_qk_rope",
                 "fused_qk_rope_partial",
                 "fused_qk_rope_partial_q",
@@ -318,9 +317,8 @@ class TestShippedBindingsLoad(unittest.TestCase):
                 # Multimodal RoPE: `MRotaryEmbedding` -> `triton_mrope`.
                 "fused_qk_mrope",
                 # Output-gated Qwen attention prologue (q|gate split + QK
-                # RMSNorm + partial rope + gate copy), both norm spellings.
+                # RMSNorm / RMSNorm(1+w) + partial rope + gate copy).
                 "fused_qk_rmsnorm_rope_gate",
-                "fused_qk_rmsnorm_rope_gate_split_gain",
                 # MiniMax-M3 per-head QK norm + partial rope.
                 "fused_qk_norm_partial_rope",
                 "moe_fused_gate",
@@ -1868,4 +1866,3 @@ def _holds_on(when, deployment, card, launch=None):
     asks it; the deployment carries no card)."""
     return (when.holds_for(deployment, launch)
             and Answers(card).decide(when.card_predicate()))
-

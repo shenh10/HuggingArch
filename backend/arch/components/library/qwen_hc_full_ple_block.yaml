@@ -23,10 +23,8 @@ graph:
   # hc_norm is a GROUPED Qwen4ExpTextRMSNorm(hc*d, group_size=d_model)
   # (modeling_qwen4_exp.py:1009, class :152-170): RMS per copy over d_model on
   # the [B,S,hc,d] stream, flattened, then × (1 + weight[hc*d]).
-  attn_hyper_connection.hc_norm_rms:           { op: rmsnorm_unscaled, in: x_ple, dim: d_model }
-  attn_merge:      { op: view_merge, in: attn_hyper_connection.hc_norm_rms }
-  attn_hyper_connection.hc_norm.weight:        { op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  attn_hyper_connection.hc_norm:               { op: mul, in: [attn_merge, attn_hyper_connection.hc_norm.weight], dim: "n_hidden_copies * d_model", formula: "y = norm · (1 + w)" }
+  attn_merge:      { op: view_merge, in: x_ple }
+  attn_hyper_connection.hc_norm:               { op: rmsnorm_one_plus, in: attn_merge, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   attn_hyper_connection.input_mix_weight_down: { op: linear, in: attn_hyper_connection.hc_norm, dims: { in: "n_hidden_copies * d_model", out: d_hc_mix }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # modeling_qwen4_exp.py:1022 — silu(input_mix_weight_down(normed) / hc_count)
   attn_mix_scale:  { op: scale_const, in: attn_hyper_connection.input_mix_weight_down, dims: { in: d_hc_mix }, formula: "y = x / n_hidden_copies" }
@@ -55,10 +53,8 @@ graph:
   attn_residual:   { op: add, in: [x_ple, attn_write], dim: d_model }
   # ===================== MLP hyper-connection (read) =====================
   # grouped hc_norm (per-copy RMS over d_model, × (1 + w)); see attn side
-  mlp_hyper_connection.hc_norm_rms:            { op: rmsnorm_unscaled, in: attn_residual, dim: d_model }
-  mlp_merge:       { op: view_merge, in: mlp_hyper_connection.hc_norm_rms }
-  mlp_hyper_connection.hc_norm.weight:         { op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  mlp_hyper_connection.hc_norm:                { op: mul, in: [mlp_merge, mlp_hyper_connection.hc_norm.weight], dim: "n_hidden_copies * d_model", formula: "y = norm · (1 + w)" }
+  mlp_merge:       { op: view_merge, in: attn_residual }
+  mlp_hyper_connection.hc_norm:                { op: rmsnorm_one_plus, in: mlp_merge, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   mlp_hyper_connection.input_mix_weight_down:  { op: linear, in: mlp_hyper_connection.hc_norm, dims: { in: "n_hidden_copies * d_model", out: d_hc_mix }, weight_axes: [{ replicated: true }, { replicated: true }] }
   mlp_mix_scale:   { op: scale_const, in: mlp_hyper_connection.input_mix_weight_down, dims: { in: d_hc_mix }, formula: "y = x / n_hidden_copies" }
   mlp_mix_act:     { op: silu, in: mlp_mix_scale, dim: d_hc_mix }

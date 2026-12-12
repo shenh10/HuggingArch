@@ -289,6 +289,7 @@ AXIS_USE = op_keyed({
     # is the one that holds either way.
     "quantise_activation": {"dim": _n("amax")},
     "rmsnorm": {"dim": _n("rms")},
+    "rmsnorm_one_plus": {"dim": _n("rms")},
     "rmsnorm_unscaled": {"dim": _n("rms")},
     "l2norm": {"dim": _n("l2")},
     "hadamard_transform": {"dim": _n("hadamard", "every output channel is a signed sum over the whole axis")},

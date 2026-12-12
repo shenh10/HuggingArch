@@ -915,7 +915,7 @@ register_signature(OpSignature(
 # providers below serve those cells; the plain ones serve the BF16 output.
 register_signature(OpSignature(
     name="rmsnorm",
-    binds_ops=('rmsnorm', 'fused_rmsnorm_quant'),
+    binds_ops=('rmsnorm', 'rmsnorm_one_plus', 'fused_rmsnorm_quant'),
     inputs=(
         TensorLayout("x", (("B", "s_query"), "d_model")),
         TensorLayout("w", ("d_model",), role="weight"),
@@ -1770,17 +1770,14 @@ register_signature(OpSignature(
 # per-head QK-RMSNorm, partial RoPE, and the gate copied out — one launch
 # in both frameworks (vLLM `fused_qk_rmsnorm_rope_gate`,
 # model_executor/layers/fused_qk_norm_rope.py:138; sglang's
-# `fused_qk_gemma_rmsnorm_rope_gate`). The two spec writings of its norm
-# (one node, or unscaled × gain) are two plans on this one cell.
+# `fused_qk_gemma_rmsnorm_rope_gate`). Both standard `rmsnorm` and
+# zero-centered `rmsnorm_one_plus` match this one plan via `op_choices`.
 # The head is `d_head` wide and only its first `d_rope` channels rotate
 # (Qwen3.5 / Qwen3.8: 256 and 64); the norm spans the whole head. The engine
-# hands q|gate head-split, `[B, n_heads, s_query, 2·d_head]`, and k; the
-# split-gain writing also hands the two gains as ports of their own
-# (`q_weight`, `k_weight`), which the cell does not read.
+# hands q|gate head-split, `[B, n_heads, s_query, 2·d_head]`, and k.
 register_signature(OpSignature(
     name="fused_qk_rmsnorm_rope_gate",
-    binds_ops=('fused_qk_rmsnorm_rope_gate',
-               'fused_qk_rmsnorm_rope_gate_split_gain'),
+    binds_ops=('fused_qk_rmsnorm_rope_gate',),
     inputs=(
         # Per head [q|gate], as the kernel takes it.
         TensorLayout("q_gate", (("B", "s_query"), ("n_heads", 2, "d_head"))),
@@ -2385,7 +2382,7 @@ register_signature(OpSignature(
     ),
     # The head-split query the indexer's projection emits, head-first.
     engine_inputs=(
-        ("q", TensorLayout("q", ("B", "n_indexer_heads", "s_query",
+        (0, TensorLayout("q", ("B", "n_indexer_heads", "s_query",
                                "d_indexer_head"))),
     ),
     dtype_slots=("activation",),
@@ -2415,7 +2412,7 @@ register_signature(OpSignature(
     # binds it.
     structural_axes=("compress_ratio",),
     engine_inputs=(
-        ("raw_key", TensorLayout("raw_key", ("B", "s_query", "d_indexer_head"))),
+        (0, TensorLayout("raw_key", ("B", "s_query", "d_indexer_head"))),
     ),
     dtype_slots=("activation", "kv"),
     doc=("QSA indexer key compression, one launch: per completed block of "
@@ -3560,14 +3557,12 @@ register_signature(OpSignature(
             TensorLayout("injection", (_HC_TOKENS, "n_hidden_copies")),
             TensorLayout("norm_weight", (_HC_PACKED,), role="weight")),
     # Each operand at its port: the sublayer's output (`block`), the
-    # injection logits, the residual (copies on their own axis there) and
-    # the gain (`weight`).
+    # injection logits, and the residual (copies on their own axis there).
+    # The norm gain belongs to the absorbed `rmsnorm_one_plus` member.
     engine_inputs=(("block", TensorLayout("block", ("B", "s_query", "d_model"))),
                    ("injection", TensorLayout("injection",
                                     ("B", "s_query", "n_hidden_copies"))),
-                   ("residual", TensorLayout("residual", _HC_COPIES_ENGINE)),
-                   ("weight", TensorLayout("norm_weight", (_HC_PACKED,),
-                                    role="weight"))),
+                   ("residual", TensorLayout("residual", _HC_COPIES_ENGINE))),
     dtype_slots=("activation",),
     doc=("The hyper-connection WRITE fused with the next read's grouped "
          "norm, one launch: the sublayer output added onto every residual "

@@ -132,6 +132,9 @@ def test_each_port_is_the_tensor_its_member_reads(model: str) -> None:
         # The same op in a layer and across a seam, both checked.
         assert {("hc_combine_norm", False),
                 ("hc_combine_norm", True)} <= checked
+        hc_ports = {launch.operand_ports for launch, _r, _g in _launches(served)
+                    if launch.op == "hc_combine_norm"}
+        assert hc_ports == {(("injection",), ("block",), ("residual",))}
 
 
 def test_one_tensor_that_is_two_ports_is_one_operand_of_both() -> None:

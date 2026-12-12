@@ -35,9 +35,7 @@ graph:
   index_k_win:     { op: view_split, in: raw_key, axis: 1, dims: { s_slots: "s_ctx / compress_ratio", window: compress_ratio } }
   index_k_sum:     { op: sum_reduce, in: index_k_win, axis: 2, dims: { in: compress_ratio } }
   index_k_pooled:  { op: scale_const, in: index_k_sum, dims: { in: d_indexer_head }, formula: "y = x / compress_ratio   (block sum → mean, once per compress_ratio tokens)" }
-  indexer.k_layernorm.rms:    { op: rmsnorm_unscaled, in: index_k_pooled, dim: d_indexer_head }
-  indexer.k_layernorm.weight: { op: parameter_vector, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
-  indexer.k_layernorm:        { op: mul, in: [indexer.k_layernorm.rms, indexer.k_layernorm.weight], dim: d_indexer_head, formula: "y = norm · (1 + w)" }
+  indexer.k_layernorm:        { op: rmsnorm_one_plus, in: index_k_pooled, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
   index_k_pe:      { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: d_rope } }
   index_k_nope:    { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope" } }
   index_k_pe_rope: { op: mrope, in: index_k_pe, dims: { dim: d_rope } }

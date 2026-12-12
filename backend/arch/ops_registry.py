@@ -10,9 +10,11 @@ from backend.arch.yaml_load import load_yaml
 import dataclasses
 from typing import Any, Dict, Mapping, Optional, Sequence
 
+import sympy as sp
 from sympy import Expr, Integer, Rational
 
-from backend.arch.eval.dim import log2 as _log2, value_of
+from backend.arch.eval.dim import log2 as _log2, require, value_of
+from backend.arch.eval.refusal import SpecRefusal
 
 from .dims import overlay_pending
 # A proposal patch runs in this module's namespace and declares a recurrent
@@ -293,6 +295,128 @@ register_op(OpSpec("rmsnorm",
     # no shipping framework does this, so any policy that hands
     # rmsnorm a Sharded(dim) input forces an upstream all_gather.
 
+))
+
+
+def _parse_int_literal(value: Any) -> tuple[bool, Optional[int]]:
+    """Parse a static numeric literal from call-site `dims:`.
+
+    Returns `(is_numeric_literal, int_value)`. Non-integer numeric literals
+    (bool, float, empty or decimal strings) return `(True, None)` so the
+    contract rejects them at load time; symbolic expressions like `"d_model"`
+    return `(False, None)` and defer to resolution-time `input_contract`.
+    """
+    if isinstance(value, bool):
+        return True, None
+    if isinstance(value, int):
+        return True, value
+    if isinstance(value, float):
+        return True, None
+    if isinstance(value, str):
+        text = value.strip()
+        if not text:
+            return True, None
+        try:
+            return True, int(text)
+        except ValueError:
+            try:
+                float(text)
+            except ValueError:
+                return False, None
+            return True, None
+    return False, None
+
+
+def _rmsnorm_one_plus_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    if "group_size" not in dims:
+        return None
+    raw_gs = dims["group_size"]
+    if raw_gs is None:
+        return ("`rmsnorm_one_plus` `group_size` must be a positive integer "
+                "divisor of `dim`, not None")
+    is_num, gs_val = _parse_int_literal(raw_gs)
+    if is_num:
+        if gs_val is None or gs_val <= 0:
+            return (f"`rmsnorm_one_plus` `group_size` must be a positive "
+                    f"integer, got {raw_gs!r}")
+        if "dim" in dims:
+            dim_is_num, dim_val = _parse_int_literal(dims["dim"])
+            if (dim_is_num and dim_val is not None and dim_val > 0
+                    and dim_val % gs_val != 0):
+                return (f"`rmsnorm_one_plus` requires `dim` ({dim_val}) to "
+                        f"be divisible by `group_size` ({gs_val})")
+    return None
+
+
+def _rmsnorm_one_plus_contract(shapes: Sequence[Sequence[Any]],
+                               dims: Dict[str, Any]) -> Optional[str]:
+    del shapes
+    if "group_size" not in dims:
+        return None
+    if "dim" not in dims:
+        return "`rmsnorm_one_plus` requires `dim` to be bound"
+    gs = value_of(dims["group_size"])
+    dim = value_of(dims["dim"])
+    if isinstance(gs, bool):
+        return f"`rmsnorm_one_plus` requires positive integer `group_size`, got {gs!r}"
+    gt = sp.sympify(sp.Gt(gs, 0))
+    if gt is sp.false:
+        return f"`rmsnorm_one_plus` requires `group_size` > 0, got group_size={gs}"
+    if gt is not sp.true:
+        require(gt, lambda at: SpecRefusal(
+            f"rmsnorm_one_plus requires group_size > 0, got group_size={at(gs)}",
+            declaration="dims.group_size",
+            fix="set `group_size` to a positive divisor of `dim`, or omit it for ungrouped RMSNorm",
+        ))
+    whole = sp.sympify(sp.Eq(sp.Mod(gs, 1), 0))
+    if whole is sp.false:
+        return f"`rmsnorm_one_plus` requires integer `group_size`, got group_size={gs}"
+    if whole is not sp.true:
+        require(whole, lambda at: SpecRefusal(
+            f"rmsnorm_one_plus requires an integer group_size, got group_size={at(gs)}",
+            declaration="dims.group_size",
+            fix="set `group_size` to a positive integer divisor of `dim`",
+        ))
+    div = sp.sympify(sp.Eq(sp.Mod(dim, gs), 0))
+    if div is sp.false:
+        return (f"`rmsnorm_one_plus` requires `dim` ({dim}) to be divisible "
+                f"by `group_size` ({gs})")
+    if div is not sp.true:
+        require(div, lambda at: SpecRefusal(
+            f"rmsnorm_one_plus requires dim ({at(dim)}) to be divisible by group_size ({at(gs)})",
+            declaration="dims.group_size",
+            fix="set `group_size` to a positive divisor of `dim`",
+        ))
+    return None
+
+
+# Zero-centered RMSNorm: `y = x * (1 + gamma) / sqrt(mean(x^2) + eps)`, with
+# optional `group_size` for per-group RMS over contiguous sub-blocks of `dim`
+# while storing a flat `(dim,)` gain (Qwen4MoeTextRMSNorm / Qwen4ExpTextRMSNorm /
+# GemmaRMSNorm). Registered as its own primitive so forward semantics and 1-pass
+# HBM traffic (`2*N*b + D*b`) are exact without splitting into `rmsnorm_unscaled
+# + add_const + mul`. FLOPs follow `eval/flops.py`'s formula-counting rule (4N:
+# x^2 + sum + x*rsqrt + *(1+gamma)).
+register_op(OpSpec("rmsnorm_one_plus",
+    tp_axis_placement=True,
+    label="RMSNorm (1+γ)",
+    couples_on=("dim",),
+    alt_shape_in=(("B", "n_heads", "s_ctx", "dim"),),
+    flops_fn=lambda d: 4 * d["B"] * d["s_ctx"] * d["dim"],
+    params_fn=lambda d: d["dim"],
+    shape_in=("B", "s_ctx", "dim"),
+    shape_out=("B", "s_ctx", "dim"),
+    shape_kind="preserve",
+    formula="y = x · (1 + γ) / sqrt(mean(x²) + ε)   (grouped per group_size when set)",
+    description=(
+        "Zero-centered RMSNorm with `(1 + γ)` gain (GemmaRMSNorm, Qwen4MoeTextRMSNorm). "
+        "Set optional `group_size` in `dims:` for grouped RMS over sub-blocks of `dim` "
+        "(requires `group_size > 0` and `dim % group_size == 0`); weight stays flat `(dim,)`."
+    ),
+    weight_shape=("dim",),
+    required_dims=("dim",),
+    call_site_dims_contract=_rmsnorm_one_plus_dims,
+    input_contract=_rmsnorm_one_plus_contract,
 ))
 
 # Weight-less RMS normalization. Same forward as `rmsnorm` minus the

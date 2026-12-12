@@ -51,7 +51,10 @@ Attention
   cost if the slice feeds a matmul]; pairing (interleaved vs rotate_half) and
   per-layer rope parameters — see the constant rule below [sem]
 - qk-norm: present? per-head or full-width? before or after RoPE? weighted or
-  weight-free (`q *= rsqrt(mean(q²)+eps)` has no tensor) [sem; bytes if unfused]
+  weight-free (`q *= rsqrt(mean(q²)+eps)` has no tensor); standard `x * weight`
+  (`rmsnorm`) vs zero-centered `x * (1 + weight)` (`rmsnorm_one_plus`, with
+  `dims: { dim: ..., group_size: ... }` when grouped — never split into
+  `rmsnorm_unscaled + parameter_vector + add_const + mul`) [sem; bytes if unfused]
 - SWA / NoPE / global layer pattern and window size (one row per assignment
   rule, checked for every layer index) [KV][cost]
 - output-side ops: inverse RoPE on the attention output, output gates, grouped
@@ -152,6 +155,11 @@ entry if no primitive fits.
   gate is `sigmoid(gate)` in transformers, vLLM and sglang whatever the
   field says, so a sigmoid attention gate beside `output_gate_type: swish`
   is faithful.
+- Zero-centered RMSNorm (`y = norm(x) * (1 + weight)`, e.g. `GemmaRMSNorm` /
+  `Qwen4MoeTextRMSNorm`, optionally grouped via `group_size`): a single
+  `rmsnorm_one_plus` node (not a decomposed `rmsnorm_unscaled + add_const +
+  mul` chain). Standard `y = norm(x) * weight` norms (including
+  `RMSNormGated`) stay `rmsnorm`.
 - A cross-layer value written in the form the system context's
   "`forward()` pattern → stream form" table gives for its pattern: the layer
   loop as the stack's carried `hidden`; a threaded

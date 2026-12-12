@@ -20,7 +20,7 @@ components:
   attention_swa: <comp_name>      # (optional) alternate attention for SWA layers
   ffn_dense: <component_name>     # dense FFN slot (also the default in dense models)
   ffn_moe: <component_name>       # (optional) MoE FFN for MoE layers
-  norm: rmsnorm | layernorm       # normalization type
+  norm: rmsnorm | rmsnorm_one_plus | layernorm   # normalization type
   block: pre_norm | post_norm     # block pattern (residual structure)
 
 dims:
@@ -1016,11 +1016,21 @@ including the input embedding.
 ### Persistent distributed endpoints (`weight_axes` / `expert_weight`)
 
 Every direct occurrence of `embedding`, `linear`, `linear_param`,
-`per_head_linear`, `conv1d`, `rmsnorm`, `layernorm`, `parameter_vector`,
-`parameter_tensor`, or `rotary_inv_freq_buffer` must declare one `weight_axes`
-entry per STORED tensor axis, in checkpoint shape order. A reused component
+`per_head_linear`, `conv1d`, `rmsnorm`, `rmsnorm_one_plus`, `layernorm`,
+`parameter_vector`, `parameter_tensor`, or `rotary_inv_freq_buffer` must
+declare one `weight_axes` entry per STORED tensor axis, in checkpoint shape
+order. A reused component
 supplies this contract for its own leaves; author it only for direct nodes in a
 new draft/inline component or a top-level model weight.
+
+For zero-centered RMSNorm modules whose forward multiplies by `(1 + weight)`
+(e.g., `GemmaRMSNorm`, `Qwen4MoeTextRMSNorm`), use the first-class primitive
+`rmsnorm_one_plus` rather than splitting into `rmsnorm_unscaled +
+parameter_vector + add_const + mul`. When the module normalizes contiguous
+sub-blocks independently with a flat `(dim,)` gain, pass `group_size` in
+`dims:` (for example `dims: { dim: "n_hidden_copies * d_model", group_size: d_model }`;
+`group_size` must be a positive integer dividing `dim`). Keep standard
+`x * weight` norms (such as `RMSNormGated`) on `rmsnorm`.
 
 This is the authoring rule for every new/edited spec. Legacy specs still load
 while endpoint migration is in progress, but layout reports an omitted

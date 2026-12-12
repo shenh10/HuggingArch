@@ -1900,15 +1900,14 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 _, _, ops = fused(framework)
                 self.assertEqual(ops["qsa_index_q_norm_rope"], [
                     "index_q_nope", "index_q_pe", "index_q_pe_rope",
-                    "index_q_rope", "indexer.q_layernorm",
-                    "indexer.q_layernorm.rms"])
+                    "index_q_rope", "indexer.q_layernorm"])
                 if framework == "vllm" or not phase:
                     self.assertIn("index_k_sum",
                                   ops["qsa_index_k_compress_store"])
                 else:
                     self.assertNotIn("qsa_index_k_compress_store", ops)
-                self.assertIn("q_norm.rms",
-                              ops["fused_qk_rmsnorm_rope_gate_split_gain"])
+                self.assertIn("q_norm",
+                              ops["fused_qk_rmsnorm_rope_gate"])
             out, rewrite, ops = fused("vllm")
             if phase:
                 self.assertNotIn("flash_dsa_gated", ops)
@@ -1967,6 +1966,79 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
             else:
                 self.assertIn("index_k_sum",
                               sglang["qsa_index_k_compress_store"])
+
+    def test_hc_combine_norm_and_ple_gate_do_not_match_plain_rmsnorm_one_plus(self):
+        """Negative boundary check for grouped `rmsnorm_one_plus` fusion plans:
+        a plain `add -> rmsnorm_one_plus` (no HC `view_merge` / write gate)
+        must not match `hc_combine_norm`, and two `rmsnorm_one_plus` norms
+        multiplied together without the PLE `signed_sqrt` retrieval topology
+        must not match `ple_gate`."""
+        from backend.arch.schema.graph import BlockGraph, GraphNode
+        from backend.arch.schema.spec import ArchSpec, ModelLayer
+        from backend.arch.loader import SpecLoader
+
+        plain_block = BlockGraph(
+            role="block",
+            graph={
+                "proj": GraphNode(
+                    op="linear", inputs=["x"],
+                    dims={"in": "d_model", "out": "d_model"},
+                    weight_axes=[{"replicated": True}, {"replicated": True}],
+                ),
+                "res": GraphNode(op="add", inputs=["x", "proj"], dim="d_model"),
+                "norm_a": GraphNode(
+                    op="rmsnorm_one_plus", inputs=["res"], dim="d_model",
+                    weight_axes=[{"replicated": True}],
+                ),
+                "norm_b": GraphNode(
+                    op="rmsnorm_one_plus", inputs=["proj"], dim="d_model",
+                    weight_axes=[{"replicated": True}],
+                ),
+                "prod": GraphNode(op="mul", inputs=["norm_a", "norm_b"], dim="d_model"),
+            },
+            outputs=["prod"],
+        )
+        spec = ArchSpec(
+            name="plain_rmsnorm_one_plus_negative",
+            match={"architectures": ["Qwen4ExpForConditionalGeneration"]},
+            dims={"d_model": "config.hidden_size", "n_vocab": "config.vocab_size",
+                  "n_layers": "config.num_hidden_layers", "s_max": "4096"},
+            model_inputs={"input_ids": {"kind": "tokens"}},
+            blocks={"plain_block": plain_block},
+            model=[
+                ModelLayer(
+                    name="embed", op="embedding",
+                    dims={"n_vocab": "n_vocab", "d_model": "d_model"},
+                    inputs=["input_ids"],
+                    weight_axes=[{"replicated": True}, {"replicated": True}],
+                ),
+                ModelLayer(
+                    name="layers", template="plain_block", repeat="n_layers",
+                    inputs=["embed"],
+                    streams={"hidden": {"carries": True}},
+                ),
+                ModelLayer(
+                    name="lm_head", op="linear", boundary_role="output_head",
+                    inputs=["layers"],
+                    dims={"in": "d_model", "out": "n_vocab"},
+                    weight_axes=[{"replicated": True}, {"replicated": True}],
+                ),
+            ],
+        )
+        cfg = {"architectures": ["Qwen4ExpForConditionalGeneration"],
+               "hidden_size": 256, "vocab_size": 1024, "num_hidden_layers": 2,
+               "torch_dtype": "bfloat16"}
+        resolved = SpecLoader().resolve(spec, cfg)
+        analysis = Deployment(Program.of(resolved)).at(
+            batch=1, input_tokens=16).analyze()
+        fused, _ = Framework.of(
+            get_binding("vllm").deployed(ServingDeployment.at(activation_dtype="BF16")),
+            FUSION_SCHEMES, _card("H100-SXM"),
+        ).rewrite(analysis.program, analysis)
+        fused_ops = {n.op for n in fused.nodes() if isinstance(n, FusedNode)}
+        self.assertNotIn("hc_combine_norm", fused_ops)
+        self.assertNotIn("ple_gate", fused_ops)
+        self.assertNotIn("fused_add_rmsnorm", fused_ops)
 
     def test_kimi_k3_whole_mixer_decode_follows_its_dispatch(self):
         """Kimi-K3 decode: vLLM runs the whole KDA mixer as one launch

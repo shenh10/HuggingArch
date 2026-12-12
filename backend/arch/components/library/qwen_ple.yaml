@@ -74,17 +74,9 @@ graph:
   # norm_key / norm_query / norm_conv are GROUPED Qwen4ExpTextRMSNorm
   # (hc*d, group_size=d_model; modeling_qwen4_exp.py:1203-1205, class :152-170):
   # RMS is taken per hc copy of width d_model, then × (1 + weight[hc*d]).
-  norm_key.split:  { op: view_split, in: key_proj, axis: -1, dims: { n_heads: n_hidden_copies, d_head: d_model } }
-  norm_key.rms:    { op: rmsnorm_unscaled, in: norm_key.split, dim: d_model }
-  norm_key.merge:  { op: view_merge, in: norm_key.rms }
-  norm_key.weight: { op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  norm_key:        { op: mul, in: [norm_key.merge, norm_key.weight], dim: "n_hidden_copies * d_model", formula: "y = norm · (1 + w)" }
+  norm_key:        { op: rmsnorm_one_plus, in: key_proj, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   value_proj:  { op: linear, in: emb, dims: { in: d_ple, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
-  norm_query.split:  { op: view_split, in: x, axis: -1, dims: { n_heads: n_hidden_copies, d_head: d_model } }
-  norm_query.rms:    { op: rmsnorm_unscaled, in: norm_query.split, dim: d_model }
-  norm_query.merge:  { op: view_merge, in: norm_query.rms }
-  norm_query.weight: { op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  norm_query:        { op: mul, in: [norm_query.merge, norm_query.weight], dim: "n_hidden_copies * d_model", formula: "y = norm · (1 + w)" }
+  norm_query:      { op: rmsnorm_one_plus, in: x, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   # gate = Σ_d(key·query)/√d, signed sqrt, sigmoid  → one scalar per copy
   kq:          { op: mul, in: [norm_key, norm_query], dim: "n_hidden_copies * d_model" }
   kq_view:     { op: view_split, in: kq, axis: -1, dims: { n_heads: n_hidden_copies, d_head: d_model } }
@@ -98,11 +90,8 @@ graph:
   value_bcast: { op: broadcast, in: value_proj, axis: -2, dims: { width: n_hidden_copies } }
   gated_value: { op: mul, in: [value_bcast, gate_exp], dim: d_model }
   gated_flat:  { op: view_merge, in: gated_value }
-  # grouped norm_conv: RMS over each copy's d_model on the [B,S,hc,d] view
-  norm_conv.rms:    { op: rmsnorm_unscaled, in: gated_value, dim: d_model }
-  norm_conv.merge:  { op: view_merge, in: norm_conv.rms }
-  norm_conv.weight: { op: parameter_vector, dim: "n_hidden_copies * d_model", weight_axes: [{ replicated: true }] }
-  norm_conv:        { op: mul, in: [norm_conv.merge, norm_conv.weight], dim: "n_hidden_copies * d_model", formula: "y = norm · (1 + w)" }
+  # grouped norm_conv: RMS over each copy's d_model, × (1 + w)
+  norm_conv:        { op: rmsnorm_one_plus, in: gated_flat, dims: { dim: "n_hidden_copies * d_model", group_size: d_model }, weight_axes: [{ replicated: true }] }
   # depthwise causal conv, kernel ple_conv_kernel_size (s_ple_conv), dilation
   # ngram_size (n_ngram) (:1207-1214)
   conv1d:      { op: conv1d, in: norm_conv, dims: { C: "n_hidden_copies * d_model", C_in: "n_hidden_copies * d_model", C_out: "n_hidden_copies * d_model", kernel_size: s_ple_conv, groups: "n_hidden_copies * d_model", dilation: n_ngram, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }, { replicated: true }] }

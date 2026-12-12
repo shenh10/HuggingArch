@@ -7,7 +7,8 @@
 #
 # Naive subgraph (qwen_hc_*_block): attn_inject_scale, attn_inject_sig,
 # attn_inject_gate, attn_inject_exp, attn_bcast, attn_write, attn_residual,
-# then mlp_hyper_connection.hc_norm_rms, mlp_merge, mlp_hyper_connection.hc_norm.
+# then mlp_merge, mlp_hyper_connection.hc_norm (`rmsnorm_one_plus` with
+# `group_size: d_model`, owning its own gain).
 # Exposes the combined stream (`residual_add`) and the normed one.
 #
 # vLLM (v0.32.0): `hc_combine_norm` (models/qwen4_exp/nvidia/ops/hc.py:480,
@@ -41,13 +42,11 @@ naive_pattern:
     block_broadcast:     { op: broadcast,        inputs: [external.block] }
     write:               { op: mul,              inputs: [block_broadcast.out, injection_broadcast.out] }
     residual_add:        { op: add,              inputs: [external.residual, write.out] }
-    rmsnorm:             { op: rmsnorm_unscaled, inputs: [residual_add.out] }
-    merge:               { op: view_merge,       inputs: [rmsnorm.out] }
-    norm:                { op: mul,              inputs: [merge.out, external.weight] }
+    merge:               { op: view_merge,       inputs: [residual_add.out] }
+    norm:                { op: rmsnorm_one_plus, inputs: [merge.out] }
   io_mapping:
     injection:    external.injection
     block:        external.block
     residual:     external.residual
-    weight:       external.weight
     residual_out: residual_add.out
     output:       norm.out
