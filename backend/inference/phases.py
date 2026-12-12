@@ -35,7 +35,17 @@ from backend.arch.layout.stages import StagePlacement
 from backend.arch.layout.materialize_comm import payload_substituted
 import sympy as sp
 from dataclasses import dataclass, field
-from typing import Any, Callable, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+    TypedDict,
+)
 
 from backend.arch.ops import OpSpec
 from backend.arch.ops import weight_shape_of
@@ -59,6 +69,28 @@ from .step_eval import evaluate_step
 from backend.measure.measured import MeasuredTrack
 
 
+class PhaseTimingFields(TypedDict):
+    """Timing fields on a phase result that are published as `None` whenever a
+    walked deployment's step time is withheld (`time_unpublished_reason`)."""
+
+    t_compute_s: Optional[float]
+    t_memory_s: Optional[float]
+    t_comm_s: Optional[float]
+    t_sol_s: Optional[float]
+    t_sol_by_bound: Optional[Dict[str, float]]
+    t_sol_by_bound_share: Optional[Dict[str, float]]
+    t_measured_s: Optional[float]
+
+
+class PipelineStructureFields(TypedDict):
+    """Structural fields preserved on `pipeline_time` when step times are
+    withheld so another card or batch can re-price every pipeline stage."""
+
+    stages: int
+    stage: int
+    stage_laws: List[List[Dict[str, Any]]]
+
+
 #: The times a step publishes only when it HAS one. A phase that was walked
 #: but whose step time is withheld (`time_unpublished_reason`: a deployment
 #: that admits no batch at this seq) publishes EVERY one of these as `None`,
@@ -66,16 +98,16 @@ from backend.measure.measured import MeasuredTrack
 #: rate, so a partial set is a wrong number, not a partial answer. Declared
 #: once because two producers state it: `estimate_phase`'s no-capacity
 #: branch below, and `batch_sweep.phase_at` when it re-prices such a step at
-#: another batch or card.
-WITHHELD_TIMES: Tuple[str, ...] = (
-    "t_compute_s", "t_memory_s", "t_comm_s", "t_sol_s",
-    "t_sol_by_bound", "t_sol_by_bound_share", "t_measured_s",
-)
+#: another batch or card. Derived from `PhaseTimingFields.__annotations__`.
+WITHHELD_TIMES: Tuple[str, ...] = tuple(PhaseTimingFields.__annotations__)
 #: What survives in `pipeline_time` when the times go: the step's STRUCTURE —
 #: which stage this rank is, how many there are, and every stage's row laws —
 #: so a card that does admit a batch can price the same stages. The sums
-#: (`t_sol`, `t_compute`, `per_stage`, …) go with the times.
-WITHHELD_PIPELINE: Tuple[str, ...] = ("stages", "stage", "stage_laws")
+#: (`t_sol`, `t_compute`, `per_stage`, …) go with the times. Derived from
+#: `PipelineStructureFields.__annotations__`.
+WITHHELD_PIPELINE: Tuple[str, ...] = tuple(
+    PipelineStructureFields.__annotations__
+)
 
 
 @dataclass

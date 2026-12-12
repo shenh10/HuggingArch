@@ -29,6 +29,8 @@ from backend.arch.layout.stages import StagePlacement
 from backend.inference.gpu_specs import load_gpu_specs
 from backend.inference.module_rows import served
 from backend.inference.capacity import (
+    _DISAGG_DECODE_FIELDS,
+    _DISAGG_DECODE_ROWS,
     estimate_pending,
     finish_estimates,
 )
@@ -260,23 +262,6 @@ def _decode_deployment_env(
         if "ep_load_factor" in d["parallel"]:
             env["ep_load_factor"] = rho
     return env
-
-
-# Fields owned by the DECODE deployment in a disaggregated result: the decode
-# latency phase + everything KV-capacity (the decode deployment holds the KV
-# cache). Prefill-owned fields (prefill phase, `max_prefill_batch_*`, the
-# prefill weight breakdown) stay from the base (prefill) result.
-#: The decode cluster's own row lists. Every field named after one — the
-#: list and what is derived from it (`<list>_measured_by_declaration`, …) —
-#: is the decode cluster's too (`_decode_owned`).
-_DISAGG_DECODE_ROWS = ("per_op_timing_decode", "per_op_timing_draft")
-_DISAGG_DECODE_FIELDS = (
-    "max_tokens_per_gpu", "max_tokens_total",
-    "max_batch_per_gpu", "max_batch_total",
-    "max_decode_batch_per_gpu", "max_decode_batch_total",
-    "kv_cache", "kv_replication_factor", "memory",
-    "unique_tokens_multiplier", "estimated_max_fraction",
-)
 
 
 def _refuse_count_beside_mesh(stated: Optional[int],

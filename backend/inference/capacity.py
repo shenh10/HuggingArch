@@ -27,7 +27,8 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field, fields, replace
 from typing import (Callable, FrozenSet, Any, Dict, Iterable, Iterator, List,
-                    Literal, Mapping, NamedTuple, Optional, Tuple, Union)
+                    Literal, Mapping, NamedTuple, Optional, Tuple, Union,
+                    get_args)
 
 import sympy as sp
 
@@ -725,11 +726,215 @@ def _direct_batches(ceilings: CapacityCeilings, *,
             "per_op_timing_draft": dec}
 
 
+DisaggOwner = Literal["prefill", "decode", "shared"]
+RowListPhase = Literal["prefill", "decode"]
+
+
+@dataclass(frozen=True)
+class CapacityField:
+    """One top-level field of `estimate_capacity(...)`'s published result.
+
+    Declared once here so every consumer that partitions `estimate_capacity`'s
+    keys reads one table instead of maintaining a hand-written subset:
+
+    * `step_only`: produced only when a deployment admits a request and runs
+      a step; omitted by `without_step` and absent from `refused_estimate`.
+    * `disagg_owner`: which deployment owns this field in a disaggregated
+      response (`backend.api.routes.inference._stitch_disagg`):
+      `"decode"` (taken from the decode cluster, or popped if absent there),
+      `"prefill"` (stays from the base prefill cluster), or `"shared"` (a
+      model/workload invariant or explicitly merged across both clusters).
+    * `row_list_phase`: `"prefill"` or `"decode"` for per-op timing row lists
+      (`per_op_timing`, `per_op_timing_decode`, `per_op_timing_draft`); `None`
+      for all other fields. Companion keys prefixed `<row_list>_` (such as
+      `<row_list>_measured_by_declaration` from `batch_sweep.apply_measured`)
+      inherit their parent row list's phase and disagg ownership.
+    * `optional`: True when a servable estimate publishes the field only under
+      a specific request/model feature (`head_repartition_kv_producers`,
+      `per_op_timing_draft`, `encode`); False when every servable estimate
+      publishes it.
+    """
+
+    name: str
+    step_only: bool = False
+    disagg_owner: DisaggOwner = "prefill"
+    row_list_phase: Optional[RowListPhase] = None
+    optional: bool = False
+
+    def __post_init__(self) -> None:
+        if not self.name:
+            raise ValueError("CapacityField.name must be non-empty")
+        if self.disagg_owner not in get_args(DisaggOwner):
+            raise ValueError(
+                f"CapacityField({self.name!r}): disagg_owner must be one of "
+                f"{get_args(DisaggOwner)}, got {self.disagg_owner!r}"
+            )
+        if self.row_list_phase is not None:
+            if self.row_list_phase not in get_args(RowListPhase):
+                raise ValueError(
+                    f"CapacityField({self.name!r}): row_list_phase must be "
+                    f"one of {get_args(RowListPhase)} or None, got "
+                    f"{self.row_list_phase!r}"
+                )
+            if not self.step_only:
+                raise ValueError(
+                    f"CapacityField({self.name!r}): row-list fields are "
+                    "step-only and must set step_only=True"
+                )
+            if self.disagg_owner != self.row_list_phase:
+                raise ValueError(
+                    f"CapacityField({self.name!r}): row_list_phase="
+                    f"{self.row_list_phase!r} must match disagg_owner="
+                    f"{self.disagg_owner!r}"
+                )
+
+
+#: Exhaustive partition of `estimate_capacity(...)`'s top-level result keys.
+#: Every field declares whether it requires a running step (`step_only`),
+#: which deployment owns it in disaggregated serving (`disagg_owner`),
+#: whether it is a per-op row list for a phase (`row_list_phase`), and
+#: whether it is feature-conditional (`optional`). Adding a new top-level key
+#: to `estimate_capacity` without declaring its partition here fails the
+#: exhaustive partition gate in `tests/backend/inference/test_without_step.py`.
+CAPACITY_FIELDS: Tuple[CapacityField, ...] = (
+    # --- Shared: workload/model invariants and explicitly stitched fields ---
+    CapacityField("avg_input_tokens", disagg_owner="shared"),
+    CapacityField("avg_output_tokens", disagg_owner="shared"),
+    CapacityField("gpu_memory_fraction", disagg_owner="shared"),
+    CapacityField("weight_bytes_total", disagg_owner="shared"),
+    CapacityField("precision", disagg_owner="shared"),
+    CapacityField("roles_present", disagg_owner="shared"),
+    CapacityField("moe_enabled", disagg_owner="shared"),
+    CapacityField("shape_warnings", disagg_owner="shared"),
+    CapacityField("max_context_tokens", disagg_owner="shared"),
+    CapacityField("beyond_max_context", disagg_owner="shared"),
+    CapacityField("phases", disagg_owner="shared"),
+    CapacityField("infeasibility_reason", disagg_owner="shared"),
+    CapacityField("parallel_warnings", disagg_owner="shared"),
+    CapacityField("assumptions", disagg_owner="shared"),
+    CapacityField("vs_naive_delta", step_only=True, disagg_owner="shared"),
+    # --- Prefill-owned: base deployment hardware/mesh, prefill ceilings, rows & encode ---
+    CapacityField("gpu", disagg_owner="prefill"),
+    CapacityField("num_gpus", disagg_owner="prefill"),
+    CapacityField("cluster_size", disagg_owner="prefill"),
+    CapacityField("parallel", disagg_owner="prefill"),
+    CapacityField("peak_flops_per_sec", disagg_owner="prefill"),
+    CapacityField("peak_source", disagg_owner="prefill"),
+    CapacityField("peak_hbm_bw_bytes_per_sec", disagg_owner="prefill"),
+    CapacityField("weight_breakdown", disagg_owner="prefill"),
+    CapacityField("formulas", disagg_owner="prefill"),
+    CapacityField("max_prefill_batch_per_gpu", disagg_owner="prefill"),
+    CapacityField("max_prefill_batch_total", disagg_owner="prefill"),
+    CapacityField("activation_peak", disagg_owner="prefill"),
+    CapacityField("head_repartition_kv_producers", disagg_owner="prefill",
+                  optional=True),
+    CapacityField("per_op_timing", step_only=True, disagg_owner="prefill",
+                  row_list_phase="prefill"),
+    CapacityField("encode", step_only=True, disagg_owner="prefill",
+                  optional=True),
+    # --- Decode-owned: KV capacity, decode ceilings/memory, and decode/draft row lists ---
+    CapacityField("max_tokens_per_gpu", disagg_owner="decode"),
+    CapacityField("max_tokens_total", disagg_owner="decode"),
+    CapacityField("max_batch_per_gpu", disagg_owner="decode"),
+    CapacityField("max_batch_total", disagg_owner="decode"),
+    CapacityField("max_decode_batch_per_gpu", disagg_owner="decode"),
+    CapacityField("max_decode_batch_total", disagg_owner="decode"),
+    CapacityField("kv_cache", disagg_owner="decode"),
+    CapacityField("kv_replication_factor", disagg_owner="decode"),
+    CapacityField("memory", disagg_owner="decode"),
+    CapacityField("unique_tokens_multiplier", disagg_owner="decode"),
+    CapacityField("estimated_max_fraction", disagg_owner="decode"),
+    CapacityField("per_op_timing_decode", step_only=True, disagg_owner="decode",
+                  row_list_phase="decode"),
+    CapacityField("per_op_timing_draft", step_only=True, disagg_owner="decode",
+                  row_list_phase="decode", optional=True),
+)
+
+
+def _hold_capacity_fields() -> None:
+    seen: set[str] = set()
+    for spec in CAPACITY_FIELDS:
+        if spec.name in seen:
+            raise ValueError(f"CapacityField {spec.name!r} declared twice")
+        seen.add(spec.name)
+
+
+_hold_capacity_fields()
+
+
+def capacity_fields(
+    *,
+    step_only: Optional[bool] = None,
+    disagg_owner: Optional[DisaggOwner] = None,
+    row_list_phase: Optional[Union[RowListPhase, bool]] = None,
+    optional: Optional[bool] = None,
+) -> Tuple[CapacityField, ...]:
+    """The declared `CAPACITY_FIELDS` matching the asked partition predicates.
+
+    `row_list_phase`: `None` matches all fields; `"prefill"` or `"decode"`
+    matches row lists of that phase; `True` matches any row list; `False`
+    matches non-row-list fields.
+    """
+    if disagg_owner is not None and disagg_owner not in get_args(DisaggOwner):
+        raise ValueError(
+            f"unknown disagg_owner {disagg_owner!r}; expected one of "
+            f"{get_args(DisaggOwner)}"
+        )
+    if (row_list_phase is not None
+            and not isinstance(row_list_phase, bool)
+            and row_list_phase not in get_args(RowListPhase)):
+        raise ValueError(
+            f"unknown row_list_phase {row_list_phase!r}; expected one of "
+            f"{get_args(RowListPhase)}, bool, or None"
+        )
+    out: List[CapacityField] = []
+    for spec in CAPACITY_FIELDS:
+        if step_only is not None and spec.step_only is not step_only:
+            continue
+        if disagg_owner is not None and spec.disagg_owner != disagg_owner:
+            continue
+        if optional is not None and spec.optional is not optional:
+            continue
+        if row_list_phase is not None:
+            if isinstance(row_list_phase, bool):
+                if (spec.row_list_phase is not None) is not row_list_phase:
+                    continue
+            elif spec.row_list_phase != row_list_phase:
+                continue
+        out.append(spec)
+    return tuple(out)
+
+
+def capacity_field_names(**asked: Any) -> Tuple[str, ...]:
+    """The names of `capacity_fields(**asked)` in declaration order."""
+    return tuple(spec.name for spec in capacity_fields(**asked))
+
+
 #: What a result states of its STEPS beside its phases and row lists
 #: (`PendingEstimate.finish`): the fusion delta, a step time per phase, and
 #: the encode step — its stacks' rows, module tables and times. A card that
-#: admits no request runs none of them (`without_step`).
-_STEP_ONLY = ("vs_naive_delta", "encode")
+#: admits no request runs none of them (`without_step`). Derived from
+#: `CAPACITY_FIELDS`.
+_STEP_ONLY: Tuple[str, ...] = capacity_field_names(
+    step_only=True, row_list_phase=False,
+)
+
+#: The decode cluster's own row lists in a disaggregated result. Every field
+#: named after one — the list and what is derived from it
+#: (`<list>_measured_by_declaration`, …) — is the decode cluster's too
+#: (`backend.api.routes.inference._stitch_disagg`). Derived from
+#: `CAPACITY_FIELDS`.
+_DISAGG_DECODE_ROWS: Tuple[str, ...] = capacity_field_names(
+    row_list_phase="decode",
+)
+
+#: Non-row-list top-level fields owned by the DECODE deployment in a
+#: disaggregated result: KV capacity, decode ceilings, and memory. Prefill-owned
+#: fields (prefill phase, `max_prefill_batch_*`, the prefill weight breakdown)
+#: stay from the base (prefill) result. Derived from `CAPACITY_FIELDS`.
+_DISAGG_DECODE_FIELDS: Tuple[str, ...] = capacity_field_names(
+    disagg_owner="decode", row_list_phase=False,
+)
 
 
 def withheld_phase(name: str, reason: str) -> Dict[str, Any]:

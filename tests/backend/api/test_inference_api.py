@@ -606,6 +606,118 @@ class TestRoutingImbalanceRequest:
         assert out["decode_deployment"]["infeasibility_reason"] == "weights do not fit"
 
 
+class TestDisaggPartitionContract:
+    """Disaggregated stitching reads its decode-owned fields and row lists
+    directly from `capacity.CAPACITY_FIELDS` and preserves every field's
+    declared `disagg_owner` across real prefill/decode deployments."""
+
+    def test_disagg_constants_imported_from_capacity_partition(self):
+        """`api/routes/inference.py` must import `_DISAGG_DECODE_ROWS` and
+        `_DISAGG_DECODE_FIELDS` directly from `capacity.py`'s single partition
+        declaration rather than restating them locally."""
+        from backend.api.routes import inference as inf_routes
+        from backend.inference import capacity as cap
+
+        assert inf_routes._DISAGG_DECODE_ROWS is cap._DISAGG_DECODE_ROWS
+        assert inf_routes._DISAGG_DECODE_FIELDS is cap._DISAGG_DECODE_FIELDS
+
+    def test_disagg_partition_semantics_do_not_drift(self):
+        """Every field in `CAPACITY_FIELDS` follows its declared `disagg_owner`
+        (`decode`, `prefill`, or `shared`) across a real prefill/decode pair
+        whose deployments differ on GPU SKU, parallelism, KV replication, and
+        unique-tokens multiplier."""
+        from backend.api.routes.inference import _stitch_disagg
+        from backend.arch.layout.parallel_config import ParallelConfig
+        from backend.inference.capacity import (
+            _DISAGG_DECODE_FIELDS,
+            _DISAGG_DECODE_ROWS,
+            capacity_field_names,
+            estimate_capacity,
+        )
+
+        model_id = "meta-llama/Llama-3.2-1B"
+        cfg, res = snapshot_config(model_id), resolve_snapshot(model_id)
+        prefill_res = estimate_capacity(
+            config=cfg, resolved=res, gpu_sku="H100-SXM", num_gpus=16,
+            parallel=ParallelConfig(tp_attention=16, tp_dense_ffn=16),
+            avg_input_tokens=512, avg_output_tokens=128,
+            selection_mode="theoretical_only",
+        )
+        decode_res = estimate_capacity(
+            config=cfg, resolved=res, gpu_sku="B200", num_gpus=2,
+            parallel=ParallelConfig(dp_attention=2),
+            avg_input_tokens=512, avg_output_tokens=128,
+            selection_mode="theoretical_only",
+        )
+        stitched = _stitch_disagg(prefill_res, decode_res)
+
+        # Every decode-owned field genuinely differs between prefill and decode
+        # here, so this gate catches any dropped or misclassified decode field.
+        for key in _DISAGG_DECODE_FIELDS:
+            assert prefill_res[key] != decode_res[key], (
+                f"test fixture should distinguish prefill vs decode on {key!r}"
+            )
+            assert stitched[key] == decode_res[key], key
+
+        assert prefill_res["per_op_timing_decode"] != decode_res["per_op_timing_decode"]
+        assert stitched["per_op_timing_decode"] == decode_res["per_op_timing_decode"]
+        assert "per_op_timing_draft" not in stitched
+
+        # Every non-optional prefill-owned field also genuinely differs between
+        # prefill and decode here and must stay from prefill.
+        for key in capacity_field_names(disagg_owner="prefill", optional=False):
+            assert prefill_res[key] != decode_res[key], (
+                f"test fixture should distinguish prefill vs decode on {key!r}"
+            )
+            assert stitched[key] == prefill_res[key], key
+
+        # Shared fields: 10 workload/model invariants stay identical across both
+        # deployments, while the 5 stitched shared fields merge both clusters.
+        stitched_shared = {
+            "phases", "vs_naive_delta", "infeasibility_reason",
+            "parallel_warnings", "assumptions",
+        }
+        for key in capacity_field_names(disagg_owner="shared"):
+            if key in stitched_shared:
+                continue
+            assert stitched[key] == prefill_res[key] == decode_res[key], key
+        assert stitched["phases"] == {
+            "prefill": prefill_res["phases"]["prefill"],
+            "decode": decode_res["phases"]["decode"],
+        }
+        assert stitched["vs_naive_delta"] == {
+            "prefill": prefill_res["vs_naive_delta"]["prefill"],
+            "decode": decode_res["vs_naive_delta"]["decode"],
+        }
+        assert set(stitched) - set(capacity_field_names()) == {
+            "disagg", "prefill_deployment", "decode_deployment",
+        }
+
+        # Decode-owned draft rows and `<row_list>_measured_by_declaration`
+        # companions follow `_DISAGG_DECODE_ROWS` both when present on decode
+        # (and absent on prefill) and when absent on decode (and present on prefill).
+        assert "per_op_timing_draft" in _DISAGG_DECODE_ROWS
+        draft_rows = [{"uid": 99, "op": "draft_linear"}]
+        draft_meas = {"draft_parent": 0.42}
+        with_decode_draft = _stitch_disagg(
+            prefill_res,
+            {**decode_res,
+             "per_op_timing_draft": draft_rows,
+             "per_op_timing_draft_measured_by_declaration": draft_meas},
+        )
+        assert with_decode_draft["per_op_timing_draft"] == draft_rows
+        assert with_decode_draft["per_op_timing_draft_measured_by_declaration"] == draft_meas
+
+        without_decode_draft = _stitch_disagg(
+            {**prefill_res,
+             "per_op_timing_draft": draft_rows,
+             "per_op_timing_draft_measured_by_declaration": draft_meas},
+            decode_res,
+        )
+        assert "per_op_timing_draft" not in without_decode_draft
+        assert "per_op_timing_draft_measured_by_declaration" not in without_decode_draft
+
+
 class TestRealSeedCSVEndToEnd:
     """Helper-computed identity from the REAL Llama-3.2-3B snapshot must
     round-trip to a measured hit in exact-match lookup.
