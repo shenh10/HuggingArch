@@ -24,6 +24,7 @@ Distinct from `backend/arch/promote.py`, which promotes draft
 from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
+from collections.abc import Sequence
 import importlib.util
 import shutil
 import subprocess
@@ -52,10 +53,10 @@ TESTS_CLASS_ANCHOR = "class TestNewPrimitivesRegistered(unittest.TestCase):"
 
 # Broadened test target list for auto-merge. Catches breakage in
 # engine/calibration paths a single-suite run would miss.
-DEFAULT_PYTEST_TARGETS = [
-    "tests/backend/arch/test_multi_output_ops.py",
-    "tests/backend/inference/test_op_calibration.py",
-]
+DEFAULT_PYTEST_TARGETS: tuple[Path, ...] = (
+    Path("tests/backend/arch/test_multi_output_ops.py"),
+    Path("tests/backend/inference/test_op_calibration.py"),
+)
 
 
 @dataclass
@@ -333,9 +334,9 @@ def _restore(snapshot: dict[Path, str]) -> None:
         p.write_text(body, encoding="utf-8")
 
 
-def _run_tests(targets: list[str]) -> tuple[bool, str, str]:
+def _run_tests(targets: Sequence[str | Path]) -> tuple[bool, str, str]:
     result = subprocess.run(
-        ["uv", "run", "pytest", *targets, "-q"],
+        ["uv", "run", "pytest", *(str(t) for t in targets), "-q"],
         cwd=REPO_ROOT,
         capture_output=True,
         text=True,
@@ -347,7 +348,7 @@ def _run_tests(targets: list[str]) -> tuple[bool, str, str]:
 def run_promote(
     op_name: str,
     *,
-    pytest_targets: list[str] | None = None,
+    pytest_targets: Sequence[str | Path] | None = None,
     skip_tests: bool = False,
 ) -> PromoteResult:
     """Insert, test, and archive an op proposal.
@@ -386,7 +387,7 @@ def run_promote(
             artifacts=artifacts,
         )
 
-    targets = pytest_targets or DEFAULT_PYTEST_TARGETS
+    targets: Sequence[str | Path] = pytest_targets or DEFAULT_PYTEST_TARGETS
     passed, stdout, stderr = _run_tests(targets)
     if not passed:
         _restore(snapshot)

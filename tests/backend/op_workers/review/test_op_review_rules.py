@@ -349,3 +349,20 @@ def test_a_recurrent_proposal_declares_its_axis_use(tmp_path):
     # not a paraphrase kept here.
     assert any("declares `axis_use`" in r
                and "recurrent_declaration_gap" in r for r in reasons), reasons
+
+
+def test_build_artifact_listing_orders_contract_files_then_extras(tmp_path):
+    from backend.op_workers.review._prompts.components import build_artifact_listing
+
+    for name in ("zeta.txt", "rationale.md", "alpha.txt", "gap.json", "patch.py"):
+        (tmp_path / name).write_text(f"body:{name}", encoding="utf-8")
+
+    listing = build_artifact_listing(tmp_path)
+    headings = [line for line in listing.splitlines() if line.startswith("### ")]
+    assert headings == [
+        "### `gap.json`",
+        "### `patch.py`",
+        "### `rationale.md`",
+        "### `alpha.txt`",
+        "### `zeta.txt`",
+    ]

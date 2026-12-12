@@ -794,13 +794,6 @@ def fallback_envs(user_id: str, run_cli: str, *, task: str,
 # endpoint's REAL model ids instead of a hand-maintained guess list.
 # ---------------------------------------------------------------------------
 
-_MODELS_DEFAULT_BASE = {
-    "claude": "https://api.anthropic.com",
-    "codex": "https://api.openai.com",
-    "kimi": "https://api.moonshot.cn",
-}
-
-
 def fetch_agent_models(agent_cli: str, api_key: str,
                        base_url: Optional[str] = None) -> list[str]:
     """Query the provider's `/v1/models` with `api_key`; return sorted model ids.
@@ -813,7 +806,7 @@ def fetch_agent_models(agent_cli: str, api_key: str,
         raise ValueError(f"unknown agent {agent_cli!r}")
     if not (api_key or "").strip():
         raise ValueError("no API key to query models with")
-    base = (base_url or _MODELS_DEFAULT_BASE[agent_cli]).rstrip("/")
+    base = (base_url or AGENT_ENV_VARS[agent_cli].default_base_url).rstrip("/")
     models_url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
     if agent_cli == "claude":
         headers = {"x-api-key": api_key, "anthropic-version": "2023-06-01"}
@@ -866,7 +859,7 @@ def probe_agent_generation(agent_cli: str, api_key: str,
     if not (model or "").strip():
         return {"ok": False, "model": None,
                 "detail": "no model configured on the credential — nothing to probe"}
-    base = (base_url or _MODELS_DEFAULT_BASE[agent_cli]).rstrip("/")
+    base = (base_url or AGENT_ENV_VARS[agent_cli].default_base_url).rstrip("/")
     t0 = _time.monotonic()
     if agent_cli == "claude":
         url = f"{base}/v1/messages"

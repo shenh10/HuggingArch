@@ -17,16 +17,6 @@ from backend.op_workers.proposal._prompts.components import (
 )
 
 
-_ARTIFACT_ORDER = [
-    "gap.json",
-    "patch.py",
-    "glossary.md",
-    "tests.py",
-    "worked_example.yaml",
-    "rationale.md",
-]
-
-
 def build_artifact_listing(op_dir: Path | str) -> str:
     """Dump every artifact file under `op_dir/` as a fenced block.
 
@@ -40,9 +30,17 @@ def build_artifact_listing(op_dir: Path | str) -> str:
     if not op_dir.is_dir():
         return f"(artifact directory not found: {op_dir})"
 
+    artifact_order = (
+        "gap.json",
+        "patch.py",
+        "glossary.md",
+        "tests.py",
+        "worked_example.yaml",
+        "rationale.md",
+    )
     files = {f.name for f in op_dir.iterdir() if f.is_file()}
-    ordered = [n for n in _ARTIFACT_ORDER if n in files]
-    extras = sorted(files - set(_ARTIFACT_ORDER))
+    ordered = [n for n in artifact_order if n in files]
+    extras = sorted(files - set(artifact_order))
 
     chunks: list[str] = []
     for name in ordered + extras:

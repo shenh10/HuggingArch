@@ -9,17 +9,20 @@ from __future__ import annotations
 
 from typing import Dict
 
-from .base import AgentBackend
+from .base import AGENT_ENV_VARS, AgentBackend
 from .claude import ClaudeBackend
 from .codex import CodexBackend
 from .kimi import KimiBackend
 
 
 _BACKENDS: Dict[str, AgentBackend] = {
-    "codex": CodexBackend(),
-    "claude": ClaudeBackend(),
-    "kimi": KimiBackend(),
+    b.cli_name: b for b in (CodexBackend(), ClaudeBackend(), KimiBackend())
 }
+if set(_BACKENDS) != set(AGENT_ENV_VARS):
+    raise RuntimeError(
+        "Agent backend registry and AGENT_ENV_VARS disagree: "
+        f"backends={sorted(_BACKENDS)}, env_vars={sorted(AGENT_ENV_VARS)}"
+    )
 
 
 def available_clis() -> tuple[str, ...]:

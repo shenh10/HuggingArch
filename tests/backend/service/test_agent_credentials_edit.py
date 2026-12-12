@@ -72,3 +72,27 @@ class TestBlankKeyEdit:
             headers=_auth(user_token),
         )
         assert r.status_code == 400
+
+
+class TestDefaultBaseUrlFromAgentEnvVars:
+    def test_fetch_and_probe_use_agent_env_vars_default_base_url(self, httpx_mock):
+        from backend.agents.base import AGENT_ENV_VARS
+        from backend.service import agent_credentials as creds
+
+        assert not hasattr(creds, "_MODELS_DEFAULT_BASE")
+        for cli, spec in AGENT_ENV_VARS.items():
+            httpx_mock.add_response(
+                method="GET",
+                url=f"{spec.default_base_url}/v1/models",
+                json={"data": [{"id": f"{cli}-model"}]},
+            )
+            assert creds.fetch_agent_models(cli, "sk-test") == [f"{cli}-model"]
+
+            probe_path = "/v1/messages" if cli == "claude" else "/v1/chat/completions"
+            httpx_mock.add_response(
+                method="POST",
+                url=f"{spec.default_base_url}{probe_path}",
+                json={"id": "ok"},
+            )
+            result = creds.probe_agent_generation(cli, "sk-test", None, f"{cli}-model")
+            assert result["ok"] is True

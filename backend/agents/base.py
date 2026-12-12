@@ -71,18 +71,19 @@ _SAFE_ENV_ALLOWLIST = (
 
 
 class AgentEnvVars(NamedTuple):
-    """The environment variables one agent CLI reads its credential, endpoint
-    and model from.
+    """The environment variables and default endpoint one agent CLI uses.
 
     `credentials` lists every variable the CLI itself accepts as its
     credential, the API key first. The host has credentials for the agent
     when any of them is set; an endpoint or a model name alone is not a
     credential. BYOK storage keeps one secret per row and hands it to the run
-    as `key` (the first name)."""
+    as `key` (the first name). `default_base_url` is the provider's official
+    base URL used when a credential does not configure a custom endpoint."""
 
     credentials: tuple[str, ...]
     base_url: str
     model: str
+    default_base_url: str
 
     @property
     def key(self) -> str:
@@ -99,11 +100,24 @@ class AgentEnvVars(NamedTuple):
 # token — what a gateway in front of ANTHROPIC_BASE_URL usually issues), so a
 # host configured with that token and no API key has claude credentials too.
 AGENT_ENV_VARS: dict[str, AgentEnvVars] = {
-    "claude": AgentEnvVars(("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
-                           "ANTHROPIC_BASE_URL", "ANTHROPIC_MODEL"),
-    "codex": AgentEnvVars(("OPENAI_API_KEY",), "OPENAI_BASE_URL", "OPENAI_MODEL"),
-    "kimi": AgentEnvVars(("KIMI_MODEL_API_KEY",), "KIMI_MODEL_BASE_URL",
-                         "KIMI_MODEL_NAME"),
+    "claude": AgentEnvVars(
+        ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_MODEL",
+        "https://api.anthropic.com",
+    ),
+    "codex": AgentEnvVars(
+        ("OPENAI_API_KEY",),
+        "OPENAI_BASE_URL",
+        "OPENAI_MODEL",
+        "https://api.openai.com",
+    ),
+    "kimi": AgentEnvVars(
+        ("KIMI_MODEL_API_KEY",),
+        "KIMI_MODEL_BASE_URL",
+        "KIMI_MODEL_NAME",
+        "https://api.moonshot.cn",
+    ),
 }
 
 

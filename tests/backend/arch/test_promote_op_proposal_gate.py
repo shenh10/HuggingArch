@@ -12,6 +12,7 @@ from __future__ import annotations
 import sys
 import unittest
 from pathlib import Path
+from unittest import mock
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -56,8 +57,22 @@ class TestProposalsSpeakTheRegistrysVocabulary(unittest.TestCase):
 class TestTheToolPointsAtRealFiles(unittest.TestCase):
     def test_test_targets_exist(self):
         self.assertTrue(promote.TESTS_PATH.is_file(), promote.TESTS_PATH)
+        self.assertIsInstance(promote.DEFAULT_PYTEST_TARGETS, tuple)
         for target in promote.DEFAULT_PYTEST_TARGETS:
+            self.assertIsInstance(target, Path)
             self.assertTrue((PROJECT_ROOT / target).exists(), target)
+
+    def test_run_tests_stringifies_path_targets(self):
+        fake = mock.Mock(returncode=0, stdout="ok", stderr="")
+        with mock.patch("backend.arch.promote_op_proposal.subprocess.run", return_value=fake) as run:
+            ok, stdout, stderr = promote._run_tests(promote.DEFAULT_PYTEST_TARGETS)
+        self.assertTrue(ok)
+        self.assertEqual((stdout, stderr), ("ok", ""))
+        cmd = run.call_args.args[0]
+        self.assertEqual(
+            cmd,
+            ["uv", "run", "pytest", *(str(p) for p in promote.DEFAULT_PYTEST_TARGETS), "-q"],
+        )
 
 
 if __name__ == "__main__":

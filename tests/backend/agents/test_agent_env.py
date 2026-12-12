@@ -574,3 +574,37 @@ def test_host_run_in_a_private_home_without_credentials_is_refused(monkeypatch, 
     # A BYOK run carries its own key; the host's absence is irrelevant.
     _, env = ClaudeBackend()._run_cwd_and_env({"ANTHROPIC_API_KEY": "k"}, str(tmp_path))
     assert env["ANTHROPIC_API_KEY"] == "k"
+
+
+def test_backends_and_agent_env_vars_match_bidirectionally():
+    """Every registered backend has an AGENT_ENV_VARS entry and vice versa,
+    and every entry declares its official default endpoint URL."""
+    from backend.agents import _BACKENDS, available_clis, get_backend
+    from backend.agents.base import AGENT_ENV_VARS
+
+    assert set(_BACKENDS) == set(AGENT_ENV_VARS)
+    assert set(available_clis()) == set(AGENT_ENV_VARS)
+    for cli, backend in _BACKENDS.items():
+        assert backend.cli_name == cli
+        assert get_backend(cli) is backend
+    for cli, spec in AGENT_ENV_VARS.items():
+        assert spec.credentials, cli
+        assert spec.base_url and spec.model, cli
+        assert spec.default_base_url.startswith("https://"), cli
+        assert not spec.default_base_url.endswith("/"), cli
+
+
+def test_safe_env_allowlist_is_disjoint_from_agent_env_vars():
+    """The scrubbed base allowlist must never pass through any agent
+    credential, endpoint URL, or model env var from the host environment."""
+    from backend.agents.base import AGENT_ENV_VARS, _SAFE_ENV_ALLOWLIST
+
+    agent_vars = {
+        var
+        for spec in AGENT_ENV_VARS.values()
+        for var in (*spec.credentials, spec.base_url, spec.model)
+    }
+    assert set(_SAFE_ENV_ALLOWLIST).isdisjoint(agent_vars)
+    assert {v.upper() for v in _SAFE_ENV_ALLOWLIST}.isdisjoint(
+        {v.upper() for v in agent_vars}
+    )
