@@ -97,7 +97,7 @@ def rules_rev() -> str:
     """
     repo = Path(__file__).resolve().parents[3]
     modules = {_owner_module(entry.owner) for entry in _RULE_INPUTS}
-    files = {Path(module.__file__ or "") for module in modules}
+    files = {Path(module.__file__ or "").resolve() for module in modules}
     h = hashlib.sha256()
     for path in sorted(files):
         h.update(path.relative_to(repo).as_posix().encode())

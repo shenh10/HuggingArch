@@ -37,7 +37,7 @@ import threading
 from dataclasses import dataclass
 from pathlib import Path
 from enum import Enum
-from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
 
 import sympy as sp
 
@@ -525,9 +525,15 @@ def _parse_symbol(name: str, entry, *, slugs, worlds) -> DimSymbol:
     return sym
 
 
-def _validate_aliases(symbols: Mapping[str, DimSymbol]) -> None:
+def _validate_aliases(
+    symbols: Mapping[str, DimSymbol],
+    *,
+    roots: Optional[Iterable[str]] = None,
+) -> None:
     """Reject aliases that name an unknown symbol, cross `kind`, or cycle."""
-    for name, sym in symbols.items():
+    names = tuple(symbols) if roots is None else tuple(roots)
+    for name in names:
+        sym = symbols[name]
         if not sym.aliases:
             continue
         for alias in sym.aliases:
@@ -547,13 +553,17 @@ def _validate_aliases(symbols: Mapping[str, DimSymbol]) -> None:
                     f"{alias!r} with mismatched kind {target.kind!r}"
                 )
     # Reject cycles in the alias graph.
-    for start, sym in symbols.items():
+    for start in names:
+        sym = symbols[start]
         if not sym.aliases:
             continue
         stack = [(a, (start, a)) for a in sym.aliases]
         while stack:
             cur, path = stack.pop()
-            for nxt in symbols[cur].aliases:
+            cur_sym = symbols.get(cur)
+            if cur_sym is None:
+                continue
+            for nxt in cur_sym.aliases:
                 if nxt in path:
                     cycle = " -> ".join((*path, nxt))
                     raise ValueError(
@@ -666,15 +676,19 @@ class LocalSymbols:
                     f"`I`). Choose a descriptive name like the dims.yaml "
                     f"ones: `n_` for a count, `d_` for a width, `s_` for "
                     f"positions.")
-            # `used_by` is stamped at promotion; only the engine supplies.
-            authored = [f for f in ("used_by", "engine_supplied")
+            # `used_by` is stamped at promotion; only the engine supplies;
+            # `aliases` belongs only to global symbols in dims.yaml.
+            authored = [f for f in ("used_by", "engine_supplied", "aliases")
                         if isinstance(entry, Mapping) and f in entry]
             if authored:
                 raise ValueError(
                     f"dim_symbols.{name}: remove {authored}. `used_by` is "
-                    f"written when the symbol is promoted into dims.yaml, and "
-                    f"a spec's symbols are bound by the spec, not supplied by "
-                    f"the engine.")
+                    f"written when the symbol is promoted into dims.yaml, a "
+                    f"spec's symbols are bound by the spec (not supplied by "
+                    f"the engine), and `aliases` is reserved for global "
+                    f"symbols in dims.yaml — if a local symbol represents the "
+                    f"same physical quantity, reuse the globally registered "
+                    f"symbol directly.")
             try:
                 sym = _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
             except ValueError as e:
@@ -805,9 +819,7 @@ def _load() -> Tuple[Dict[str, DimSymbol], Tuple[DimGroup, ...],
     """The runtime table: dims.yaml ∪ live spec-local layers, with the
     base's groups and worlds (a spec cannot declare a world)."""
     _, groups, worlds = _load_base()
-    merged = LOCAL.merged()
-    _validate_aliases(merged)
-    return merged, groups, worlds
+    return LOCAL.merged(), groups, worlds
 
 
 def parse_row(name: str, entry: Any, registry: Mapping[str, Any]) -> DimSymbol:
@@ -824,26 +836,35 @@ def validate_fragment(
 ) -> None:
     """Raise if `entries` would not load as registry symbols.
 
-    Same constructor as `_load`. `known` defaults to the live registry
-    (including any overlay); pass the target file's names when splicing
-    into a text that is not this process's registry.
+    Same constructor and alias checks as `_load_base`. `known` defaults to the
+    live registry (including any overlay); pass the target file's names when
+    splicing into a text that is not this process's registry.
     """
     if not isinstance(entries, Mapping):
         raise ValueError(
             "dims.yaml fragment must be a mapping of symbol -> entry, got "
             f"{type(entries).__name__}"
         )
-    _, groups, worlds = _load_base()
+    base, groups, worlds = _load_base()
     slugs = {g.slug for g in groups}
     if known is None:
-        known = set(_load_base()[0])
+        known_names = set(base)
+        known_table = dict(base)
+    else:
+        known_names = set(known)
+        known_table = {name: base[name] for name in known_names if name in base}
+    parsed: Dict[str, DimSymbol] = {}
     for name, entry in entries.items():
-        if name in known:
+        if name in known_names:
             raise ValueError(
                 f"dims.yaml artifact re-declares existing symbol {name!r}. "
                 f"Reuse it, or propose a differently named symbol."
             )
-        _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
+        parsed[name] = _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
+    _validate_aliases(
+        {**known_table, **parsed},
+        roots=None if known is None else parsed,
+    )
 
 
 def overlay_pending(entries: Optional[Mapping[str, Mapping]] = None) -> None:

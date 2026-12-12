@@ -77,8 +77,51 @@ from backend.inference.fusion_plans import FUSION_SCHEMES
 
 @dataclass(frozen=True)
 class PackedAxis:
-    """Several cell axes packed into one physical tensor dim."""
-    dims: Tuple[Any, ...]
+    """Several cell axes packed (multiplied) into one physical tensor dim.
+
+    Enforces a strict product invariant: `dims` must be a tuple of at least 2
+    factors, each a non-empty axis name (never the concat marker `"+"`), a
+    positive integer multiplier, or a nested `PackedAxis`.
+    """
+    dims: Tuple[Union[str, int, PackedAxis], ...]
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.dims, tuple):
+            raise ValueError(
+                f"PackedAxis.dims must be a tuple of at least 2 factors, "
+                f"got {type(self.dims).__name__}"
+            )
+        if len(self.dims) < 2:
+            raise ValueError(
+                f"PackedAxis.dims must contain at least 2 factors, "
+                f"got {self.dims!r}"
+            )
+        for part in self.dims:
+            if isinstance(part, PackedAxis):
+                continue
+            if isinstance(part, str):
+                if part == "+":
+                    raise ValueError(
+                        "PackedAxis represents a product of axes, not a "
+                        "concat sum ('+', ...)"
+                    )
+                if not part or not part.strip():
+                    raise ValueError(
+                        f"PackedAxis factor must be a non-empty axis name, "
+                        f"got {part!r}"
+                    )
+                continue
+            if isinstance(part, int) and not isinstance(part, bool):
+                if part <= 0:
+                    raise ValueError(
+                        f"PackedAxis integer factor must be positive, "
+                        f"got {part!r}"
+                    )
+                continue
+            raise ValueError(
+                f"PackedAxis factor must be a non-empty axis name, positive "
+                f"int, or nested PackedAxis, got {part!r}"
+            )
 
     def __iter__(self):
         return iter(self.dims)
@@ -94,6 +137,11 @@ class TensorLayout:
     `axes` has one entry per tensor dim; the entry language:
 
       "d_reduce"            a cell axis — the dim's extent is that axis's value
+      PackedAxis(("B", "s_query"))
+                            a typed product of >=2 factors (non-empty axis
+                            names, positive ints, or nested `PackedAxis`)
+                            packed into one physical dim; distinct from
+                            concat sums `("+", ...)`
       ("n_heads", "d_rope") a tuple packs several axes into one physical dim
                             ([B·s_query, d_reduce] reads as
                             (("B", "s_query"), "d_reduce"));
@@ -131,9 +179,26 @@ class TensorLayout:
                      and sym.kind == "head_count")
 
 
+def _packed_factors(axis: PackedAxis) -> Tuple[Union[str, int], ...]:
+    """Flatten a (possibly nested) `PackedAxis` into its product factors."""
+    out: list = []
+    for part in axis.dims:
+        if isinstance(part, PackedAxis):
+            out.extend(_packed_factors(part))
+        else:
+            out.append(part)
+    return tuple(out)
+
+
 def _extent(entry: Any, dims: Dict[str, int]) -> Optional[int]:
     if isinstance(entry, PackedAxis):
-        entry = entry.dims
+        prod = 1
+        for e in entry.dims:
+            v = _extent(e, dims)
+            if v is None:
+                return None
+            prod *= v
+        return prod
     if entry is None:
         return None
     if isinstance(entry, int):
@@ -153,7 +218,7 @@ def _extent(entry: Any, dims: Dict[str, int]) -> Optional[int]:
 
 def _named_axes(entry: Any) -> Tuple[str, ...]:
     if isinstance(entry, PackedAxis):
-        entry = entry.dims
+        return tuple(a for e in entry.dims for a in _named_axes(e))
     if isinstance(entry, str):
         return (entry,)
     if isinstance(entry, tuple):
@@ -170,11 +235,12 @@ def _dim_atoms(ax: Any) -> Optional[Tuple[Any, ...]]:
     """Atomic factors of one physical dim, or None if it is not permute/pack.
 
     A named axis, an int, or None is one atom. A pack `("n_heads", "d_rope")`
-    is several. A sum (`("+", …)`) is a concat, not a pack — converting it
-    would be a split, which is not unique from the layout alone.
+    or `PackedAxis(("n_heads", "d_rope"))` is several (nested `PackedAxis`
+    flattens its factors). A sum (`("+", …)`) is a concat, not a pack —
+    converting it would be a split, which is not unique from the layout alone.
     """
     if isinstance(ax, PackedAxis):
-        ax = ax.dims
+        return _packed_factors(ax)
     if ax is None or isinstance(ax, (int, str)):
         return (ax,)
     if not isinstance(ax, tuple) or not ax:
@@ -185,6 +251,8 @@ def _dim_atoms(ax: Any) -> Optional[Tuple[Any, ...]]:
     for part in ax:
         if part is None or isinstance(part, (int, str)):
             out.append(part)
+        elif isinstance(part, PackedAxis):
+            out.extend(_packed_factors(part))
         else:
             return None
     return tuple(out)
@@ -376,20 +444,28 @@ def bind_layout(layout: TensorLayout, extents: Sequence[Any],
 def _bind_compound(entry: Any, ext: int, dims: Dict[str, int],
                    spec: Mapping[str, Any]) -> bool:
     if isinstance(entry, PackedAxis):
-        entry = entry.dims
-    if not isinstance(entry, tuple) or not entry:
-        return False
-    if entry[0] == "+":
-        total = 0
-        for part in entry[1:]:
-            v = _extent(part, dims)
-            if v is None:
-                return False
-            total += v
-        return total == ext
+        factors: Tuple[Any, ...] = _packed_factors(entry)
+    else:
+        if not isinstance(entry, tuple) or not entry:
+            return False
+        if entry[0] == "+":
+            total = 0
+            for part in entry[1:]:
+                v = _extent(part, dims)
+                if v is None:
+                    return False
+                total += v
+            return total == ext
+        flat: list = []
+        for part in entry:
+            if isinstance(part, PackedAxis):
+                flat.extend(_packed_factors(part))
+            else:
+                flat.append(part)
+        factors = tuple(flat)
     prod = 1
     unknown: list = []
-    for part in entry:
+    for part in factors:
         if isinstance(part, int):
             prod *= part
             continue
@@ -517,18 +593,22 @@ def output_width(shape_out: Any) -> Optional[int]:
 
 
 def _factor_run(entry: Any, wanted: set) -> Tuple[str, ...]:
-    """The `wanted` names an axis entry multiplies together — a name, or a
-    product tuple of entries — or () when there are none, or when one of them
-    is a term of a sum (`("+", …)`), whose extent is not a product."""
+    """The `wanted` names an axis entry multiplies together — a name, a
+    `PackedAxis`, or a product tuple of entries — or () when there are none,
+    or when one of them is a term of a sum (`("+", …)`), whose extent is not
+    a product."""
     if isinstance(entry, PackedAxis):
-        entry = entry.dims
+        out: list = []
+        for e in entry.dims:
+            out.extend(_factor_run(e, wanted))
+        return tuple(out)
     if isinstance(entry, str):
         return (entry,) if entry in wanted else ()
     if not isinstance(entry, tuple):
         return ()
     if "+" in entry:
         return ()
-    out: list = []
+    out = []
     for e in entry:
         if isinstance(e, tuple) and "+" in e and wanted.intersection(_named_axes(e)):
             return ()

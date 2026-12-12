@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 import uuid
 from pathlib import Path
 
@@ -24,6 +27,42 @@ def test_the_registered_chain_reaches_the_live_rule_code():
         if step.get("rekey_plan"):
             assert (Path(data_rules.__file__).parent / "migrations"
                     / step["rekey_plan"]).is_file()
+
+
+def test_rules_rev_is_invariant_to_unnormalized_sys_path():
+    """`rules_rev()` must resolve module paths so unnormalized `sys.path`
+    entries (like `tests/kernel_bench/../..`) cannot change the hash."""
+    from backend.service.bench.rules_revision import rules_rev
+
+    repo = Path(__file__).resolve().parents[4]
+    env = {k: v for k, v in os.environ.items() if k != "PYTHONPATH"}
+
+    clean_code = (
+        "import sys; "
+        f"sys.path.insert(0, {str(repo)!r}); "
+        "from backend.service.bench.rules_revision import rules_rev; "
+        "print(rules_rev())"
+    )
+    polluted_code = (
+        "import os, sys; "
+        f"repo = {str(repo)!r}; "
+        "sys.path.insert(0, repo); "
+        "import backend.inference.op_signatures; "
+        "sys.path.insert(0, os.path.join(repo, 'tests', 'kernel_bench', '..', '..')); "
+        "import kernel_bench.providers, kernel_bench.refs; "
+        "assert '..' in (kernel_bench.providers.__file__ or ''), kernel_bench.providers.__file__; "
+        "from backend.service.bench.rules_revision import rules_rev; "
+        "print(rules_rev())"
+    )
+    clean = subprocess.run(
+        [sys.executable, "-c", clean_code],
+        cwd=repo, env=env, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    polluted = subprocess.run(
+        [sys.executable, "-c", polluted_code],
+        cwd=repo, env=env, check=True, capture_output=True, text=True,
+    ).stdout.strip()
+    assert clean == polluted == rules_rev()
 
 
 def test_an_unknown_data_rules_version_refuses_to_migrate(lake):
