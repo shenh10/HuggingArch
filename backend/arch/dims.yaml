@@ -831,6 +831,7 @@ symbols:
     kind: whole
     group: partial_rope_split_head_dims
     meaning: RoPE-applied portion of the head dim.
+    aliases: [d_qk_rope]
   d_nope:
     kind: whole
     group: partial_rope_split_head_dims
@@ -1198,6 +1199,7 @@ symbols:
     kind: whole
     group: linear_attention_hybrid_recurrence
     meaning: Conv kernel for the gated-delta-net 1D conv stack.
+    aliases: [s_ssm_conv_kernel]
   C_in:
     kind: whole
     group: conv2d

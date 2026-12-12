@@ -71,8 +71,20 @@ from dataclasses import dataclass
 from typing import (Any, Dict, FrozenSet, List, Mapping,
                     Optional, Sequence, Tuple, Union)
 
-from backend.arch.dims import get as dim_symbol
+from backend.arch.dims import get as dim_symbol, symbol_aliases
 from backend.inference.fusion_plans import FUSION_SCHEMES
+
+
+@dataclass(frozen=True)
+class PackedAxis:
+    """Several cell axes packed into one physical tensor dim."""
+    dims: Tuple[Any, ...]
+
+    def __iter__(self):
+        return iter(self.dims)
+
+    def __len__(self) -> int:
+        return len(self.dims)
 
 
 @dataclass(frozen=True)
@@ -120,6 +132,8 @@ class TensorLayout:
 
 
 def _extent(entry: Any, dims: Dict[str, int]) -> Optional[int]:
+    if isinstance(entry, PackedAxis):
+        entry = entry.dims
     if entry is None:
         return None
     if isinstance(entry, int):
@@ -138,6 +152,8 @@ def _extent(entry: Any, dims: Dict[str, int]) -> Optional[int]:
 
 
 def _named_axes(entry: Any) -> Tuple[str, ...]:
+    if isinstance(entry, PackedAxis):
+        entry = entry.dims
     if isinstance(entry, str):
         return (entry,)
     if isinstance(entry, tuple):
@@ -157,6 +173,8 @@ def _dim_atoms(ax: Any) -> Optional[Tuple[Any, ...]]:
     is several. A sum (`("+", …)`) is a concat, not a pack — converting it
     would be a split, which is not unique from the layout alone.
     """
+    if isinstance(ax, PackedAxis):
+        ax = ax.dims
     if ax is None or isinstance(ax, (int, str)):
         return (ax,)
     if not isinstance(ax, tuple) or not ax:
@@ -306,19 +324,11 @@ def packed_shape(axes: Sequence[Any], unpacked: Sequence[int]
     return tuple(out)
 
 
-# Spec YAML may spell a contract axis by another registered name. Only
-# aliases that mean the same quantity (MLA's rope half is `d_qk_rope`).
-_SPEC_ALIASES: Dict[str, Tuple[str, ...]] = {
-    "d_rope": ("d_qk_rope",),
-    "s_conv_kernel": ("s_ssm_conv_kernel",),
-}
-
-
 def spec_get(spec: Mapping[str, Any], axis: str) -> Any:
     """`spec[axis]`, or a declared alias. Missing is None, not a guess."""
     if axis in spec:
         return spec[axis]
-    for alt in _SPEC_ALIASES.get(axis, ()):
+    for alt in symbol_aliases(axis):
         if alt in spec:
             return spec[alt]
     return None
@@ -365,6 +375,8 @@ def bind_layout(layout: TensorLayout, extents: Sequence[Any],
 
 def _bind_compound(entry: Any, ext: int, dims: Dict[str, int],
                    spec: Mapping[str, Any]) -> bool:
+    if isinstance(entry, PackedAxis):
+        entry = entry.dims
     if not isinstance(entry, tuple) or not entry:
         return False
     if entry[0] == "+":
@@ -508,6 +520,8 @@ def _factor_run(entry: Any, wanted: set) -> Tuple[str, ...]:
     """The `wanted` names an axis entry multiplies together — a name, or a
     product tuple of entries — or () when there are none, or when one of them
     is a term of a sum (`("+", …)`), whose extent is not a product."""
+    if isinstance(entry, PackedAxis):
+        entry = entry.dims
     if isinstance(entry, str):
         return (entry,) if entry in wanted else ()
     if not isinstance(entry, tuple):
@@ -868,7 +882,7 @@ class OpSignature:
         for layout in self.inputs:
             for axis in layout.axes:
                 names = _factor_run(axis, wanted)
-                runs = folded if isinstance(axis, tuple) else alone
+                runs = folded if isinstance(axis, (tuple, PackedAxis)) else alone
                 if names and names not in runs:
                     runs.append(names)
         return tuple(lead + folded + [r for r in alone if not any(r[0] in f for f in folded)])

@@ -222,6 +222,7 @@ def silent_except_sites() -> List[str]:
 #: at load time. These are the declaration, not a second table of it.
 NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("backend/arch/dims.py", "MESHES"): "the mesh vocabulary; dims.World refuses a mesh outside it",
+    ("backend/arch/ops_base.py", "_LEADING_DIM_ORDER"): "formula display leading-dim order; pinned by tests/backend/arch/test_dims.py::test_leading_dim_order_tracks_dims_registry (step_token_axes <= _LEADING_DIM_ORDER <= dims.symbols)",
     ("backend/hf/model_card.py", "UNIT_SCALES"): "the unit vocabulary of a stated count; `_COUNT` is built from it and matches no other spelling",
     ("backend/arch/dims.py", "PHASES"): "the phase vocabulary; dims refuses a world naming another phase",
     ("backend/arch/dims.py", "_KIND_MESH"): "kind -> mesh law, checked against every dims.yaml symbol at load",

@@ -8,7 +8,9 @@ layout math and the list of ops cannot grow into one file again.
 from __future__ import annotations
 
 from .fusion_plans import FUSION_SCHEMES
-from .op_signatures import OpSignature, TensorLayout, register_signature
+from .op_signatures import (
+    OpSignature, PackedAxis, TensorLayout, register_signature,
+)
 
 
 register_signature(OpSignature(
@@ -3260,7 +3262,7 @@ register_signature(OpSignature(
 # ---------------------------------------------------------------------------
 
 #: The step's tokens, packed into one physical dim.
-_HC_TOKENS = ("B", "s_query")
+_HC_TOKENS = PackedAxis(("B", "s_query"))
 #: The width of one token's mix vector: the `n_hidden_copies²` cross-mix
 #: coefficients plus two per copy.
 _HC_MIX = ("+", ("n_hidden_copies", "n_hidden_copies"), (2, "n_hidden_copies"))
@@ -3268,13 +3270,13 @@ _HC_MIX = ("+", ("n_hidden_copies", "n_hidden_copies"), (2, "n_hidden_copies"))
 #: hyper-connection model that carries its stream flattened uses
 #: (`[tokens, n_hidden_copies·d_model]`), and the reduction width of every
 #: projection over the copies.
-_HC_PACKED = ("n_hidden_copies", "d_model")
+_HC_PACKED = PackedAxis(("n_hidden_copies", "d_model"))
 #: The multi-copy residual's axes, canonical (tokens folded) and as the
 #: engine emits them. Named once because five spans carry this same tensor
 #: under four different operand names (`residual`, `x`): the axes are the
 #: fact, the name is each span's own.
 _HC_COPIES = (_HC_TOKENS, "n_hidden_copies", "d_model")
-_HC_COPIES_ENGINE = ("B", "s_query", "n_hidden_copies", "d_model")
+_HC_COPIES_ENGINE = (*_HC_TOKENS, *_HC_PACKED)
 #: The residual the seam carries, canonical and as the engine emits it.
 _HC_RESIDUAL = TensorLayout("residual", _HC_COPIES)
 _HC_RESIDUAL_ENGINE = TensorLayout("residual", _HC_COPIES_ENGINE)

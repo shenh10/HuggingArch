@@ -257,6 +257,10 @@ class DimSymbol:
     #: (`tests/backend/arch/eval/test_copy_factors.py`) rather than by this
     #: schema: a symbol that no spec repeats needs no noun.
     unit: str = ""
+    #: Equivalent registered dim symbols that refer to the same physical
+    #: quantity (e.g. `d_rope` -> `d_qk_rope`). Validated at load time: each
+    #: alias must exist in the registry, share `kind`, and form no cycle.
+    aliases: Tuple[str, ...] = ()
 
     @property
     def binding_hint(self) -> str:
@@ -324,6 +328,23 @@ class DimSymbol:
         if len(set(self.shardable_by)) != len(self.shardable_by):
             raise ValueError(
                 f"symbol {self.name!r} repeats a `shardable_by` capability"
+            )
+        if isinstance(self.aliases, list):
+            object.__setattr__(self, "aliases", tuple(self.aliases))
+        if not isinstance(self.aliases, tuple) or any(
+            not isinstance(alias, str) or not alias
+            for alias in self.aliases
+        ):
+            raise ValueError(
+                f"symbol {self.name!r} has invalid `aliases` {self.aliases!r}"
+            )
+        if len(set(self.aliases)) != len(self.aliases):
+            raise ValueError(
+                f"symbol {self.name!r} repeats an alias in `aliases`"
+            )
+        if self.name in self.aliases:
+            raise ValueError(
+                f"symbol {self.name!r} cannot list itself in `aliases`"
             )
 
 
@@ -504,6 +525,43 @@ def _parse_symbol(name: str, entry, *, slugs, worlds) -> DimSymbol:
     return sym
 
 
+def _validate_aliases(symbols: Mapping[str, DimSymbol]) -> None:
+    """Reject aliases that name an unknown symbol, cross `kind`, or cycle."""
+    for name, sym in symbols.items():
+        if not sym.aliases:
+            continue
+        for alias in sym.aliases:
+            if alias == name:
+                raise ValueError(
+                    f"dims.yaml: symbol {name!r} cannot alias itself"
+                )
+            target = symbols.get(alias)
+            if target is None:
+                raise ValueError(
+                    f"dims.yaml: symbol {name!r} aliases unknown symbol "
+                    f"{alias!r}"
+                )
+            if target.kind != sym.kind:
+                raise ValueError(
+                    f"dims.yaml: symbol {name!r} (kind {sym.kind!r}) aliases "
+                    f"{alias!r} with mismatched kind {target.kind!r}"
+                )
+    # Reject cycles in the alias graph.
+    for start, sym in symbols.items():
+        if not sym.aliases:
+            continue
+        stack = [(a, (start, a)) for a in sym.aliases]
+        while stack:
+            cur, path = stack.pop()
+            for nxt in symbols[cur].aliases:
+                if nxt in path:
+                    cycle = " -> ".join((*path, nxt))
+                    raise ValueError(
+                        f"dims.yaml: alias cycle detected: {cycle}"
+                    )
+                stack.append((nxt, (*path, nxt)))
+
+
 @memoize(maxsize=1)
 def _load_base() -> Tuple[Dict[str, DimSymbol], Tuple[DimGroup, ...],
                           Dict[str, World]]:
@@ -546,6 +604,7 @@ def _load_base() -> Tuple[Dict[str, DimSymbol], Tuple[DimGroup, ...],
     symbol_items.update(_PENDING)
     for name, entry in symbol_items.items():
         symbols[name] = _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
+    _validate_aliases(symbols)
     return symbols, groups, worlds
 
 
@@ -746,7 +805,9 @@ def _load() -> Tuple[Dict[str, DimSymbol], Tuple[DimGroup, ...],
     """The runtime table: dims.yaml ∪ live spec-local layers, with the
     base's groups and worlds (a spec cannot declare a world)."""
     _, groups, worlds = _load_base()
-    return LOCAL.merged(), groups, worlds
+    merged = LOCAL.merged()
+    _validate_aliases(merged)
+    return merged, groups, worlds
 
 
 def parse_row(name: str, entry: Any, registry: Mapping[str, Any]) -> DimSymbol:
@@ -911,6 +972,12 @@ def sequence_axes() -> FrozenSet[str]:
 
 def get(name: str) -> Optional[DimSymbol]:
     return _load()[0].get(name)
+
+
+def symbol_aliases(name: str) -> Tuple[str, ...]:
+    """Registered alias symbols for `name`, or () if none or unknown."""
+    sym = _load()[0].get(name)
+    return sym.aliases if sym is not None else ()
 
 
 def written_derived_error(name: str, where: str,
