@@ -46,7 +46,7 @@ from ._rotary_positions import run_rotary_position_check
 from ._attention_masks import run_attention_mask_check
 from ._cross_layer_channels import cross_layer_anchor_notes, run_cross_layer_checks
 from ._schedule_exhaustiveness import run_layer_schedule_check
-from ._ablation import parse_disabled, lever_disabled, SOURCE_DIFF_KINDS
+from ._ablation import AblationLever, lever_disabled, parse_disabled
 from backend.arch.eval.checkpoint import Reconciliation
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
@@ -657,9 +657,9 @@ def _ablate_warnings(checks, weight_fields, off):
     production (no levers disabled).
 
     `weight_fields` is the mutable (unmatched_hf_list, unmatched_hf_total,
-    unmatched_spec_nodes, param_mismatches) tuple; structural_warnings is
-    partitioned by kind — source-diff kinds belong to lever `source`, the
-    rest to `structural`.
+    unmatched_spec_nodes, param_mismatches) tuple; each Finding in
+    structural_warnings declares its own `lever` (`source` for forward-source
+    diffs and cache-write scans, `structural` otherwise).
     """
     unmatched_hf_list, unmatched_hf_total, unmatched_spec_nodes, param_mismatches = (
         weight_fields)
@@ -685,14 +685,11 @@ def _ablate_warnings(checks, weight_fields, off):
         checks.packing_errors = []
     if off("analysis"):
         checks.analysable_errors = []
-    if off("structural") or off("source"):
-        def _keep(w):
-            # source-diff kinds → lever `source`; everything else → `structural`
-            if w.kind in SOURCE_DIFF_KINDS:
-                return not off("source")
-            return not off("structural")
-        checks.structural_warnings = [w for w in checks.structural_warnings
-                                      if _keep(w)]
+    if checks.structural_warnings:
+        checks.structural_warnings = [
+            w for w in checks.structural_warnings
+            if not off(w.lever if w.lever is not None else AblationLever.STRUCTURAL)
+        ]
     return unmatched_hf_list, unmatched_hf_total, unmatched_spec_nodes, param_mismatches
 
 

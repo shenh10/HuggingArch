@@ -47,6 +47,7 @@ from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment
 from backend.hf.forward_source import recorded_forward_files
 
+from ._ablation import AblationLever
 from ._finding import Finding
 
 _QUANTISES = re.compile(r"quant", re.I)
@@ -236,7 +237,8 @@ def run_cache_write_check(model_id: str, resolved) -> List[Finding]:
                     f"buffer's dtype: declare it under "
                     f"`quant_context.cache_formats`."),
             extra={"buffer": write.buffer, "line": write.line,
-                   "requires": need}))
+                   "requires": need},
+            lever=AblationLever.SOURCE))
 
     for write in writes:
         if write.width is not None and write.width not in widths:

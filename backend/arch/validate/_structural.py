@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
+from ._ablation import AblationLever
 from ._finding import Finding
 from backend.arch.eval.projection import project_blocks
 from backend.arch.spec_tree import iter_blocks
@@ -42,9 +43,13 @@ def _structural_diff_warnings(check, layer_forward, resolved, templates
             out.append(Finding(
                 kind="unknown_template", template=tmpl,
                 detail=f"model refers to block template {tmpl!r}, which the "
-                       f"spec does not declare"))
+                       f"spec does not declare",
+                lever=AblationLever.STRUCTURAL))
             continue
-        out.extend(replace(w, template=tmpl) for w in check(layer_forward, block))
+        out.extend(
+            replace(w, template=tmpl, lever=AblationLever.SOURCE)
+            for w in check(layer_forward, block)
+        )
     return out
 
 
@@ -94,7 +99,8 @@ def _role_coverage_warnings(resolved, templates) -> list:
             out.append(Finding(
                 kind="unknown_template", template=tmpl,
                 detail=f"model refers to block template {tmpl!r}, which the "
-                       f"spec does not declare"))
+                       f"spec does not declare",
+                lever=AblationLever.STRUCTURAL))
             continue
         stack = [block]
         while stack:
@@ -120,6 +126,7 @@ def _role_coverage_warnings(resolved, templates) -> list:
                                "memory / hyper_connection / block / aux_block) "
                                "— params/flops won't be attributed to "
                                "attention, FFN, memory or residual params.",
+                        lever=AblationLever.STRUCTURAL,
                     ))
                 if not comp.description:
                     out.append(Finding(
@@ -129,6 +136,7 @@ def _role_coverage_warnings(resolved, templates) -> list:
                                "`description:` — without it the component "
                                "won't be discoverable in the spec-gen prompt "
                                "manifest, future agents will skip past it.",
+                        lever=AblationLever.STRUCTURAL,
                     ))
                 stack.append(comp)
     return out
@@ -163,6 +171,7 @@ def _low_role_coverage_warnings(resolved, templates) -> list:
                        f"({total/1e9:.2f}B). Likely a sub-component is "
                        "missing `role:` or an inline group needs a "
                        "call-site `role:` override.",
+                lever=AblationLever.STRUCTURAL,
             ))
     return out
 
@@ -183,7 +192,8 @@ def _dead_end_warnings(resolved, templates) -> list:
             out.append(Finding(
                 kind="unknown_template", template=tmpl,
                 detail=f"model refers to block template {tmpl!r}, which the "
-                       f"spec does not declare"))
+                       f"spec does not declare",
+                lever=AblationLever.STRUCTURAL))
             continue
         # Outputs without a consumer that aren't in `outputs:` —
         # i.e. computed-and-thrown-away nodes. These are the smoking
@@ -221,6 +231,7 @@ def _dead_end_warnings(resolved, templates) -> list:
                        "this node via `stream_out:`. If it's genuinely "
                        "unused at inference time, drop the node from the "
                        "spec.",
+                lever=AblationLever.STRUCTURAL,
             ))
     return out
 
@@ -268,7 +279,8 @@ def _run_structural_checks(model_id: str, resolved) -> list:
                     "and the HF repo's modeling files were tried). The "
                     "comparison of block templates against forward() was "
                     "skipped."),
-            extra={"paths": [], "trail": [], "stop": "no source files"})]
+            extra={"paths": [], "trail": [], "stop": "no source files"},
+            lever=AblationLever.SOURCE)]
 
     templates = _collect_templates(resolved)
     layer_forward, trail, stop = locate_layer_forward(
@@ -281,7 +293,8 @@ def _run_structural_checks(model_id: str, resolved) -> list:
                     f"no text decoder layer class: {stop}. The comparison of "
                     f"block templates against forward() was skipped."),
             extra={"paths": list(forward_source["paths"]),
-                   "trail": list(trail), "stop": stop})]
+                   "trail": list(trail), "stop": stop},
+            lever=AblationLever.SOURCE)]
     else:
         warnings_out = _structural_diff_warnings(
             check, layer_forward, resolved, templates)
@@ -289,4 +302,3 @@ def _run_structural_checks(model_id: str, resolved) -> list:
     warnings_out += _low_role_coverage_warnings(resolved, templates)
     warnings_out += _dead_end_warnings(resolved, templates)
     return _dedupe_branch_warnings(warnings_out, templates)
-

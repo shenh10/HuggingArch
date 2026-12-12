@@ -50,6 +50,7 @@ from .weights import (
     ExpertWeight,
 )
 from .graph import (
+    BLOCK_GRAPH_OUTPUT_KEYS,
     ParamSpec,
     GraphNode,
     parse_input_ref,
@@ -86,6 +87,7 @@ from .spec import (
 
 __all__ = [
     "BINDING_ONLY",
+    "BLOCK_GRAPH_OUTPUT_KEYS",
     "CLAIMS_V1",
     "HISTORY_AXIS",
     "LOADER_DERIVED",

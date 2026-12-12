@@ -180,6 +180,31 @@ class TestBlockGraphSourceSchema(unittest.TestCase):
             f"unreadable-but-unmarked: {sorted(unreadable - marked)}",
         )
 
+    def test_boundary_output_fields_are_authored_block_graph_fields(self):
+        """`BLOCK_GRAPH_OUTPUT_KEYS` is derived from `BlockGraph.model_fields`
+        (`boundary_output` marker) and every marked field must be an authored
+        source key (in `_BLOCK_GRAPH_SOURCE_KEYS`, not `loader_derived`)."""
+        from backend.arch.schema import BLOCK_GRAPH_OUTPUT_KEYS, BlockGraph
+        from backend.arch.spec_parsing import _BLOCK_GRAPH_SOURCE_KEYS
+
+        self.assertEqual(
+            BLOCK_GRAPH_OUTPUT_KEYS, BlockGraph.boundary_output_fields()
+        )
+        self.assertEqual(
+            set(BLOCK_GRAPH_OUTPUT_KEYS),
+            {"outputs", "secondary_outputs", "stream_out"},
+        )
+        self.assertLessEqual(
+            set(BLOCK_GRAPH_OUTPUT_KEYS), set(BlockGraph.model_fields)
+        )
+        self.assertLessEqual(
+            set(BLOCK_GRAPH_OUTPUT_KEYS), set(_BLOCK_GRAPH_SOURCE_KEYS)
+        )
+        for name in BLOCK_GRAPH_OUTPUT_KEYS:
+            extra = BlockGraph.model_fields[name].json_schema_extra or {}
+            self.assertTrue(extra.get("boundary_output"), name)
+            self.assertFalse(extra.get("loader_derived"), name)
+
     def test_graph_node_derived_fields_are_not_authorable(self):
         from backend.arch.spec_parsing import (
             _GRAPH_NODE_SOURCE_KEYS, _parse_graph_node,

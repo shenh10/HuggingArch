@@ -526,6 +526,30 @@ class TestRoutedZoneRulesFire(unittest.TestCase):
         r = validate_dispatch_region(g, boundary)
         self.assertTrue(any("must exit through combine" in v for v in r))
 
+    def test_zone_derives_boundary_keys_from_block_graph_schema(self):
+        """`zone.py` derives boundary-exit keys from `BlockGraph` field markers
+        (no handwritten `BOUNDARY_KEYS` tuple), and escaping through any
+        marked exit field is caught by `validate_dispatch_region`."""
+        from backend.arch.layout import zone as zone_mod
+        from backend.arch.schema import BLOCK_GRAPH_OUTPUT_KEYS, BlockGraph
+
+        self.assertFalse(hasattr(zone_mod, "BOUNDARY_KEYS"))
+        self.assertEqual(
+            BLOCK_GRAPH_OUTPUT_KEYS, BlockGraph.boundary_output_fields()
+        )
+        g = self._clean()
+        for key in BLOCK_GRAPH_OUTPUT_KEYS:
+            with self.subTest(key=key):
+                payload = ["experts"] if key == "outputs" else {"alias": "experts"}
+                doc = {"graph": g, key: payload}
+                boundary = graph_boundary(doc)
+                self.assertIn("experts", boundary)
+                violations = validate_dispatch_region(g, boundary)
+                self.assertTrue(
+                    any("must exit through combine" in v for v in violations),
+                    violations,
+                )
+
     def test_dead_routed_branch_fires(self):
         g = self._clean()
         g["dead"] = {"op": "silu", "in": "experts"}

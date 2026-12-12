@@ -34,12 +34,7 @@ from pathlib import Path
 from typing import Optional, Tuple
 
 from backend.arch.ops import COMBINE_OP, DISPATCH_OP, is_tensor_source  # re-exported
-#: Component-boundary keys whose tensors leave the graph. `outputs` is a
-#: list of node refs; `stream_out`/`secondary_outputs` are alias -> node-ref
-#: maps (the PRODUCER refs are the values, never the alias keys); cache
-#: entries are persistent endpoints — a routed-zone tensor in any of them
-#: is an escape.
-BOUNDARY_KEYS = ("outputs", "stream_out", "secondary_outputs")
+from backend.arch.schema import BLOCK_GRAPH_OUTPUT_KEYS
 
 
 def _inputs(node: dict) -> Tuple[str, ...]:
@@ -183,10 +178,11 @@ def _refs(val) -> list:
 
 def graph_boundary(doc: dict) -> Tuple[str, ...]:
     """Every tensor name that leaves a component document — declared
-    outputs and streams, plus persistent cache entries (endpoints must
-    never sit inside a routed zone)."""
+    outputs, secondary outputs, and streams (`BLOCK_GRAPH_OUTPUT_KEYS`,
+    derived from `BlockGraph` field markers), plus persistent cache entries
+    (endpoints must never sit inside a routed zone)."""
     names = []
-    for key in BOUNDARY_KEYS:
+    for key in BLOCK_GRAPH_OUTPUT_KEYS:
         names.extend(_refs(doc.get(key)))
     cache = doc.get("cache")
     if isinstance(cache, dict):

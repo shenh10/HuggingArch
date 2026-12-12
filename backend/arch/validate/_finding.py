@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from ._ablation import AblationLever
+
 
 @dataclass(frozen=True)
 class Finding:
@@ -30,6 +32,14 @@ class Finding:
     shapes: Optional[List[Any]] = None
     axis: Optional[int] = None
     extra: Dict[str, Any] = field(default_factory=dict)
+    # Optional ablation-lever ownership declared at the producer (used to
+    # partition mixed buckets like `structural_warnings` without maintaining a
+    # second table of `kind` strings). Never emitted into `as_dict()`.
+    lever: Optional[AblationLever] = None
+
+    def __post_init__(self) -> None:
+        if self.lever is not None and not isinstance(self.lever, AblationLever):
+            object.__setattr__(self, "lever", AblationLever(self.lever))
 
     def as_dict(self) -> Dict[str, Any]:
         """The report wire form: every set field, then the extras."""

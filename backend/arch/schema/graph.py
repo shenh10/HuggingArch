@@ -655,7 +655,8 @@ class BlockGraph(BaseModel):
     # stream's current value on formal 0.
     inputs: List[str] = ["x"]
     graph: Dict[str, GraphNode]                  # name → node
-    outputs: List[str]                           # output node names
+    outputs: List[str] = Field(
+        json_schema_extra={"boundary_output": True})  # output node names
 
     def routes_tokens(
         self, resolve: Callable[[str], Optional["BlockGraph"]],
@@ -751,7 +752,8 @@ class BlockGraph(BaseModel):
     # Without this, multi-output compounds would force the spec author
     # to hoist the inner multi-output primitive (here: `hc_split_sinkhorn`)
     # back out to the call site, breaking source-parity encapsulation.
-    secondary_outputs: Dict[str, str] = {}
+    secondary_outputs: Dict[str, str] = Field(
+        default={}, json_schema_extra={"boundary_output": True})
     # Param slots accepted by this block when invoked as a compound op.
     # Maps param_name → ParamSpec (kind=component|dim, optional default).
     params: Dict[str, ParamSpec] = {}
@@ -854,7 +856,8 @@ class BlockGraph(BaseModel):
     # readers adopt that entry's KV length as `s_kv`; they do not declare
     # the cache. Other streams stay topology (drawable edge).
     reads: List[str] = []
-    stream_out: Dict[str, str] = {}
+    stream_out: Dict[str, str] = Field(
+        default={}, json_schema_extra={"boundary_output": True})
 
     # What this component keeps between decode steps — see CacheSpec. When
     # set, the inference engine treats it as the source of truth for "which
@@ -884,6 +887,21 @@ class BlockGraph(BaseModel):
     axioms: Optional[AxiomSet] = Field(default=None, json_schema_extra=LOADER_DERIVED)
 
     # ---- Cache views -----------------------------------------------------
+    @classmethod
+    def boundary_output_fields(cls) -> Tuple[str, ...]:
+        """Authoring fields whose tensor references leave the graph boundary
+        (`outputs`, `secondary_outputs`, `stream_out`).
+
+        Derived from the `boundary_output` marker on `BlockGraph.model_fields`
+        so `layout.zone` reads the schema declaration instead of keeping a
+        second handwritten tuple. Persistent `cache` endpoints live under
+        `cache.entries` and are read separately by `zone.graph_boundary`.
+        """
+        return tuple(
+            name for name, field in cls.model_fields.items()
+            if (field.json_schema_extra or {}).get("boundary_output")
+        )
+
     @property
     def open_slots(self) -> List[str]:
         """The component slots only a caller can fill: declared `params:` of
@@ -1425,3 +1443,8 @@ class BlockGraph(BaseModel):
                 f"component `reads:` {unread} but no node's `in:` names "
                 f"{'it' if len(unread) == 1 else 'them'}; wire the stream "
                 f"into the node that consumes it, or drop the read.")
+
+
+#: Authoring fields on `BlockGraph` whose tensor refs leave the graph, derived
+#: from `BlockGraph.model_fields` (`boundary_output` marker).
+BLOCK_GRAPH_OUTPUT_KEYS: Tuple[str, ...] = BlockGraph.boundary_output_fields()

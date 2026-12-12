@@ -35,47 +35,59 @@ Levers (aligned to validate()'s flow, grouped by ground-truth source):
 """
 from __future__ import annotations
 
+from enum import Enum
 import os
+from typing import Dict, FrozenSet, Set
 
 ENV_VAR = "HA_ABLATE_GUARDS"
 
-# Kinds read off the forward() source (structural.check()'s comparison, the
-# cache-write scan) — lever `source`. Everything else in structural_warnings
-# is engine/spec topology — lever `structural`.
-SOURCE_DIFF_KINDS = frozenset({
-    "add_count_mismatch",
-    "cache_write_quantised_unmodelled",
-    "call_order_mismatch",
-    "forward_block_unlocated",
-    "forward_call_missing_in_spec",
-    "forward_has_branches",
-    "spec_call_not_in_forward",
-})
+
+class AblationLever(str, Enum):
+    """Closed vocabulary of guard-ablation levers honored by `validate()`."""
+
+    WEIGHT = "weight"
+    PACKING = "packing"
+    SHAPE = "shape"
+    STRUCTURAL = "structural"
+    SCHEDULE = "schedule"
+    SOURCE = "source"
+    AXIOM = "axiom"
+    SWA_WINDOW = "swa_window"
+    ANALYSIS = "analysis"
+
+    def __str__(self) -> str:
+        return self.value
+
 
 # A parent lever implies its sub-levers.
-_IMPLIES = {
-    "weight": {"packing"},
-    "structural": {"schedule"},
-    "axiom": {"swa_window"},
+_IMPLIES: Dict[AblationLever, FrozenSet[AblationLever]] = {
+    AblationLever.WEIGHT: frozenset({AblationLever.PACKING}),
+    AblationLever.STRUCTURAL: frozenset({AblationLever.SCHEDULE}),
+    AblationLever.AXIOM: frozenset({AblationLever.SWA_WINDOW}),
 }
 
-_KNOWN = {"weight", "packing", "shape", "structural", "schedule",
-          "source", "axiom", "swa_window", "analysis"}
 
-
-def parse_disabled(env: str | None = None) -> frozenset:
+def parse_disabled(env: str | None = None) -> FrozenSet[AblationLever]:
     """Return the set of disabled levers (with parent→sub expansion).
 
     Empty when the env var is unset/empty → switch inert. Unknown tokens are
     ignored (so a typo can't silently disable a real guard)."""
     raw = os.environ.get(ENV_VAR, "") if env is None else env
     tokens = {t.strip().lower() for t in raw.split(",") if t.strip()}
-    disabled = set(t for t in tokens if t in _KNOWN)
-    for parent, subs in _IMPLIES.items():
-        if parent in disabled:
-            disabled |= subs
+    by_value = {lever.value: lever for lever in AblationLever}
+    disabled: Set[AblationLever] = {by_value[t] for t in tokens if t in by_value}
+    changed = True
+    while changed:
+        changed = False
+        for parent, subs in _IMPLIES.items():
+            if parent in disabled and not subs <= disabled:
+                disabled |= subs
+                changed = True
     return frozenset(disabled)
 
 
-def lever_disabled(disabled: frozenset, lever: str) -> bool:
-    return lever in disabled
+def lever_disabled(
+    disabled: FrozenSet[AblationLever], lever: AblationLever | str,
+) -> bool:
+    resolved = lever if isinstance(lever, AblationLever) else AblationLever(lever)
+    return resolved in disabled
