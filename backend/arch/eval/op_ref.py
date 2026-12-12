@@ -22,9 +22,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, List, Mapping, Optional, Sequence, Tuple
 
-from ..ops import PhaseBindingMissing
+from ..ops import PhaseBindingMissing, resolve_op_declaration
 from ..ops_base import ShapeKind, resolve_shape_template, weight_leading_axes
-from ..schema.custom_ops import resolve_op_declaration
 from ..shape_node import ShapeProbe
 from .binding import Definition
 from .dim import Dim, equal, require_equal, value_of, varies

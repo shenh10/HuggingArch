@@ -1,26 +1,22 @@
 """CustomOpSpec — agent-authored novel primitive ops declared in spec YAML."""
 from __future__ import annotations
 
-from typing import (Annotated, Any, Callable, Dict, List, Mapping, NamedTuple,
-                    Optional, Tuple, Union)
+from typing import Annotated, Any, Dict, List, Mapping, Optional, Tuple
 
 from pydantic import (AfterValidator, BaseModel, Field, TypeAdapter,
                       model_validator)
 
+# Authoritative op lookup lives with the op registry (`backend.arch.ops`) so
+# `eval` consumers resolve ops without importing `schema`. Re-exported here
+# (and via `backend.arch.schema`) for schema-side callers.
+from backend.arch.ops import OpDeclaration as OpDeclaration
+from backend.arch.ops import resolve_op_declaration as resolve_op_declaration
 from backend.arch.ops_base import (INPUT_ROLE_VOCABULARY,
                                    recurrent_declaration_gap,
                                    unnamed_label_gap)
 # Declared with the op registry, which registered ops share with custom ops.
 from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
 from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
-
-
-class OpDeclaration(NamedTuple):
-    """Authoritative op lookup result: `spec` plus whether it came from
-    `custom_ops` (`False` for registered primitives in `OP_REGISTRY`)."""
-
-    spec: Any
-    is_custom: bool
 
 
 def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
@@ -51,32 +47,6 @@ def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
             "entry and use the registered primitive (binding its required "
             "dims:) or choose a novel custom-op name that is not in "
             "OP_REGISTRY.")
-
-
-def resolve_op_declaration(
-    op: Optional[str],
-    custom_ops: Union[Mapping[str, Any], Callable[[str], Any], None] = None,
-) -> Optional[OpDeclaration]:
-    """Return the authoritative declaration for `op`: `OP_REGISTRY` first,
-    then `custom_ops`, or `None` if unknown.
-
-    Returns `OpDeclaration(spec, is_custom)` so every caller gets both the
-    declaration object and whether it resolved to a registered primitive
-    (`is_custom=False`) or a spec-scoped custom op (`is_custom=True`) from
-    one single lookup.
-    """
-    if not op:
-        return None
-    from backend.arch.ops import OP_REGISTRY
-    primitive = OP_REGISTRY.get(op)
-    if primitive is not None:
-        return OpDeclaration(primitive, False)
-    if custom_ops is not None:
-        custom = custom_ops(op) if callable(custom_ops) else custom_ops.get(op)
-        if custom is not None:
-            return OpDeclaration(custom, True)
-    return None
-
 
 class CustomOpSpec(BaseModel):
     """Agent-authored novel primitive op, declared in spec YAML.

@@ -8,7 +8,8 @@ the consumer-facing predicates that read `OP_REGISTRY`, and imports
 """
 from __future__ import annotations
 
-from typing import Dict, FrozenSet, Iterable, Optional, Tuple
+from typing import (Any, Callable, Dict, FrozenSet, Iterable, Mapping,
+                    NamedTuple, Optional, Tuple, Union)
 
 from .ops_base import *  # noqa: F403 — re-export the op library base
 from .ops_base import Lookup, OP_REGISTRY, OpSpec, ShapeKind  # read by the query functions below
@@ -22,6 +23,38 @@ def get_op(name: str) -> OpSpec:
 
 def is_primitive(name: str) -> bool:
     return name in OP_REGISTRY
+
+
+class OpDeclaration(NamedTuple):
+    """Authoritative op lookup result: `spec` plus whether it came from
+    `custom_ops` (`False` for registered primitives in `OP_REGISTRY`)."""
+
+    spec: Any
+    is_custom: bool
+
+
+def resolve_op_declaration(
+    op: Optional[str],
+    custom_ops: Union[Mapping[str, Any], Callable[[str], Any], None] = None,
+) -> Optional[OpDeclaration]:
+    """Return the authoritative declaration for `op`: `OP_REGISTRY` first,
+    then `custom_ops`, or `None` if unknown.
+
+    Returns `OpDeclaration(spec, is_custom)` so every caller gets both the
+    declaration object and whether it resolved to a registered primitive
+    (`is_custom=False`) or a spec-scoped custom op (`is_custom=True`) from
+    one single lookup.
+    """
+    if not op:
+        return None
+    primitive = OP_REGISTRY.get(op)
+    if primitive is not None:
+        return OpDeclaration(primitive, False)
+    if custom_ops is not None:
+        custom = custom_ops(op) if callable(custom_ops) else custom_ops.get(op)
+        if custom is not None:
+            return OpDeclaration(custom, True)
+    return None
 
 
 def is_identity_source(name: str) -> bool:
