@@ -14,10 +14,9 @@ structural.
 from __future__ import annotations
 
 import ast
-from dataclasses import dataclass
 from fractions import Fraction
 import re
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional
 
 
 if TYPE_CHECKING:
@@ -105,50 +104,25 @@ def eval_predicate(expr_str: str, bindings: Dict[str, Any]) -> bool:
     return bool(_walk(tree))
 
 
-# Sibling cardinality formulas reference `in` / `out` symbols (the
-# linear's input / output dim). `in` is a Python keyword and trips
-# ast.parse, so we rewrite to safe aliases purely for evaluation —
-# yaml authors keep writing `in` / `out`.
-@dataclass(frozen=True)
-class _KeywordRewrite:
-    source: str
-    alias: str
-    pattern: re.Pattern[str]
-
-    @classmethod
-    def of(cls, source: str, alias: str) -> "_KeywordRewrite":
-        return cls(
-            source=source,
-            alias=alias,
-            pattern=re.compile(rf"\b{re.escape(source)}\b"),
-        )
+# Sibling cardinality formulas reference `in` / `out` symbols (the linear's
+# input / output dim). Only `in` is a Python keyword and trips `ast.parse`, so
+# we rewrite `\bin\b` to `_in` purely for evaluation while YAML authors keep
+# writing `in`.
+_FORMULA_IN_KEYWORD = re.compile(r"\bin\b")
+_FORMULA_IN_ALIAS = "_in"
 
 
-_FORMULA_KEYWORD_REWRITES: Tuple[_KeywordRewrite, ...] = (
-    _KeywordRewrite.of("in", "_in"),
-    _KeywordRewrite.of("out", "_out"),
-)
-
-
-def _rewrite_formula_keywords(src: str) -> str:
-    safe_src = src
-    for rw in _FORMULA_KEYWORD_REWRITES:
-        safe_src = rw.pattern.sub(rw.alias, safe_src)
-    return safe_src
-
-
-def _alias_binding_name(name: str) -> str:
-    for rw in _FORMULA_KEYWORD_REWRITES:
-        if rw.source == name:
-            return rw.alias
-    return name
-
-
-def _unalias_binding_name(name: str) -> str:
-    for rw in _FORMULA_KEYWORD_REWRITES:
-        if rw.alias == name:
-            return rw.source
-    return name
+def _parse_formula(formula: str) -> ast.Expression:
+    if formula is None:
+        raise ValueError("formula is None")
+    src = formula.strip()
+    if not src:
+        raise ValueError("formula is empty")
+    safe_src = _FORMULA_IN_KEYWORD.sub(_FORMULA_IN_ALIAS, src)
+    try:
+        return ast.parse(safe_src, mode="eval")
+    except SyntaxError as exc:
+        raise ValueError(f"Syntax error in formula {formula!r}: {exc}") from exc
 
 
 def _shape_product(axes, bindings: Dict[str, Any]) -> int:
@@ -171,18 +145,9 @@ def formula_symbols(formula: str) -> FrozenSet[str]:
     callers can require provenance for every value without maintaining a
     second, regex-based interpretation of the language.
     """
-    if formula is None:
-        raise ValueError("formula is None")
-    src = formula.strip()
-    if not src:
-        raise ValueError("formula is empty")
-    safe_src = _rewrite_formula_keywords(src)
-    try:
-        tree = ast.parse(safe_src, mode="eval")
-    except SyntaxError as exc:
-        raise ValueError(f"Syntax error in formula {formula!r}: {exc}") from exc
+    tree = _parse_formula(formula)
     return frozenset(
-        _unalias_binding_name(node.id)
+        "in" if node.id == _FORMULA_IN_ALIAS else node.id
         for node in ast.walk(tree)
         if isinstance(node, ast.Name)
     )
@@ -198,23 +163,11 @@ def eval_formula(formula: str, bindings: Dict[str, Any]) -> int:
     Raises ValueError on unbound names, unsupported syntax, or
     non-integer result.
     """
-    if formula is None:
-        raise ValueError("formula is None")
-    src = formula.strip()
-    if not src:
-        raise ValueError("formula is empty")
-
-    # Rewrite `in` / `out` keywords; rename bindings to match.
-    safe_src = _rewrite_formula_keywords(src)
+    tree = _parse_formula(formula)
     safe_bindings = {
-        _alias_binding_name(k): v
+        (_FORMULA_IN_ALIAS if k == "in" else k): v
         for k, v in bindings.items()
     }
-
-    try:
-        tree = ast.parse(safe_src, mode="eval")
-    except SyntaxError as e:
-        raise ValueError(f"Syntax error in formula {formula!r}: {e}") from e
 
     def _walk(node: ast.AST) -> Any:
         if isinstance(node, ast.Expression):
@@ -225,7 +178,7 @@ def eval_formula(formula: str, bindings: Dict[str, Any]) -> int:
             if node.id in safe_bindings:
                 return safe_bindings[node.id]
             # Translate back for error message readability.
-            display = _unalias_binding_name(node.id)
+            display = "in" if node.id == _FORMULA_IN_ALIAS else node.id
             raise ValueError(
                 f"Formula {formula!r} references unbound symbol {display!r}; "
                 f"available: {sorted(bindings)}"

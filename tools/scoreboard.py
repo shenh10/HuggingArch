@@ -311,11 +311,9 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("kernel_bench/plan.py", "PER_RANK_FIELDS"): "per-rank workload fields; empirically verified bidirectionally in tests/kernel_bench/test_kernel_bench_plan_pp.py and test_kernel_bench_plan_key.py",
     ("backend/service/bench/browse.py", "PLACEMENT_TYPES"): "sole DuckDB PLACEMENT derived-table column -> SQL type schema declaration; drives table DDL, INSERT, and rule hash in backend/service/bench/derived.py and reconciled against _Placement.entry() in tests/backend/service/bench/test_derived.py",
     # --- F1a (arch layout / fusion vocabularies with load/test gates) ---
-    # --- F1a (arch layout / fusion vocabularies with load/test gates) ---
     ("backend/arch/layout/comm_volume.py", "STAGE_KINDS"): "collective stage-kind vocabulary; CollectiveAlgorithm.__post_init__ rejects unknown kinds at import",
     ("backend/arch/layout/comm_volume.py", "FABRIC_CAPABILITIES"): "fabric capability vocabulary; CollectiveAlgorithm.__post_init__ rejects unknowns and comm_cost.py asserts Fabric.offers() == FABRIC_CAPABILITIES at import",
     ("backend/arch/eval/fusion.py", "CROSSES"): "boundary-crossing vocabulary; fusion.py and framework_bindings/__init__.py reject unknown crosses values at load",
-    ("backend/arch/layout/geometry.py", "DIM_SOURCE_PLACEMENT"): "DimSource.kind -> layout placement dispatch table; test_dim_source_placement pins keys <= axis_propagation.DIM_SOURCE_KINDS and values == geometry_from_dim_map branches",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")

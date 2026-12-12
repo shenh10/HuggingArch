@@ -26,7 +26,7 @@ Consumers:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from enum import Enum
+from enum import StrEnum
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from backend.arch.ops import (
@@ -39,7 +39,7 @@ from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.shape_node import ShapeProbe
 
 
-class DimSourceKind(str, Enum):
+class DimSourceKind(StrEnum):
     """Closed vocabulary of `DimSource.kind` axis-correspondence tags."""
 
     FROM = "from"
@@ -95,7 +95,7 @@ class DimSource:
                    temporal patches times its patch grid.
     refs: tuple of (input_index, input_dim) positions.
     """
-    kind: str
+    kind: DimSourceKind | str
     refs: Tuple[Tuple[int, int], ...] = ()
     part: int = 0
     # For "split" / "new": the dim symbol whose resolved value gives this
@@ -104,11 +104,14 @@ class DimSource:
     dim_key: Optional[str] = None
 
     def __post_init__(self) -> None:
-        if self.kind not in DIM_SOURCE_KINDS:
+        if isinstance(self.kind, DimSourceKind):
+            return
+        if not isinstance(self.kind, str) or self.kind not in DIM_SOURCE_KINDS:
             raise ValueError(
                 f"unknown DimSource.kind {self.kind!r}; "
                 f"declared: {sorted(DIM_SOURCE_KINDS)}"
             )
+        object.__setattr__(self, "kind", DimSourceKind(self.kind))
 
 
 def _rank_out(node) -> Optional[int]:

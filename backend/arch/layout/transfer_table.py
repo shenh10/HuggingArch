@@ -117,35 +117,52 @@ class Derived:
         return self
 
 
+class RejectionCode(Enum):
+    """Closed vocabulary of algebraic transfer-table rejections.
+
+    Each member names the algebraic obstruction encountered by a cell in
+    `TRANSFER`. Propagator redistribution policy and refusal classification
+    do not live here; `LayoutPropagation.cell` maps these codes to deployment
+    refusals, engine gaps, or engine bugs.
+    """
+
+    CONTRACT_HETEROGENEOUS_SEGMENTED = "contract_heterogeneous_segmented"
+    SPLIT_PADDED_BLOCK = "split_padded_block"
+    INDIVISIBLE_SPLIT = "indivisible_split"
+    SPLIT_SEGMENTED = "split_segmented"
+    MERGE_PADDED_OUTER_BLOCK = "merge_padded_outer_block"
+    INNER_MERGE_CUT = "inner_merge_cut"
+    MERGE_PADDED_BLOCK_INTO_PRODUCT = "merge_padded_block_into_product"
+    MERGE_SEGMENTED = "merge_segmented"
+    PROPER_BLOCK_SLICE = "proper_block_slice"
+    SLICE_UNALIGNED_SEGMENTED = "slice_unaligned_segmented"
+    PROPER_PRODUCT_SLICE = "proper_product_slice"
+    REPEAT_SEGMENTED = "repeat_segmented"
+    REPEAT_PRODUCT = "repeat_product"
+
+
 @dataclass(frozen=True)
 class Rejected:
     """This geometry rewrite is not representable without redistribution.
 
     The table answers only the pure algebraic question; refusal ownership lives
     in `backend.arch.eval.refusal` and is attributed by the propagator
-    (`LayoutPropagation.cell`). `code` (optional) names the algebraic
-    obstruction class when no propagator redistribution exists or when a split
-    factor is indivisible by the shard degree, `details` carries structured
-    algebraic facts without duplicating `reason`, and `engine_gap` (optional)
-    names the missing propagator capability when no redistribution exists so
-    `LayoutPropagation.cell` raises `EngineGap` directly without maintaining a
-    second string table of codes. Calling `.require(...)` directly raises a
-    plain `ValueError` carrying `self.reason`.
+    (`LayoutPropagation.cell`). `code` (optional) identifies the closed
+    algebraic obstruction (`RejectionCode`), and `details` carries structured
+    algebraic facts without duplicating `reason`. Calling `.require(...)`
+    directly raises a plain `ValueError` carrying `self.reason`.
     """
 
     reason: str
-    code: Optional[str] = None
+    code: Optional[RejectionCode] = None
     details: Tuple[Tuple[str, Any], ...] = ()
-    engine_gap: Optional[str] = None
 
     def __post_init__(self) -> None:
         if not self.reason.strip():
             raise ValueError("Rejected requires a useful reason")
-        if self.engine_gap is not None and not self.engine_gap.strip():
-            raise ValueError("Rejected.engine_gap requires a non-empty capability")
-        if self.code == "indivisible_split" and self.engine_gap is not None:
-            raise ValueError(
-                "indivisible_split is a deployment refusal, not an engine gap"
+        if self.code is not None and not isinstance(self.code, RejectionCode):
+            raise TypeError(
+                f"Rejected.code must be a RejectionCode or None, got {self.code!r}"
             )
 
     def require(self, what: str, where: str) -> Derived:
@@ -372,8 +389,7 @@ def _contract_segmented(axes, args) -> CellResult:
         "segmented contraction needs every segment to have the same complete "
         "group and replica-cell pattern; otherwise one Partial cannot name "
         "all required reductions",
-        code="contract_heterogeneous_segmented",
-        engine_gap="contraction over heterogeneous Segmented layout",
+        code=RejectionCode.CONTRACT_HETEROGENEOUS_SEGMENTED,
     )
 
 
@@ -403,8 +419,7 @@ def _split_cuts(
             return Rejected(
                 "a padded Block cannot cross a split index map; padding must "
                 "be resolved before reshaping",
-                code="split_padded_block",
-                engine_gap="split across a padded Block layout",
+                code=RejectionCode.SPLIT_PADDED_BLOCK,
             )
         target = next((i for i, extent in enumerate(residual) if extent != 1), None)
         if target is None or residual[target] % cut.num_shards:
@@ -415,7 +430,7 @@ def _split_cuts(
                 f"{cut.num_shards} shards on world {cut.group.id!r} do not "
                 f"divide the outermost remaining output factor {factor}; "
                 "skipping it would change the row-major owner map",
-                code="indivisible_split",
+                code=RejectionCode.INDIVISIBLE_SPLIT,
                 details=(
                     ("world", cut.group.id),
                     ("degree", cut.num_shards),
@@ -443,8 +458,7 @@ def _split_segmented(_axes, _args) -> CellResult:
     return Rejected(
         "Segmented may only be separated at declared segment boundaries; "
         "that operation is slice, not an axis-factor split",
-        code="split_segmented",
-        engine_gap="split across a Segmented layout",
+        code=RejectionCode.SPLIT_SEGMENTED,
     )
 
 
@@ -466,8 +480,7 @@ def _merge_outer_cut(axes, _args) -> CellResult:
         return Rejected(
             "a padded outer Block cannot cross merge without the inner extent "
             "needed to scale its padding quantum",
-            code="merge_padded_outer_block",
-            engine_gap="merge across a padded Block layout",
+            code=RejectionCode.MERGE_PADDED_OUTER_BLOCK,
         )
     return Derived((axes[0],))
 
@@ -475,7 +488,8 @@ def _merge_outer_cut(axes, _args) -> CellResult:
 def _reject_inner_cut(_axes, _args) -> CellResult:
     return Rejected(
         "the inner merge factor carries a rank cut, so each rank would hold "
-        "strided rather than locally contiguous intervals"
+        "strided rather than locally contiguous intervals",
+        code=RejectionCode.INNER_MERGE_CUT,
     )
 
 
@@ -487,8 +501,7 @@ def _merge_cut_sequences(axes, _args) -> CellResult:
     if any(cut.pad_to is not None for cut in cuts):
         return Rejected(
             "a padded Block cannot become a Product cut",
-            code="merge_padded_block_into_product",
-            engine_gap="merge of a padded Block into a Product layout",
+            code=RejectionCode.MERGE_PADDED_BLOCK_INTO_PRODUCT,
         )
     for i, outer in enumerate(cuts):
         for inner in cuts[i + 1 :]:
@@ -507,8 +520,7 @@ def _merge_cut_sequences(axes, _args) -> CellResult:
 def _reject_segmented_merge(_axes, _args) -> CellResult:
     return Rejected(
         "Segmented does not cross merge; slice back to a declared segment first",
-        code="merge_segmented",
-        engine_gap="merge across a Segmented layout",
+        code=RejectionCode.MERGE_SEGMENTED,
     )
 
 
@@ -542,7 +554,8 @@ def _slice_block(axes, args) -> CellResult:
     if not whole:
         return Rejected(
             "a proper subinterval of a Block leaves out-of-interval shard "
-            "ranks empty and breaks per-rank uniformity"
+            "ranks empty and breaks per-rank uniformity",
+            code=RejectionCode.PROPER_BLOCK_SLICE,
         )
     return Derived((axes[0],))
 
@@ -553,8 +566,7 @@ def _slice_segmented(axes, args) -> CellResult:
     except ValueError as exc:
         return Rejected(
             f"segment slice is not representable: {exc}",
-            code="slice_unaligned_segmented",
-            engine_gap="unaligned slice of a Segmented layout",
+            code=RejectionCode.SLICE_UNALIGNED_SEGMENTED,
         )
     return Derived((out,))
 
@@ -564,7 +576,8 @@ def _slice_product(axes, args) -> CellResult:
     if not whole:
         return Rejected(
             "a proper Product subinterval leaves some ranks empty or gives "
-            "ranks unequal local extents"
+            "ranks unequal local extents",
+            code=RejectionCode.PROPER_PRODUCT_SLICE,
         )
     return Derived((axes[0],))
 
@@ -591,16 +604,14 @@ def _repeat_replicated_or_block(axes, args) -> CellResult:
 def _repeat_segmented(_axes, _args) -> CellResult:
     return Rejected(
         "element repeat over Segmented is not defined",
-        code="repeat_segmented",
-        engine_gap="repeat over a Segmented layout",
+        code=RejectionCode.REPEAT_SEGMENTED,
     )
 
 
 def _repeat_product(_axes, _args) -> CellResult:
     return Rejected(
         "element repeat over nested Product cuts is not defined",
-        code="repeat_product",
-        engine_gap="repeat over a Product layout",
+        code=RejectionCode.REPEAT_PRODUCT,
     )
 
 

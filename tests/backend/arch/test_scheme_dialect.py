@@ -89,11 +89,19 @@ class TestFormulaEval(unittest.TestCase):
             eval_formula("in * mystery", {"in": 4})
         with self.assertRaisesRegex(ValueError, "unbound symbol 'in'"):
             eval_formula("in * out", {"out": 4})
+        with self.assertRaisesRegex(ValueError, "unbound symbol 'out'"):
+            eval_formula("in * out", {"in": 4})
 
     def test_formula_symbols_restores_keyword_names(self):
         self.assertEqual(
             formula_symbols("(in * out) / group_size"),
             frozenset({"in", "out", "group_size"}),
+        )
+        # `out` is not a Python keyword, so `_out` must stay distinct from `out`.
+        self.assertEqual(formula_symbols("_out"), frozenset({"_out"}))
+        self.assertEqual(
+            eval_formula("_out + out", {"_out": 2, "out": 3}),
+            5,
         )
 
     def test_floor_div_works(self):

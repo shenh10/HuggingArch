@@ -16,7 +16,10 @@ from backend.arch import layout
 from backend.arch.layout import transfer_table as tt
 from backend.arch.layout.groups import ProcessGroupFamily
 from backend.arch.layout.parallel_config import ParallelConfig
-from backend.arch.layout.propagation import LayoutPropagation
+from backend.arch.layout.propagation import (
+    _TRANSFER_ENGINE_GAPS,
+    LayoutPropagation,
+)
 from backend.arch.eval.refusal import (
     DeploymentRefusal,
     EngineGap,
@@ -49,6 +52,12 @@ BZ = layout.sharded(Z2)
 PXY = layout.product((BX, BY))
 SEG_XY = layout.segmented(((0, 4, BX), (4, 4, BY)))
 
+PROPAGATOR_REDISTRIBUTED = frozenset({
+    tt.RejectionCode.INNER_MERGE_CUT,
+    tt.RejectionCode.PROPER_BLOCK_SLICE,
+    tt.RejectionCode.PROPER_PRODUCT_SLICE,
+})
+
 
 class TestVocabularyAndContracts(unittest.TestCase):
     def test_exactly_42_keys_with_the_documented_shape(self):
@@ -75,14 +84,9 @@ class TestVocabularyAndContracts(unittest.TestCase):
             tt.Rejected("")
         with self.assertRaisesRegex(ValueError, "useful reason"):
             tt.Rejected("   ")
-        with self.assertRaisesRegex(ValueError, "non-empty capability"):
-            tt.Rejected("reason", engine_gap="  ")
-        with self.assertRaisesRegex(ValueError, "deployment refusal"):
-            tt.Rejected(
-                "reason",
-                code="indivisible_split",
-                engine_gap="should not be set",
-            )
+        with self.assertRaisesRegex(TypeError, "RejectionCode or None"):
+            tt.Rejected("reason", code="indivisible_split")
+        self.assertFalse(hasattr(tt.Rejected("reason"), "engine_gap"))
         # Direct `.require(...)` on a pure algebraic `Rejected` raises a plain
         # `ValueError` carrying `self.reason` (never a bare `LayoutRefusal`).
         with self.assertRaises(ValueError) as ctx:
@@ -151,8 +155,7 @@ class TestVocabularyAndContracts(unittest.TestCase):
 
         unit = tt.transfer(tt.SPLIT, (BX,), extent=6, output_extents=(3, 2))
         self.assertIsInstance(unit, tt.Rejected)
-        self.assertEqual(unit.code, "indivisible_split")
-        self.assertIsNone(unit.engine_gap)
+        self.assertIs(unit.code, tt.RejectionCode.INDIVISIBLE_SPLIT)
         with self.assertRaises(IndivisibleSplitFactor) as ctx:
             rule.cell(fake_node, "split", unit)
         exc = ctx.exception
@@ -175,7 +178,7 @@ class TestVocabularyAndContracts(unittest.TestCase):
         # Custom `reason` is preserved verbatim (never silently dropped).
         custom = tt.Rejected(
             "MY CUSTOM REASON",
-            code="indivisible_split",
+            code=tt.RejectionCode.INDIVISIBLE_SPLIT,
             details=(("world", "x"), ("degree", 2), ("factor", 3)),
         )
         with self.assertRaises(IndivisibleSplitFactor) as ctx:
@@ -219,27 +222,31 @@ class TestVocabularyAndContracts(unittest.TestCase):
     def test_propagator_handled_redistributions_stay_value_error_if_missed(self):
         """Cells that geometry handlers already redistribute around
         (inner-cut merge, proper Block/Product subinterval slice) return plain
-        algebraic `Rejected` without an `EngineGap` code: if a handler ever
-        forgets to call `whole_axis` and hands them to `rule.cell(...)`, they
-        stay loud plain `ValueError` rather than being misattributed as
+        algebraic `Rejected` with a propagator-redistributed `RejectionCode`
+        absent from `_TRANSFER_ENGINE_GAPS`: if a handler ever forgets to call
+        `whole_axis` and hands them to `rule.cell(...)`, they stay loud plain
+        `ValueError` rather than being misattributed as
         `EngineGap`."""
         rule = LayoutPropagation.of(ParallelConfig(tp_attention=2), "prefill")
         fake_node = SimpleNamespace(display_path="node")
         handled = (
-            ("merge", tt.transfer(tt.MERGE, (REP8, BX))),
-            ("merge", tt.transfer(tt.MERGE, (REP8, PXY))),
-            ("slice", tt.transfer(tt.SLICE, (BX,), start=0, stop=2, extent=4)),
-            ("slice", tt.transfer(tt.SLICE, (PXY,), start=0, stop=2, extent=4)),
+            ("merge", tt.RejectionCode.INNER_MERGE_CUT, tt.transfer(tt.MERGE, (REP8, BX))),
+            ("merge", tt.RejectionCode.INNER_MERGE_CUT, tt.transfer(tt.MERGE, (REP8, PXY))),
+            ("slice", tt.RejectionCode.PROPER_BLOCK_SLICE, tt.transfer(tt.SLICE, (BX,), start=0, stop=2, extent=4)),
+            ("slice", tt.RejectionCode.PROPER_PRODUCT_SLICE, tt.transfer(tt.SLICE, (PXY,), start=0, stop=2, extent=4)),
         )
-        for i, (what, result) in enumerate(handled):
+        observed_codes = set()
+        for i, (what, expected_code, result) in enumerate(handled):
             with self.subTest(case=i, what=what):
                 self.assertIsInstance(result, tt.Rejected)
-                self.assertIsNone(result.code)
-                self.assertIsNone(result.engine_gap)
+                self.assertIs(result.code, expected_code)
+                self.assertNotIn(result.code, _TRANSFER_ENGINE_GAPS)
+                observed_codes.add(result.code)
                 with self.assertRaises(ValueError) as ctx:
                     rule.cell(fake_node, what, result)
                 self.assertIs(type(ctx.exception), ValueError)
                 self.assertNotIsInstance(ctx.exception, LayoutRefusal)
+        self.assertEqual(observed_codes, PROPAGATOR_REDISTRIBUTED)
 
     def test_unredistributed_geometry_rejections_raise_engine_gap(self):
         """Rejected cells for which `LayoutPropagation` lacks redistribution
@@ -259,22 +266,50 @@ class TestVocabularyAndContracts(unittest.TestCase):
             ("repeat", tt.transfer(tt.REPEAT, (SEG_XY,), factor=2)),
             ("repeat", tt.transfer(tt.REPEAT, (PXY,), factor=2)),
         )
+        observed_codes = set()
         for i, (what, result) in enumerate(cases):
             with self.subTest(case=i, what=what):
                 self.assertIsInstance(result, tt.Rejected)
-                self.assertIsNotNone(result.code)
-                self.assertIsNotNone(result.engine_gap)
+                self.assertIsInstance(result.code, tt.RejectionCode)
+                self.assertIn(result.code, _TRANSFER_ENGINE_GAPS)
+                observed_codes.add(result.code)
                 with self.assertRaises(EngineGap) as ctx:
                     rule.cell(fake_node, what, result)
                 exc = ctx.exception
                 self.assertIs(type(exc), EngineGap)
                 self.assertIsInstance(exc, LayoutRefusal)
                 self.assertTrue(exc.capability)
-                self.assertEqual(exc.capability, result.engine_gap)
+                self.assertEqual(exc.capability, _TRANSFER_ENGINE_GAPS[result.code])
                 self.assertIn(result.reason, str(exc))
                 refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
                 self.assertEqual(refusal.kind, ENGINE_KIND)
                 self.assertEqual(refusal.capability, exc.capability)
+        self.assertEqual(observed_codes, set(_TRANSFER_ENGINE_GAPS))
+
+    def test_rejection_code_partition_is_exhaustive_and_disjoint(self):
+        """Falsifiable partition gate over the closed `RejectionCode` enum:
+        `{INDIVISIBLE_SPLIT} ⊔ set(_TRANSFER_ENGINE_GAPS) ⊔ PROPAGATOR_REDISTRIBUTED
+        == set(RejectionCode)` — pairwise disjoint and jointly exhaustive."""
+        deployment_codes = frozenset({tt.RejectionCode.INDIVISIBLE_SPLIT})
+        engine_gap_codes = frozenset(_TRANSFER_ENGINE_GAPS)
+        redistributed_codes = PROPAGATOR_REDISTRIBUTED
+
+        self.assertTrue(
+            all(isinstance(k, tt.RejectionCode) for k in _TRANSFER_ENGINE_GAPS)
+        )
+        self.assertTrue(
+            all(
+                isinstance(v, str) and bool(v.strip())
+                for v in _TRANSFER_ENGINE_GAPS.values()
+            )
+        )
+        self.assertEqual(deployment_codes & engine_gap_codes, frozenset())
+        self.assertEqual(deployment_codes & redistributed_codes, frozenset())
+        self.assertEqual(engine_gap_codes & redistributed_codes, frozenset())
+        self.assertEqual(
+            deployment_codes | engine_gap_codes | redistributed_codes,
+            frozenset(tt.RejectionCode),
+        )
 
     def test_segmented_split_in_deployment_raises_engine_gap(self):
         """End-to-end `Program` / `Deployment` regression: splitting a

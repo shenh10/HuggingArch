@@ -79,6 +79,7 @@ from .transfer_table import (
     CONTRACT,
     CellResult,
     Derived,
+    RejectionCode,
     transfer,
 )
 from .value import (COMPLETE, SUM, Partial,
@@ -1280,7 +1281,7 @@ class LayoutPropagation(Rule):
             return result
         where = node.display_path
         message = f"{where}: {what}: {result.reason}"
-        if result.code == "indivisible_split":
+        if result.code is RejectionCode.INDIVISIBLE_SPLIT:
             info = dict(result.details)
             raise IndivisibleSplitFactor(
                 message,
@@ -1290,8 +1291,13 @@ class LayoutPropagation(Rule):
                 where=where,
                 what=what,
             )
-        if result.engine_gap is not None:
-            raise EngineGap(message, capability=result.engine_gap)
+        capability = (
+            _TRANSFER_ENGINE_GAPS.get(result.code)
+            if result.code is not None
+            else None
+        )
+        if capability is not None:
+            raise EngineGap(message, capability=capability)
         # Any other rejection reaching `cell` (for example inner-cut merge or
         # proper Block/Product subinterval slice, which geometry handlers
         # redistribute before calling `cell`) stays a loud engine ValueError.
@@ -1396,6 +1402,32 @@ def _require_supported_axis(node: Any, slot: str, layout: AxisLayout) -> None:
         f"{node.display_path} weight axis {slot!r}: "
         f"{type(layout).__name__} weight layouts (nested cuts) are outside "
         "scope")
+
+
+#: Algebraic transfer-table rejections for which `LayoutPropagation` does not
+#: yet implement redistribution. Propagator-handled cases (`INNER_MERGE_CUT`,
+#: `PROPER_BLOCK_SLICE`, `PROPER_PRODUCT_SLICE`) are deliberately absent so a
+#: missed redistribution stays a loud plain `ValueError`; `INDIVISIBLE_SPLIT`
+#: is a deployment refusal (`IndivisibleSplitFactor`), not an engine gap.
+_TRANSFER_ENGINE_GAPS: Mapping[RejectionCode, str] = {
+    RejectionCode.CONTRACT_HETEROGENEOUS_SEGMENTED: (
+        "contraction over heterogeneous Segmented layout"
+    ),
+    RejectionCode.SPLIT_PADDED_BLOCK: "split across a padded Block layout",
+    RejectionCode.SPLIT_SEGMENTED: "split across a Segmented layout",
+    RejectionCode.MERGE_PADDED_OUTER_BLOCK: (
+        "merge across a padded Block layout"
+    ),
+    RejectionCode.MERGE_PADDED_BLOCK_INTO_PRODUCT: (
+        "merge of a padded Block into a Product layout"
+    ),
+    RejectionCode.MERGE_SEGMENTED: "merge across a Segmented layout",
+    RejectionCode.SLICE_UNALIGNED_SEGMENTED: (
+        "unaligned slice of a Segmented layout"
+    ),
+    RejectionCode.REPEAT_SEGMENTED: "repeat over a Segmented layout",
+    RejectionCode.REPEAT_PRODUCT: "repeat over a Product layout",
+}
 
 
 def _is_storing_kv_marker(spec: Any, node_dims: Mapping[str, Any]) -> bool:

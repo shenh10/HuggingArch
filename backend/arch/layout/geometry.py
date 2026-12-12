@@ -1,14 +1,14 @@
 """Transpose, view, concat, slice, and broadcast layout handlers."""
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, List, Mapping, Optional, Sequence, Tuple
+from typing import TYPE_CHECKING, Any, Callable, List, Mapping, Optional, Sequence, Tuple
 
 if TYPE_CHECKING:
     from backend.arch.spec_tree.nodes import SpecIRNode
     from .propagation import LayoutPropagation
 
 from backend.arch import dims
-from backend.arch.axis_propagation import dim_map
+from backend.arch.axis_propagation import DimSourceKind, dim_map
 from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.eval.dim import (
     floored,
@@ -53,27 +53,155 @@ def _whole(extent: Any) -> Any:
     return floored(extent)
 
 
-#: Which DimMap source kinds a layout transfer exists for, and which rule
+class _DimMapPlacer:
+    """Places output axes of one op's DimMap through the transfer table."""
+
+    def __init__(
+        self,
+        rule: LayoutPropagation,
+        node: Any,
+        dm: Sequence[Any],
+        states: List[Optional[EdgeState]],
+        in_shapes: Sequence[Any],
+        binding: Mapping[str, Any],
+    ) -> None:
+        self.rule = rule
+        self.node = node
+        self.dm = dm
+        self.states = states
+        self.in_shapes = in_shapes
+        self.binding = binding
+        self.layouts: List[Any] = []
+
+    def preserve(self, i: int) -> int:
+        src = self.dm[i]
+        inp, ax = src.refs[0]
+        st = self.states[inp]
+        if st is None:
+            raise ValueError(
+                f"{self.node.display_path}: DimMap from input {inp} "
+                "has no arriving state")
+        cell = self.rule.cell(
+            self.node, f"preserve axis {ax}",
+            transfer(PRESERVE, (st.layout[ax],)))
+        self.layouts.append(cell.out_axes[0])
+        return i + 1
+
+    def split(self, i: int) -> int:
+        src = self.dm[i]
+        inp, ax = src.refs[0]
+        parts = []
+        while (i < len(self.dm) and self.dm[i].kind == DimSourceKind.SPLIT
+               and self.dm[i].refs == src.refs):
+            parts.append(self.dm[i])
+            i += 1
+        try:
+            values = tuple(value_of(self.binding[p.dim_key]) for p in parts)
+        except KeyError as exc:
+            raise ValueError(
+                f"{self.node.display_path}: split factor {exc} not in "
+                "the node's dim environment") from exc
+        st = self.states[inp]
+        if not all(is_whole(v) for v in values):
+            # An average extent — the windows a decode step completes,
+            # `s_ctx / compress_ratio` — indexes no element, so no cut
+            # of it is a layout: the folded axis arrives whole and every
+            # factor stays whole.
+            if not axis_fully_replicated(st.layout[ax]):
+                raise ValueError(
+                    f"{self.node.display_path}: split into average extents "
+                    f"{values} of a cut axis {ax}")
+            self.layouts.extend(self.rule.replicated() for _ in parts)
+            return i
+        extents = tuple(_whole(v) for v in values)
+        split_extent = _whole(self.in_shapes[inp][ax])
+        cell = self.rule.cell(
+            self.node, "split",
+            transfer(SPLIT, (st.layout[ax],), extent=split_extent,
+                     output_extents=extents))
+        self.layouts.extend(cell.out_axes)
+        return i
+
+    def merge(self, i: int) -> int:
+        src = self.dm[i]
+        # The merged axis is row-major, so a cut on an inner factor
+        # under a whole outer one would leave each rank strided
+        # intervals, which no layout names. The inner factor is
+        # required whole first — the all-gather a column-split
+        # producer performs before a flatten (vLLM's
+        # `gather_output`) — and the walk prices it.
+        axes_in = []
+        for inp, ax in src.refs:
+            axis = self.states[inp].layout[ax]
+            if axis_fully_replicated(axis):
+                axis = self.rule.replicated()
+            elif (axes_in and not isinstance(axis, Segmented)
+                  and all(isinstance(outer, Replicated)
+                          for outer in axes_in)):
+                self.states[inp] = self.rule.whole_axis(
+                    self.node, self.states[inp], ax, None,
+                    f"axis {ax} (inner merge factor)")
+                axis = self.rule.replicated()
+            axes_in.append(axis)
+        cell = self.rule.cell(
+            self.node, "merge", transfer(MERGE, tuple(axes_in)))
+        self.layouts.extend(cell.out_axes)
+        return i + 1
+
+    def whole(self, i: int) -> int:
+        # A grid counts cells of input axes the handler required whole.
+        self.layouts.append(self.rule.replicated())
+        return i + 1
+
+    def frames(self, i: int) -> int:
+        src = self.dm[i]
+        # An item axis times a video's temporal patches, which the
+        # handler required whole: the item axis's layout, when whole.
+        if not all(axis_fully_replicated(self.states[inp].layout[ax])
+                   for inp, ax in src.refs[1:]):
+            raise ValueError(
+                f"{self.node.display_path}: a video's frames arrive cut")
+        cell = self.rule.cell(self.node, "merge", transfer(MERGE, tuple(
+            self.states[inp].layout[ax] if k == 0 else self.rule.replicated()
+            for k, (inp, ax) in enumerate(src.refs[:2]))))
+        self.layouts.extend(cell.out_axes)
+        return i + 1
+
+    def scaled(self, i: int) -> int:
+        src = self.dm[i]
+        # A scaled axis is a whole axis scaled: the handler required
+        # its input whole (`group_items`' rows grow by the items laid
+        # end to end).
+        (inp, ax), = src.refs
+        if not axis_fully_replicated(self.states[inp].layout[ax]):
+            raise ValueError(
+                f"{self.node.display_path}: axis {ax} is scaled "
+                f"({src.kind}) but arrives cut")
+        self.layouts.append(self.rule.replicated())
+        return i + 1
+
+
+#: Which DimMap source kinds a layout transfer exists for, and the handler
 #: each output axis of that kind follows. The one statement of it: the law
-#: below DISPATCHES on this mapping, so a kind absent from it is one no
-#: branch places, and `propagation.layout_gap` asks the same mapping of a
-#: declaration's own DimMap — so a declaration whose family law produces
-#: its product through this map is refused before the walk rather than
-#: meeting a `raise` inside it. `DimSource`'s own vocabulary
-#: (`axis_propagation`) is wider than this: `concat`, `broadcast`,
-#: `select`, `const` and `extend` describe an output axis's EXTENT, and no
-#: transfer yet says where such an axis lives.
-DIM_SOURCE_PLACEMENT: Mapping[str, str] = {
-    "from": "preserve",
-    "split": "split",
-    "merge": "merge",
-    "frames": "frames",
-    "new": "whole",
-    "grid": "whole",
-    "frame_grid": "whole",
-    "mul": "scaled",
-    "div": "scaled",
-    "ceil_div": "scaled",
+#: below DISPATCHES directly through this mapping, so a kind absent from it
+#: is one no branch places, and `propagation.layout_gap` asks the same
+#: mapping of a declaration's own DimMap — so a declaration whose family law
+#: produces its product through this map is refused before the walk rather
+#: than meeting a `raise` inside it. `DimSource`'s own vocabulary
+#: (`axis_propagation`) is wider than this: `concat`, `broadcast`, `select`,
+#: `const` and `extend` describe an output axis's EXTENT, and no transfer yet
+#: says where such an axis lives.
+DIM_SOURCE_PLACEMENT: Mapping[DimSourceKind, Callable[[_DimMapPlacer, int], int]] = {
+    DimSourceKind.FROM: _DimMapPlacer.preserve,
+    DimSourceKind.SPLIT: _DimMapPlacer.split,
+    DimSourceKind.MERGE: _DimMapPlacer.merge,
+    DimSourceKind.FRAMES: _DimMapPlacer.frames,
+    DimSourceKind.NEW: _DimMapPlacer.whole,
+    DimSourceKind.GRID: _DimMapPlacer.whole,
+    DimSourceKind.FRAME_GRID: _DimMapPlacer.whole,
+    DimSourceKind.MUL: _DimMapPlacer.scaled,
+    DimSourceKind.DIV: _DimMapPlacer.scaled,
+    DimSourceKind.CEIL_DIV: _DimMapPlacer.scaled,
 }
 
 
@@ -101,7 +229,7 @@ def dim_sources_without_transfer(declared: Any) -> Tuple[str, ...]:
     shapes = tuple(tuple(range(2, 2 + rank)) for rank in ranks)
     sources = dim_map(declared, ShapeProbe.probe(),
                       in_ranks=ranks, in_shapes=shapes)
-    return tuple(sorted({source.kind for source in sources or ()
+    return tuple(sorted({source.kind.value for source in sources or ()
                          if source.kind not in DIM_SOURCE_PLACEMENT}))
 
 
@@ -141,116 +269,22 @@ def geometry_from_dim_map(
     if reference is None:
         raise ValueError(
             f"{node.display_path}: geometry op arrived with no state")
-    layouts: List[Any] = []
+    placer = _DimMapPlacer(rule, node, dm, states, in_shapes, binding)
     i = 0
     while i < len(dm):
         src = dm[i]
-        placement = DIM_SOURCE_PLACEMENT.get(src.kind)
-        if placement == "preserve":
-            inp, ax = src.refs[0]
-            st = states[inp]
-            if st is None:
-                raise ValueError(
-                    f"{node.display_path}: DimMap from input {inp} "
-                    "has no arriving state")
-            cell = rule.cell(
-                node, f"preserve axis {ax}",
-                transfer(PRESERVE, (st.layout[ax],)))
-            layouts.append(cell.out_axes[0])
-            i += 1
-        elif placement == "split":
-            inp, ax = src.refs[0]
-            parts = []
-            while (i < len(dm) and dm[i].kind == "split"
-                   and dm[i].refs == src.refs):
-                parts.append(dm[i])
-                i += 1
-            try:
-                values = tuple(value_of(binding[p.dim_key]) for p in parts)
-            except KeyError as exc:
-                raise ValueError(
-                    f"{node.display_path}: split factor {exc} not in "
-                    "the node's dim environment") from exc
-            st = states[inp]
-            if not all(is_whole(v) for v in values):
-                # An average extent — the windows a decode step completes,
-                # `s_ctx / compress_ratio` — indexes no element, so no cut
-                # of it is a layout: the folded axis arrives whole and every
-                # factor stays whole.
-                if not axis_fully_replicated(st.layout[ax]):
-                    raise ValueError(
-                        f"{node.display_path}: split into average extents "
-                        f"{values} of a cut axis {ax}")
-                layouts.extend(rule.replicated() for _ in parts)
-                continue
-            extents = tuple(_whole(v) for v in values)
-            split_extent = _whole(in_shapes[inp][ax])
-            cell = rule.cell(
-                node, "split",
-                transfer(SPLIT, (st.layout[ax],), extent=split_extent,
-                         output_extents=extents))
-            layouts.extend(cell.out_axes)
-        elif placement == "merge":
-            # The merged axis is row-major, so a cut on an inner factor
-            # under a whole outer one would leave each rank strided
-            # intervals, which no layout names. The inner factor is
-            # required whole first — the all-gather a column-split
-            # producer performs before a flatten (vLLM's
-            # `gather_output`) — and the walk prices it.
-            axes_in = []
-            for inp, ax in src.refs:
-                axis = states[inp].layout[ax]
-                if axis_fully_replicated(axis):
-                    axis = rule.replicated()
-                elif (axes_in and not isinstance(axis, Segmented)
-                      and all(isinstance(outer, Replicated)
-                              for outer in axes_in)):
-                    states[inp] = rule.whole_axis(
-                        node, states[inp], ax, None,
-                        f"axis {ax} (inner merge factor)")
-                    axis = rule.replicated()
-                axes_in.append(axis)
-            cell = rule.cell(
-                node, "merge", transfer(MERGE, tuple(axes_in)))
-            layouts.extend(cell.out_axes)
-            i += 1
-        elif placement == "whole":
-            # A grid counts cells of input axes the handler required whole.
-            layouts.append(rule.replicated())
-            i += 1
-        elif placement == "frames":
-            # An item axis times a video's temporal patches, which the
-            # handler required whole: the item axis's layout, when whole.
-            if not all(axis_fully_replicated(states[inp].layout[ax])
-                       for inp, ax in src.refs[1:]):
-                raise ValueError(
-                    f"{node.display_path}: a video's frames arrive cut")
-            cell = rule.cell(node, "merge", transfer(MERGE, tuple(
-                states[inp].layout[ax] if k == 0 else rule.replicated()
-                for k, (inp, ax) in enumerate(src.refs[:2]))))
-            layouts.extend(cell.out_axes)
-            i += 1
-        elif placement == "scaled":
-            # A scaled axis is a whole axis scaled: the handler required
-            # its input whole (`group_items`' rows grow by the items laid
-            # end to end).
-            (inp, ax), = src.refs
-            if not axis_fully_replicated(states[inp].layout[ax]):
-                raise ValueError(
-                    f"{node.display_path}: axis {ax} is scaled "
-                    f"({src.kind}) but arrives cut")
-            layouts.append(rule.replicated())
-            i += 1
-        else:
+        place = DIM_SOURCE_PLACEMENT.get(src.kind)
+        if place is None:
             # A declaration this map can reach is refused before the walk
             # (`propagation.layout_gap` asks `DIM_SOURCE_PLACEMENT` of it),
             # so this says a kind was added to a DimMap without a rule for
             # where its axis lives.
             raise ValueError(
                 f"{node.display_path}: geometry DimMap kind "
-                f"{src.kind!r} is not a layout transfer")
-    return states, EdgeState(
-        tuple(layouts), reference.value, reference.workload)
+                f"{src.kind.value!r} is not a layout transfer")
+        i = place(placer, i)
+    return placer.states, EdgeState(
+        tuple(placer.layouts), reference.value, reference.workload)
 
 
 def transpose(rule: LayoutPropagation, node: SpecIRNode, states: List[Optional[EdgeState]],
