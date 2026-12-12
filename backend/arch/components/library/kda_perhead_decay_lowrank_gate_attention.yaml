@@ -13,8 +13,9 @@
 #        Glm5NextTextForgetGate.forward:325   `A_log = self.A_log.float().view(1, 1, self.num_heads, 1)`
 #      i.e. one decay rate per head, broadcast across that head's
 #      d_lin_k_head channels (checkpoint: `self_attn.A_log` [64], F32, 34×).
-#      Kimi-K3 stores [d_lin_k_head] and broadcasts across heads instead — the
-#      transpose of this, and a different parameter count per layer.
+#      Kimi-K3's checkpoint stores A_log padded to [d_lin_k_head] (128) and
+#      slices the leading n_lin_v_heads (96) per-head entries — same per-head
+#      broadcast semantics, different stored tensor width and parameter count.
 #
 #   2. The output gate is LOW-RANK — two projections instead of one
 #      `g_proj`: `g_a_proj` d_model → d_gate_lowrank and `g_b_proj`

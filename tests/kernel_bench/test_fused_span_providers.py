@@ -1046,9 +1046,8 @@ class TestGatedDeltaRuleDecodeStep:
 
 class TestKdaDecodeStep:
     """The KDA decode step with the bounded gate folded in
-    (`fusion_plans/fused_recurrent_kda.yaml`, GLM-5.3-Flash, and
-    `fused_recurrent_kda_per_channel.yaml`, Kimi-K3 — one cell, because both
-    frameworks read Kimi's stored rate vector one scalar a head)."""
+    (`fusion_plans/fused_recurrent_kda.yaml`, shared by GLM-5.3-Flash and
+    Kimi-K3 — both bind `A_log` per head)."""
 
     DIMS: ClassVar[dict] = {"B": 3, "s_query": 1, "n_lin_k_heads": 2,
                             "d_lin_k_head": 16, "n_lin_v_heads": 2,
@@ -1058,7 +1057,6 @@ class TestKdaDecodeStep:
         from backend.inference.op_signatures import op_bindings
         sig = "fused_recurrent_kda"
         assert op_bindings()[sig] == sig
-        assert op_bindings()["fused_recurrent_kda_per_channel"] == sig
         ps = _providers(sig)
         assert {p.kernel_impl for p in ps} == {
             "vllm_fused_recurrent_kda_compute_gate",

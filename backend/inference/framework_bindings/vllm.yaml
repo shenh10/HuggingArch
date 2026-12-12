@@ -417,16 +417,41 @@ op_implementations:
   # repository and may run more than one kernel behind that one op, and none
   # of them is a standalone gate, beta or l2-norm launch.
   fused_recurrent_kda:
-    source_anchor: "vllm.models.glm5next.nvidia.ops.third_party.kda.kernels.fused_recurrent_kda (vllm/models/glm5next/nvidia/ops/third_party/kda/kernels.py:148) -> fused_recurrent.fused_recurrent_gated_delta_rule_fwd_kernel (vllm/models/glm5next/nvidia/ops/third_party/kda/fused_recurrent.py:44), from vllm/models/glm5next/common/kda.py:760; prefill: torch.ops._flashkda_C.fwd (vllm/models/glm5next/common/kda.py:418), from Glm5NextLinearAttention._flashkda_prefill (vllm/models/glm5next/common/kda.py:385-425, call vllm/models/glm5next/common/kda.py:710), selected by _resolve_kda_prefill_backend (vllm/models/glm5next/common/kda.py:137-160)"
-    when:
-      - phase: [decode]
-        architectures: [Glm5NextForConditionalGeneration, Glm5NextForCausalLM]
-      - phase: [prefill]
-        architectures: [Glm5NextForConditionalGeneration, Glm5NextForCausalLM]
-        device: [cuda]
-        min_compute_capability: "9.0"
-        activation_dtype: [bf16]
-        dims: { d_lin_k_head: [128] }
+    - source_anchor: "vllm.models.glm5next.nvidia.ops.third_party.kda.kernels.fused_recurrent_kda (vllm/models/glm5next/nvidia/ops/third_party/kda/kernels.py:148) -> fused_recurrent.fused_recurrent_gated_delta_rule_fwd_kernel (vllm/models/glm5next/nvidia/ops/third_party/kda/fused_recurrent.py:44), from vllm/models/glm5next/common/kda.py:760; prefill: torch.ops._flashkda_C.fwd (vllm/models/glm5next/common/kda.py:418), from Glm5NextLinearAttention._flashkda_prefill (vllm/models/glm5next/common/kda.py:385-425, call vllm/models/glm5next/common/kda.py:710), selected by _resolve_kda_prefill_backend (vllm/models/glm5next/common/kda.py:137-160)"
+      when:
+        - phase: [decode]
+          architectures: [Glm5NextForConditionalGeneration, Glm5NextForCausalLM]
+        - phase: [prefill]
+          architectures: [Glm5NextForConditionalGeneration, Glm5NextForCausalLM]
+          device: [cuda]
+          min_compute_capability: "9.0"
+          activation_dtype: [bf16]
+          dims: { d_lin_k_head: [128] }
+    # Kimi-K3 decode (when `fused_kda_decode` does not run) and FlashKDA
+    # prefill on SM90+: both apply the per-head A_log rate to the per-channel
+    # bounded forget gate, matching the same `fused_recurrent_kda` plan.
+    # Below SM90 vLLM falls back to Triton's `chunk_kda_with_fused_gate`
+    # (:1300-1312, `use_qk_l2norm_in_kernel=True`), whose gate is the separate
+    # chunk-cumsum launch (`fused_kda_gate`'s sglang form), so this entry does
+    # not claim that card.
+    # Assumption stated rather than conditioned: FlashKDA's chunked pipeline
+    # is built from an external repository
+    # (cmake/external_projects/flashkda.cmake) and may run more than one
+    # kernel behind that one op; what the audited tree shows is that NONE of
+    # them is a standalone gate, beta or l2-norm launch, which is what this
+    # plan's members are. Billing the span as one launch under-counts those
+    # workspace passes; billing the eight elementwise rows it replaced
+    # claimed launches vLLM does not run at all.
+    - source_anchor: "vllm.models.kimi_k3.nvidia.ops.third_party.kda.fused_recurrent.fused_recurrent_kda_packed_decode (vllm/models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:582, kernel vllm/models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:487), from vllm/models/kimi_k3/nvidia/kda.py:1338; prefill: torch.ops._flashkda_C.fwd (vllm/models/kimi_k3/nvidia/kda.py:405), from _flashkda_prefill (vllm/models/kimi_k3/nvidia/kda.py:1245-1265), selected by resolve_kda_prefill_backend (vllm/models/kimi_k3/nvidia/kda.py:463-502)"
+      when:
+        - phase: [decode]
+          architectures: [KimiK3ForConditionalGeneration]
+        - phase: [prefill]
+          architectures: [KimiK3ForConditionalGeneration]
+          device: [cuda]
+          min_compute_capability: "9.0"
+          activation_dtype: [bf16]
+          dims: { d_lin_k_head: [128] }
   # Kimi-K3 KDA decode. The whole mixer —
   # three short convs, gate, beta, l2norm, recurrence, gated output norm —
   # is one native launch, `ops.fused_kda_decode`
@@ -465,43 +490,6 @@ op_implementations:
       activation_dtype: [bf16]
       dims: { n_verify: [1], d_lin_k_head: [128], s_conv_kernel: [4] }
       world_local: { world: tp_attention, dim: n_lin_v_heads, local_in: [12, 24, 48, 96] }
-  # The same span in PREFILL, where it is FlashKDA's chunked forward:
-  # `_flashkda_prefill` hands `torch.ops._flashkda_C.fwd` the RAW gate
-  # (`g1_ns`), the RAW beta, `A_log`, `dt_bias` and `lower_bound`
-  # (models/kimi_k3/nvidia/kda.py:380-420, called :1245-1265), and q / k
-  # un-normalised with the 1/sqrt(d) scale — every element of the gate
-  # chain, the beta sigmoid and both l2 norms are the kernel's arguments,
-  # not launches before it; nothing in the KDA layer spells them in Python
-  # (no `l2norm`, no sigmoid on the gate path anywhere in kda.py). FlashKDA
-  # is the default prefill backend on SM90 and newer
-  # (`resolve_kda_prefill_backend`, :463-502, `--kda-prefill-backend` at
-  # "auto"): compute capability major 9, 10 or 12, head width 128, BF16
-  # activations and a bounded gate (`is_flashkda_supported`, :341-357) —
-  # `min_compute_capability: "9.0"` states that major for every SKU
-  # gpu_specs.csv lists, as the decode entry above does; below it the Triton
-  # `chunk_kda_with_fused_gate` (:1300-1312,
-  # `use_qk_l2norm_in_kernel=True`) also takes them in-kernel, but its gate
-  # is the separate chunk-cumsum launch (`fused_kda_gate`'s sglang form),
-  # so this entry does not claim that card.
-  # Assumption stated rather than conditioned: FlashKDA's chunked pipeline
-  # is built from an external repository
-  # (cmake/external_projects/flashkda.cmake) and may run more than one
-  # kernel behind that one op; what the audited tree shows is that NONE of
-  # them is a standalone gate, beta or l2-norm launch, which is what this
-  # plan's members are. Billing the span as one launch under-counts those
-  # workspace passes; billing the eight elementwise rows it replaced
-  # claimed launches vLLM does not run at all.
-  fused_recurrent_kda_per_channel:
-    source_anchor: "vllm.models.kimi_k3.nvidia.ops.third_party.kda.fused_recurrent.fused_recurrent_kda_packed_decode (vllm/models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:582, kernel vllm/models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:487), from vllm/models/kimi_k3/nvidia/kda.py:1338; prefill: torch.ops._flashkda_C.fwd (vllm/models/kimi_k3/nvidia/kda.py:405), from _flashkda_prefill (vllm/models/kimi_k3/nvidia/kda.py:1245-1265), selected by resolve_kda_prefill_backend (vllm/models/kimi_k3/nvidia/kda.py:463-502)"
-    when:
-      - phase: [decode]
-        architectures: [KimiK3ForConditionalGeneration]
-      - phase: [prefill]
-        architectures: [KimiK3ForConditionalGeneration]
-        device: [cuda]
-        min_compute_capability: "9.0"
-        activation_dtype: [bf16]
-        dims: { d_lin_k_head: [128] }
   # The three KDA short convs as one launch over the packed q|k|v row. Both
   # KDA classes keep one packed filter and state and convolve the merged
   # projection's q|k|v slice in one call, but not in the same phases:

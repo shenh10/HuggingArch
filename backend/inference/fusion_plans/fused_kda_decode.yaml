@@ -8,11 +8,13 @@
 #
 #   q, k, v = head-first views of silu(conv1d(.))      (q/k get l2norm)
 #   g       = lower_bound * sigmoid((f_b + dt_bias) * exp(a_log))
+#             (per-head rate applied in the head-last frame, after slicing
+#              the leading n_heads entries from the padded stored A_log)
 #   beta    = sigmoid(beta_raw)
 #   o       = gated_delta_rule(q, k, v, g, beta)
 #   out     = rmsnorm(o) * sigmoid(head-first view of g_proj)
 #
-# It contains `causal_conv1d` x3, `fused_recurrent_kda_per_channel` and
+# It contains `causal_conv1d` x3, `fused_recurrent_kda` and
 # `rmsnorm_gated`; being larger it is tried first, and where its condition
 # rejects a walk those smaller launches match as before.
 #
@@ -67,14 +69,17 @@ naive_pattern:
     forget:           { op: add,         inputs: [external.forget_raw, external.dt_bias] }
     forget_split:     { op: view_split,  inputs: [forget.out] }
     forget_heads:     { op: transpose,   inputs: [forget_split.out] }
-    rate:             { op: exp,         inputs: [external.a_log] }
-    gate_rate:        { op: mul,         inputs: [forget_heads.out, rate.out] }
+    forget_heads_last: { op: transpose,  inputs: [forget_heads.out] }
+    a_log_slice:      { op: slice,       inputs: [external.a_log], optional: true }
+    rate:             { op: exp,         inputs: [a_log_slice.out] }
+    gate_rate:        { op: mul,         inputs: [forget_heads_last.out, rate.out] }
     gate_sigmoid:     { op: sigmoid,     inputs: [gate_rate.out] }
     gate_bound:       { op: scale_const, inputs: [gate_sigmoid.out] }
+    gate_heads_first: { op: transpose,   inputs: [gate_bound.out] }
     beta:             { op: sigmoid,     inputs: [external.beta_raw] }
     rule:
       op: gated_delta_rule
-      inputs: [q_norm.out, k_norm.out, v_heads.out, gate_bound.out, beta.out]
+      inputs: [q_norm.out, k_norm.out, v_heads.out, gate_heads_first.out, beta.out]
     out_norm:         { op: rmsnorm,     inputs: [rule.out] }
     out_gate_split:   { op: view_split,  inputs: [external.out_gate_raw] }
     out_gate_heads:   { op: transpose,   inputs: [out_gate_split.out] }

@@ -582,19 +582,19 @@ register_signature(OpSignature(
 # and the per-head rate / per-channel bias, not a formed decay. `A_log` is per
 # head and `dt_bias` per channel.
 #
-# Two plans land on this one cell. GLM-5.3-Flash's checkpoint stores the rate
-# per head (`fused_recurrent_kda`); Kimi-K3's stores a `[d_lin_k_head]` vector
-# that its graph multiplies in per channel (`fused_recurrent_kda_per_channel`),
-# but both frameworks READ it per head — vLLM `A_log + i_h` and an
-# `A_log.numel() == H` check (models/kimi_k3/nvidia/ops/third_party/kda/
-# fused_recurrent.py:557, :631), sglang `p_A_log` one scalar a head
-# (fused_sigmoid_gating_recurrent.py:322) — so the launch computes this
-# cell's function on this cell's operands either way. Operands as the fused node emits them:
+# Both GLM-5.3-Flash and Kimi-K3 land on `fused_recurrent_kda`. GLM-5.3-Flash's
+# checkpoint stores `A_log` directly as `[n_lin_v_heads]`; Kimi-K3's checkpoint
+# stores a padded `[d_lin_k_head]` vector and its graph slices the leading
+# `n_lin_v_heads` entries before multiplying on the head axis — matching both
+# frameworks, which read `A_log` per head (vLLM `A_log + i_h` and an
+# `A_log.numel() == H` check, models/kimi_k3/nvidia/ops/third_party/kda/
+# fused_recurrent.py:557, :631; sglang `p_A_log` one scalar a head,
+# fused_sigmoid_gating_recurrent.py:322). Operands as the fused node emits them:
 # q [B, H, S, K], k, f [B, S, HV·K], dt_bias [HV·K], A_log [HV], b [B, S, HV],
 # v [B, HV, S, V].
 register_signature(OpSignature(
     name="fused_recurrent_kda",
-    binds_ops=('fused_recurrent_kda', 'fused_recurrent_kda_per_channel'),
+    binds_ops=('fused_recurrent_kda',),
     inputs=(
         TensorLayout("q", ("B", "s_query", "n_lin_k_heads", "d_lin_k_head")),
         TensorLayout("k", ("B", "s_query", "n_lin_k_heads", "d_lin_k_head")),
@@ -741,8 +741,9 @@ register_signature(OpSignature(
     ),
     # The fused node's operands, in its members' order: f, dt_bias, A_log, b.
     # b is read first so `n_lin_v_heads` is bound before f's packed dim is
-    # split (A_log is not a layout: Kimi-K3's checkpoint stores it per
-    # channel where GLM's is per head — see `fused_recurrent_kda`).
+    # split (A_log is not a layout: Kimi-K3's checkpoint stores a padded
+    # `[d_lin_k_head]` tensor whose leading `n_lin_v_heads` prefix is sliced
+    # inside the fused pattern — see `fused_recurrent_kda`).
     engine_inputs=(
         ("beta_raw", TensorLayout("b", ("B", "s_query", "n_lin_v_heads"))),
         ("forget_raw", TensorLayout("f", ("B", "s_query",

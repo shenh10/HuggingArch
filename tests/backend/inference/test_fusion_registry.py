@@ -104,7 +104,6 @@ class TestShippedSchemesLoad(unittest.TestCase):
                 "fused_qnorm_rope_kv_insert_no_q_norm",
                 "fused_recurrent_gated_delta_rule",
                 "fused_recurrent_kda",
-                "fused_recurrent_kda_per_channel",
                 "fused_rmsnorm_quant",
                 "fused_save_compress_norm",
                 "fused_save_compress_norm_decode",
@@ -403,12 +402,10 @@ class TestShippedBindingsLoad(unittest.TestCase):
                 # recurrent launch (`when: phase`).
                 "fused_gdn_post_conv_prep",
                 "fused_recurrent_gated_delta_rule",
-                # KDA decode (GLM-5.3-Flash's class only).
+                # KDA decode / SM90+ FlashKDA prefill (GLM-5.3-Flash and Kimi-K3).
                 "fused_recurrent_kda",
-                # Kimi-K3 KDA decode: the whole mixer, and the per-channel
-                # gate + recurrence where the whole mixer does not run.
+                # Kimi-K3 KDA decode whole mixer.
                 "fused_kda_decode",
-                "fused_recurrent_kda_per_channel",
                 # Kimi-K3: the packed q|k|v short conv, the six-way merged
                 # KDA input projection, the Attention Residuals readout with
                 # its norm (and the residual add before it), and the MLA

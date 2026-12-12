@@ -263,10 +263,13 @@ def test_kimi_k3_kda_gate_is_the_lower_bounded_sigmoid():
     config = snapshot_config("moonshotai/Kimi-K3")
     assert config["text_config"]["linear_attn_config"]["gate_lower_bound"] == -5.0
     chain, gate, rate = _kda_decay_chain()
-    assert chain == ["scale_const", "sigmoid"]
-    # exp(A_log) multiplies (f + dt_bias) itself — no softplus, no negation.
-    assert _head_split_source(gate).op == "add"
-    assert rate.op == "exp"
+    # Head-last decay frame returns to head-first (`transpose`) after the
+    # lower-bound scale and sigmoid.
+    assert chain == ["transpose", "scale_const", "sigmoid"]
+    # exp(A_log[:n_heads]) multiplies head-last (f + dt_bias) — no softplus, no negation.
+    assert gate.op == "transpose"
+    assert _head_split_source(gate.inputs_obj[0].src).op == "add"
+    assert rate.op == "exp" and rate.inputs_obj[0].src.op == "slice"
 
 
 def test_kda_gate_without_a_lower_bound_is_the_softplus_form():
@@ -275,9 +278,12 @@ def test_kda_gate_without_a_lower_bound_is_the_softplus_form():
     text["linear_attn_config"] = {k: v for k, v in text["linear_attn_config"].items()
                                   if k != "gate_lower_bound"}
     chain, gate, rate = _kda_decay_chain(dict(config, text_config=text))
-    assert chain == []
-    assert _head_split_source(gate).op == "softplus"
+    # No lower-bound scale or sigmoid; only the transpose back to head-first remains.
+    assert chain == ["transpose"]
+    assert gate.op == "transpose"
+    assert _head_split_source(gate.inputs_obj[0].src).op == "softplus"
     assert rate.op == "scale_const" and rate.inputs_obj[0].src.op == "exp"
+    assert rate.inputs_obj[0].src.inputs_obj[0].src.op == "slice"
 
 
 # Kimi-K3's MoonViT tower picks its two activations from two DIFFERENT config

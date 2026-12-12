@@ -314,7 +314,7 @@ op_implementations:
   # gate, beta and BOTH q/k l2norms into the recurrence itself
   # (`use_qk_l2norm_in_kernel=True`, `use_gate_in_kernel=True`,
   # `beta_is_logit=True`, kernels/kda_flashinfer_prefill.py:117-133). That
-  # whole span is the `fused_recurrent_kda{,_per_channel}` prefill entries
+  # whole span is the `fused_recurrent_kda` prefill entries
   # below; this gate-only launch is what the Triton chunk path runs
   # elsewhere.
   fused_kda_gate:
@@ -327,8 +327,9 @@ op_implementations:
   # KDA decode (GLM-5.3-Flash): gate + beta + q/k l2norm + recurrence in one
   # Triton launch (srt/layers/attention/linear/kernels/kda_triton.py:141 ->
   # kernels/ops/attention/fla/fused_sigmoid_gating_recurrent.py, from
-  # kda_backend.py:981). Kimi-K3's per-channel gate has its own entries
-  # below (`fused_kda_decode`, `fused_recurrent_kda_per_channel`).
+  # kda_backend.py:981). Kimi-K3 uses the same per-head rate plan here (with
+  # `n_verify: [1]` on decode, and `fused_kda_decode` winning at TP 8 where
+  # the whole mixer runs).
   #
   # The second entry is PREFILL on SM100 / SM103, where the same span — the
   # two l2norms, the gate, beta and the recurrence — is one FlashInfer
@@ -354,6 +355,18 @@ op_implementations:
         min_compute_capability: "10.0"
         below_compute_capability: "11.0"
         architectures: [Glm5NextForConditionalGeneration]
+    - source_anchor: "sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent.fused_sigmoid_gating_delta_rule_update(is_kda=True), from python/sglang/srt/layers/attention/linear/kda_backend.py:981 via python/sglang/srt/layers/attention/linear/kernels/kda_triton.py:141"
+      when:
+        phase: [decode]
+        architectures: [KimiK3ForConditionalGeneration]
+        dims: { n_verify: [1] }
+    - source_anchor: "flashinfer.kda.recurrent_kda, from FlashInferKDAPrefillKernel.extend (python/sglang/srt/layers/attention/linear/kernels/kda_flashinfer_prefill.py:117-133), sglang's own prefill default on SM100/SM103 (python/sglang/srt/layers/attention/linear/kda_backend.py:74-95, selected at python/sglang/srt/layers/attention/attention_registry.py:452-456)"
+      when:
+        phase: [prefill]
+        device: [cuda]
+        min_compute_capability: "10.0"
+        below_compute_capability: "11.0"
+        architectures: [KimiK3ForConditionalGeneration]
   # Kimi-K3 KDA decode, plain (non-speculative) steps. The whole mixer is
   # one JIT launch, `kda_fused_decode` (kernels/ops/attention/
   # kda_fused_decode.py:112, `covered()` :54-109 — heads and shapes :63-86,
@@ -390,24 +403,6 @@ op_implementations:
       activation_dtype: [bf16]
       dims: { n_verify: [1], d_lin_k_head: [128], s_conv_kernel: [4] }
       world_local: { world: tp_attention, dim: n_lin_v_heads, local_in: [12] }
-  # Kimi-K3's per-channel gate: the Triton plain-decode span, and — on
-  # SM100 / SM103 — the same span in prefill as ONE FlashInfer launch, for
-  # the reason `fused_recurrent_kda` states just above (the K3 hook pins
-  # only the DECODE backend to triton, srt/arg_groups/kimi_k3_hook.py:58-78,
-  # and leaves the prefill default alone).
-  fused_recurrent_kda_per_channel:
-    - source_anchor: "sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent.fused_sigmoid_gating_delta_rule_update(is_kda=True), from python/sglang/srt/layers/attention/linear/kda_backend.py:981 via python/sglang/srt/layers/attention/linear/kernels/kda_triton.py:141"
-      when:
-        phase: [decode]
-        architectures: [KimiK3ForConditionalGeneration]
-        dims: { n_verify: [1] }
-    - source_anchor: "flashinfer.kda.recurrent_kda, from FlashInferKDAPrefillKernel.extend (python/sglang/srt/layers/attention/linear/kernels/kda_flashinfer_prefill.py:117-133), sglang's own prefill default on SM100/SM103 (python/sglang/srt/layers/attention/linear/kda_backend.py:74-95, selected at python/sglang/srt/layers/attention/attention_registry.py:452-456)"
-      when:
-        phase: [prefill]
-        device: [cuda]
-        min_compute_capability: "10.0"
-        below_compute_capability: "11.0"
-        architectures: [KimiK3ForConditionalGeneration]
   # The three KDA short convs as one causal-conv launch over the packed
   # q|k|v row. sglang's KDA backend takes the layer's one packed filter
   # (`conv_weights`) and convolves the packed row in one call whatever the

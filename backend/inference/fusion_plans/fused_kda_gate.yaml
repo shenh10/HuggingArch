@@ -7,14 +7,13 @@
 #   g    = lower_bound * sigmoid(f * exp(a_log))  rate, gate_rate, gate_sigmoid, gate_bound
 #   beta = sigmoid(beta_raw)
 #
-# Naive subgraph, both spellings of the gate in the corpus:
-#   * kimi_k3_kda_attention (Kimi-K3): the rate multiplies the head-first
-#     view directly;
-#   * kda_perhead_decay_lowrank_gate_attention (GLM-5.3-Flash): the per-head
-#     rate is applied in a head-last frame, a transpose before the multiply
-#     (`forget_heads_last`) and one after the bound (`gate_heads_first`). The two
-#     `optional` transposes are those; absent, their reader reads straight
-#     through.
+# Naive subgraph, both KDA components in the corpus (`kimi_k3_kda_attention`
+# and `kda_perhead_decay_lowrank_gate_attention`): the per-head decay rate is
+# applied in the head-last frame (`forget_heads_last` before the multiply,
+# `gate_heads_first` after the bound). Kimi-K3's checkpoint stores `A_log`
+# padded to `[d_lin_k_head]` and slices its leading `n_lin_v_heads` entries
+# (`a_log_slice`, optional); GLM-5.3-Flash stores `[n_lin_v_heads]` directly,
+# so `a_log_slice` is absent there and `rate` reads `external.a_log`.
 # The q/k l2norms are not part of it: they stay two launches before the
 # chunk kernel in the framework below.
 #
@@ -57,12 +56,13 @@ naive_pattern:
     forget:            { op: add,         inputs: [external.forget_raw, external.dt_bias] }
     forget_split:      { op: view_split,  inputs: [forget.out] }
     forget_heads:      { op: transpose,   inputs: [forget_split.out] }
-    forget_heads_last: { op: transpose,   inputs: [forget_heads.out], optional: true }
-    rate:              { op: exp,         inputs: [external.a_log] }
+    forget_heads_last: { op: transpose,   inputs: [forget_heads.out] }
+    a_log_slice:       { op: slice,       inputs: [external.a_log], optional: true }
+    rate:              { op: exp,         inputs: [a_log_slice.out] }
     gate_rate:         { op: mul,         inputs: [forget_heads_last.out, rate.out] }
     gate_sigmoid:      { op: sigmoid,     inputs: [gate_rate.out] }
     gate_bound:        { op: scale_const, inputs: [gate_sigmoid.out] }
-    gate_heads_first:  { op: transpose,   inputs: [gate_bound.out], optional: true }
+    gate_heads_first:  { op: transpose,   inputs: [gate_bound.out] }
     beta:              { op: sigmoid,     inputs: [external.beta_raw], feeds: write }
   io_mapping:
     forget_raw: external.forget_raw

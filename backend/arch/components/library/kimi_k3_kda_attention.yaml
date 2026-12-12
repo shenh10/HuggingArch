@@ -12,8 +12,14 @@
 #      per (head, key-dim). The checkpoint stores A_log as [d_lin_k_head] and
 #      dt_bias as [n_lin_v_heads·d_lin_k_head]. vLLM and sglang read A_log
 #      per head (`A_log + i_h`; sglang `kimi_k3.py:1560-1586` narrows the
-#      stored vector to the first num_heads entries); the graph multiplies it
-#      elementwise into the [n_lin_v_heads, d_lin_k_head] gate either way.
+#      stored vector to the first num_heads entries; vLLM
+#      `kimi_k3/nvidia/kda.py:92-114, 818-821` allocates `local_num_heads`
+#      entries and narrows the stored vector along axis 0). Multiplying a
+#      per-head rate into [n_lin_v_heads, d_lin_k_head] is NOT equivalent to
+#      multiplying along d_lin_k_head — those are transposes of each other —
+#      so the graph keeps the 128-wide stored parameter, slices its leading
+#      n_lin_v_heads entries, and binds the multiply on the head axis in a
+#      head-last frame before transposing back to head-first.
 #   3. Per-head update gate β = sigmoid(b_proj(x))   # b_proj: d_model → n_lin_v_heads.
 #      Output is RMSNorm-gated (o_norm over head-dim) then multiplied by an
 #      output gate sigmoid(g_proj(x)) before o_proj — sglang builds the pair as
@@ -91,7 +97,7 @@ graph:
   # spelled inline here and below (f, g): the same two view ops, so the same
   # function and cost, with every step of the mixer in this component's
   # scope — the span the frameworks' decode kernels launch as one
-  # (`fused_kda_decode`, `fused_recurrent_kda_per_channel`).
+  # (`fused_kda_decode`, `fused_recurrent_kda`).
   q_unflatten: { op: view_split, in: q_act, axis: -1, dims: { in: "n_lin_k_heads * d_lin_k_head", n_heads: n_lin_k_heads, d_head: d_lin_k_head } }
   q_split_heads: { op: transpose, in: q_unflatten, axes: [0, 2, 1, 3] }
   k_unflatten: { op: view_split, in: k_act, axis: -1, dims: { in: "n_lin_k_heads * d_lin_k_head", n_heads: n_lin_k_heads, d_head: d_lin_k_head } }
@@ -115,14 +121,26 @@ graph:
   softplus_f: { op: softplus, in: f_plus_dt, dim: "n_lin_v_heads * d_lin_k_head", when: "1 - n_gate_lower_bound" }
   f_unflatten: { op: view_split, in: softplus_f, axis: -1, dims: { in: "n_lin_v_heads * d_lin_k_head", n_heads: n_lin_v_heads, d_head: d_lin_k_head } }
   f_heads:    { op: transpose, in: f_unflatten, axes: [0, 2, 1, 3] }
-  A_log:      { op: parameter_vector, dim: d_lin_k_head, weight_axes: [{ replicated: true }] }
-  exp_A:      { op: exp, in: A_log, dim: d_lin_k_head }
+  # The checkpoint stores A_log padded to [d_lin_k_head] (128 on Kimi-K3 /
+  # Kimi-K3.1-pro), while forward reads one decay rate per KDA head — the
+  # leading n_lin_v_heads entries (96) — and broadcasts each head's scalar
+  # rate over its d_lin_k_head key channels (vLLM kimi_k3/nvidia/kda.py:92-114,
+  # :818-821; sglang kimi_k3.py:1560-1586).
+  A_log:       { op: parameter_vector, dim: d_lin_k_head, weight_axes: [{ replicated: true }] }
+  A_log_heads: { op: slice, in: A_log, dims: { in: d_lin_k_head, out: n_lin_v_heads, start: "0" } }
+  exp_A:       { op: exp, in: A_log_heads, dim: n_lin_v_heads }
   # Unbounded form only: the rate enters negated, g = -exp(A_log) · softplus(f).
-  neg_exp_A:  { op: scale_const, in: exp_A, dims: { in: d_lin_k_head }, when: "1 - n_gate_lower_bound", formula: "y = −exp(A_log)" }
-  g_rate:     { op: mul, in: [f_heads, neg_exp_A], dim: d_lin_k_head }
+  neg_exp_A:   { op: scale_const, in: exp_A, dims: { in: n_lin_v_heads }, when: "1 - n_gate_lower_bound", formula: "y = −exp(A_log)" }
+  # The rate is per HEAD while the gate it scales is per (head, key channel), so
+  # move the head axis to the trailing position: [B, n_lin_v_heads, s, d_lin_k_head]
+  # -> [B, s, d_lin_k_head, n_lin_v_heads], multiply by the [n_lin_v_heads] rate
+  # (broadcasting one rate across each head's d_lin_k_head channels), then back.
+  f_heads_t:   { op: transpose, in: f_heads, axes: [0, 2, 3, 1] }
+  g_rate:      { op: mul, in: [f_heads_t, neg_exp_A], dim: n_lin_v_heads }
   # Lower-bounded form only: g = lower_bound · sigmoid(exp(A_log) · f), in (lower_bound, 0).
-  g_sigmoid:  { op: sigmoid, in: g_rate, dim: d_lin_k_head, when: n_gate_lower_bound }
-  g_decay:    { op: scale_const, in: g_sigmoid, dims: { in: d_lin_k_head }, when: n_gate_lower_bound, formula: "g = lower_bound · sigmoid(exp(A_log) · (f + dt_bias)),  lower_bound = linear_attn_config.gate_lower_bound" }
+  g_sigmoid:   { op: sigmoid, in: g_rate, dim: n_lin_v_heads, when: n_gate_lower_bound }
+  g_decay_t:   { op: scale_const, in: g_sigmoid, dims: { in: n_lin_v_heads }, when: n_gate_lower_bound, formula: "g = lower_bound · sigmoid(exp(A_log) · (f + dt_bias)),  lower_bound = linear_attn_config.gate_lower_bound" }
+  g_decay:     { op: transpose, in: g_decay_t, axes: [0, 3, 1, 2] }
 
   # --- Per-head update gate beta ---
   b_proj:     { op: linear, in: x, dims: { in: d_model, out: n_lin_v_heads }, weight_axes: [{ world: attention, parts: n_lin_v_heads, fit: replica_cells }, { replicated: true }] }

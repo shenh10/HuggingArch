@@ -145,3 +145,36 @@ def test_a_current_lake_is_not_rewritten(lake):
     assert result.version == data_rules.registered_version()
     assert result.report()["rekeyed_rows"] == 0
     assert lake.read("SELECT * FROM lake.measurements") == before
+
+
+def test_254a1d97a256b55e_migration_removes_retired_per_channel_op_and_is_idempotent(
+        lake, make_rows, new_owner):
+    retired_op = "fused_recurrent_kda_per_channel"
+    rows = make_rows(2)
+    rows[0]["op"] = retired_op
+    store.upload(lake, owner=new_owner(), upload_id=str(uuid.uuid4()),
+                 run_id="r", label=None, rows=rows,
+                 status="shared")
+    store.set_meta(lake, data_rules="254a1d97a256b55e")
+    rows_now = lake.read("SELECT id, op FROM lake.measurements")
+    kept_id = next(row["id"] for row in rows_now if row["op"] != retired_op)
+
+    result = data_rules.migrate(lake)
+    meta = store.meta(lake)
+    assert result.version == data_rules.registered_version()
+    assert meta["data_rules"] == data_rules.registered_version()
+    assert json.loads(meta["data_rules_migration"]) == result.report()
+    assert (result.rekeyed_rows, result.env_rekeyed_rows,
+            result.dropped_shared_rows) == (0, 0, 1)
+    assert sum(result.reasons.values()) == 1
+    assert any(retired_op in reason for reason in result.reasons)
+    kept = lake.read("SELECT id, op FROM lake.measurements ORDER BY id")
+    assert [(row["id"], row["op"]) for row in kept] == [(kept_id, rows[1]["op"])]
+    assert lake.read("SELECT count(*) AS n FROM lake.batches")[0]["n"] == 1
+
+    again = data_rules.migrate(lake)
+    assert again.version == data_rules.registered_version()
+    assert (again.rekeyed_rows, again.env_rekeyed_rows,
+            again.dropped_shared_rows) == (0, 0, 0)
+    assert not again.reasons
+    assert [row["id"] for row in lake.read("SELECT id FROM lake.measurements")] == [kept_id]

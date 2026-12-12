@@ -1558,13 +1558,15 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 "residual"]})
 
     def test_the_kda_decode_step_follows_its_framework(self):
-        """KDA decode: GLM-5.3-Flash runs gate + beta + l2norm + recurrence
-        as one launch in both frameworks. Kimi-K3 is not claimed by either:
-        vLLM runs its whole mixer as one kernel, and sglang does at
-        attention TP 8. In PREFILL vLLM runs the same span again — FlashKDA
-        takes the gate, beta and both l2 norms as kernel arguments — while
-        sglang's chunk path launches the gate apart, so only vLLM claims
-        GLM's prefill. The recurrent state read stays on the launch."""
+        """KDA decode: both GLM-5.3-Flash and Kimi-K3 apply `A_log` per head
+        in the head-last frame, so both bind `fused_recurrent_kda`:
+          * GLM-5.3-Flash runs `fused_recurrent_kda` on decode in both
+            frameworks, and on vLLM prefill (FlashKDA).
+          * Kimi-K3 runs `fused_kda_decode` on vLLM plain decode at TP=1 (so
+            the larger whole-mixer plan wins there), `fused_recurrent_kda` on
+            sglang decode at TP=1, and `fused_recurrent_kda` on vLLM prefill
+            (FlashKDA); sglang's prefill is the chunk path (`fused_kda_gate`).
+        The recurrent state read stays on the launch."""
         deployment = ServingDeployment.at(activation_dtype="BF16")
 
         def rewrite(framework, analysis):
@@ -1576,20 +1578,21 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
             fused, _ = rewrite(framework, analysis)
             return any(n.op == "fused_recurrent_kda" for n in fused.nodes())
 
-        for model, claimed in (("moonshotai__Kimi-K3", False),
-                               ("zai-org__GLM-5.3-Flash", True)):
-            # Kimi-K3's per-channel gate is other plans
-            # (test_kimi_k3_whole_mixer_decode_follows_its_dispatch).
+        for model, vllm_decode_is_recurrent in (
+                ("moonshotai__Kimi-K3", False),
+                ("zai-org__GLM-5.3-Flash", True)):
             base = Deployment(_program(model)).at(batch=2, input_tokens=128)
             prefill = shared_walk(base)
             decode = shared_walk(base.during(DECODE, cache_len=4096))
             for framework in ("vllm", "sglang"):
-                # vLLM's FlashKDA prefill is this same span, for the class
-                # that has it; sglang's prefill is the chunk path.
+                # vLLM's FlashKDA prefill is this same span, for both classes;
+                # sglang's prefill is the chunk path (`fused_kda_gate`).
                 self.assertEqual(fired(framework, prefill),
-                                 claimed and framework == "vllm",
+                                 framework == "vllm",
                                  (model, framework, "prefill"))
-                self.assertEqual(fired(framework, decode), claimed,
+                want_decode = (vllm_decode_is_recurrent
+                               if framework == "vllm" else True)
+                self.assertEqual(fired(framework, decode), want_decode,
                                  (model, framework))
 
         def cache_reads(walk):
@@ -1609,9 +1612,10 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                          cache_reads(glm))
 
     def test_the_kda_plan_is_one_exact_gate_form(self):
-        """The plan spells GLM's per-head-rate bounded gate and nothing else:
-        unconditioned, it binds all thirteen of GLM's nodes and does not match
-        Kimi-K3's per-channel-rate gate (a different formula's spelling)."""
+        """The plan spells the per-head-rate bounded gate in the head-last
+        frame: unconditioned, it binds GLM's thirteen nodes directly and
+        Kimi-K3's fourteen (absorbing the leading `A_log_heads` prefix slice
+        from the padded `[d_lin_k_head]` checkpoint tensor)."""
         plan = Fusion.named("fused_recurrent_kda", FUSION_SCHEMES)
 
         def member_sets(model):
@@ -1627,16 +1631,20 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
             "q_l2norm", "k_l2norm", "f_plus_dt", "f_unflatten", "f_heads",
             "f_heads_t", "exp_A", "g_rate", "g_sigmoid", "g_decay_t",
             "g_decay", "beta", "delta_rule"]) for m in glm), glm)
-        self.assertEqual(member_sets("moonshotai__Kimi-K3"), [])
+        kimi = member_sets("moonshotai__Kimi-K3")
+        self.assertTrue(kimi)
+        self.assertTrue(all(m == sorted([
+            "q_l2norm", "k_l2norm", "f_plus_dt", "f_unflatten", "f_heads",
+            "f_heads_t", "A_log_heads", "exp_A", "g_rate", "g_sigmoid",
+            "g_decay_t", "g_decay", "beta", "delta_rule"]) for m in kimi), kimi)
 
     def test_sglang_kda_prefill_gates_follow_the_framework(self):
         """KDA prefill: sglang forms the bounded gate and beta as one launch
-        (`fused_kda_gate`) for both KDA classes — GLM-5.3-Flash's head-last
-        spelling and Kimi-K3's head-first one, the plan's two `optional`
-        transposes. vLLM's prefill is FlashKDA, which takes the gate inside
-        the recurrence launch, so this gate-only plan binds nothing there
-        (Kimi-K3's prefill is the per-channel span instead); decode is the
-        decode plans' in both frameworks."""
+        (`fused_kda_gate`) for both KDA classes — both apply the per-head rate
+        in the head-last frame, with Kimi-K3 slicing its leading per-head
+        `A_log_heads` prefix. vLLM's prefill is FlashKDA, which takes the gate
+        inside the recurrence launch, so this gate-only plan binds nothing
+        there; decode is the decode plans' in both frameworks."""
         deployment = ServingDeployment.at(activation_dtype="BF16")
 
         def fired(framework, analysis):
@@ -1656,9 +1664,9 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 self.assertFalse(fired(framework, decode), (model, framework))
 
     def test_sglang_kda_prefill_gate_matches_both_spellings(self):
-        """Unconditioned, the plan binds GLM's ten nodes (both transposes
-        present) and Kimi-K3's eight (neither), and nothing else — the same
-        gate formula in two frames, not two formulas."""
+        """Unconditioned, the plan binds GLM's ten nodes and Kimi-K3's eleven
+        (the same ten per-head-frame nodes plus `A_log_heads` slicing the
+        padded checkpoint tensor), and nothing else."""
         plan = Fusion.named("fused_kda_gate", FUSION_SCHEMES)
 
         def member_sets(model):
@@ -1677,8 +1685,9 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
         kimi = member_sets("moonshotai__Kimi-K3")
         self.assertTrue(kimi)
         self.assertTrue(all(m == sorted([
-            "f_plus_dt", "f_unflatten", "f_heads", "exp_A", "g_rate",
-            "g_sigmoid", "g_decay", "beta"]) for m in kimi), kimi)
+            "f_plus_dt", "f_unflatten", "f_heads", "f_heads_t", "A_log_heads",
+            "exp_A", "g_rate", "g_sigmoid", "g_decay", "g_decay_t", "beta"])
+            for m in kimi), kimi)
 
     def test_sglang_kda_prefill_gates_are_written_fp32_on_their_ports(self):
         """The launch writes the (chunk-cumsummed) gate and beta as float32,
@@ -2045,11 +2054,10 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
     def test_kimi_k3_whole_mixer_decode_follows_its_dispatch(self):
         """Kimi-K3 decode: vLLM runs the whole KDA mixer as one launch
         (`fused_kda_decode`) at 12 / 24 / 48 / 96 local heads on SM90+
-        without speculation, else the per-channel gate + recurrence launch;
-        sglang runs the per-channel launch at 96 local heads. In PREFILL
-        vLLM runs FlashKDA, which
-        takes the gate, beta and both l2 norms as kernel arguments — the
-        per-channel span again, on SM90 and newer only. The conv and
+        without speculation, else `fused_recurrent_kda`; sglang runs
+        `fused_recurrent_kda` at 96 local heads. In PREFILL vLLM runs FlashKDA,
+        which takes the gate, beta and both l2 norms as kernel arguments —
+        `fused_recurrent_kda` again, on SM90 and newer only. The conv and
         recurrent state reads stay on the launch."""
         from backend.arch.layout.parallel_config import ParallelConfig
 
@@ -2066,26 +2074,26 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 get_binding(framework).deployed(deployment),
                 FUSION_SCHEMES, _card(sku)).rewrite(analysis.program, analysis)
             return ({n.op for n in fused.nodes()}
-                    & {"fused_kda_decode", "fused_recurrent_kda_per_channel"},
+                    & {"fused_kda_decode", "fused_recurrent_kda"},
                     fused, rewrite)
 
-        whole, per_channel = ({"fused_kda_decode"},
-                              {"fused_recurrent_kda_per_channel"})
+        whole, recurrent = ({"fused_kda_decode"},
+                            {"fused_recurrent_kda"})
         tp1 = walk()
         self.assertEqual(fired("vllm", tp1)[0], whole)
-        self.assertEqual(fired("sglang", tp1)[0], per_channel)
-        # A speculative verify: vLLM still runs the per-channel span
+        self.assertEqual(fired("sglang", tp1)[0], recurrent)
+        # A speculative verify: vLLM still runs the recurrent span
         # (kda.py:1136); sglang's SM10x verify kernel also writes per-token
         # roll-back state the graph has no node for, so neither sglang entry
         # claims a speculative step.
         speculating = walk(s_verify=3)
-        self.assertEqual(fired("vllm", speculating)[0], per_channel)
+        self.assertEqual(fired("vllm", speculating)[0], recurrent)
         self.assertEqual(fired("sglang", speculating)[0], set())
         self.assertEqual(fired("vllm", tp1, sku="A100-80G-SXM")[0],
-                         per_channel)
+                         recurrent)
         # Prefill: FlashKDA's one launch on SM90+, and below it the Triton
         # chunk path, whose gate is its own launch — no plan for that pair.
-        self.assertEqual(fired("vllm", walk(phase="prefill"))[0], per_channel)
+        self.assertEqual(fired("vllm", walk(phase="prefill"))[0], recurrent)
 
         def cache_reads(analysis):
             return sum(int(t.kv_reads) for t in
