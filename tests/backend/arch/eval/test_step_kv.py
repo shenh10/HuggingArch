@@ -253,3 +253,158 @@ def test_an_expanding_live_view_cannot_hide_missing_rows():
                    and int(value_of(gap.fresh_rows)) == fresh_rows
                    and int(value_of(gap.uncovered)) == 200 - fresh_rows
                    for gap in gaps)
+
+
+def _load_inline_spec(yaml_text: str, cfg: dict):
+    import os
+    import tempfile
+    from backend.arch.loader import SpecLoader
+
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        f.write(yaml_text)
+        path = f.name
+    loader = SpecLoader()
+    try:
+        spec = loader.load_model_spec(path)
+    finally:
+        os.unlink(path)
+    resolved = loader.resolve(spec, cfg)
+    assert resolved is not None
+    return resolved
+
+
+def _pure_live_only_spec(single_layer: bool) -> str:
+    if single_layer:
+        layers_yaml = """  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    template: b_live"""
+        extra_blocks = ""
+    else:
+        layers_yaml = """  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: own, range: ["0", "0"] }
+        - { type: live, rest: true }
+      map: { own: { template: b_own }, live: { template: b_live } }"""
+        extra_blocks = """  own_attn:
+    role: attention
+    cache: { family: GQA, entries: [{ node: k, kind: kv }, { node: v, kind: kv }] }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: v, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b_own: { graph: { a: { op: own_attn, in: x } }, outputs: [a] }
+"""
+    return f"""
+match: {{ model_type: [_test_step_kv_pure_live_{single_layer}] }}
+dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers, n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }}
+blocks:
+{extra_blocks}  live_attn:
+    role: attention
+    cache: {{ family: GQA }}
+    graph:
+      q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      k_raw: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      v_raw: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      k_live: {{ op: step_kv, in: k_raw, dims: {{ s_live: s_ctx }} }}
+      v_live: {{ op: step_kv, in: v_raw, dims: {{ s_live: s_ctx }} }}
+      qh: {{ op: head_split, in: q, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: k_live, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      vh: {{ op: head_split, in: v_live, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, vh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+  b_live: {{ graph: {{ a: {{ op: live_attn, in: x }} }}, outputs: [a] }}
+model_inputs: {{ input_ids: {{ kind: tokens }} }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+{layers_yaml}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+
+def test_pure_live_only_step_kv_traffic_and_publication_gates():
+    """Pure live-only (`step_kv`) context streams carry empty `coverage.seeds`
+    and must bypass cache replacement in `traffic.derive()`, billing normal
+    activation reads with zero `kv_reads` across prefill & decode on both
+    single-layer and 2-layer hybrid models, and passing `PUBLICATION_GATES`
+    (`replay_gate`) with zero findings on the 2-layer hybrid model."""
+    from backend.arch.eval.projection.result import project_model
+    from backend.inference.validate import PUBLICATION_GATES
+
+    base_cfg = {
+        "torch_dtype": "bfloat16",
+        "hidden_size": 16,
+        "vocab_size": 64,
+    }
+    for single_layer, n_layers in ((True, 1), (False, 2)):
+        cfg = {
+            **base_cfg,
+            "num_hidden_layers": n_layers,
+            "model_type": f"_test_step_kv_pure_live_{single_layer}",
+        }
+        resolved = _load_inline_spec(_pure_live_only_spec(single_layer), cfg)
+        for phase in ("prefill", "decode"):
+            dep = Deployment(Program.of(resolved)).at(batch=1, input_tokens=32)
+            dep = (
+                dep.during("decode", cache_len=32)
+                if phase == "decode"
+                else dep.during("prefill")
+            )
+            analysis = dep.analyze()
+            tr = traffic_mod.derive(analysis)
+
+            live_calls = [
+                n for n in analysis.program.language_nodes()
+                if n.op == "live_attn"
+            ]
+            assert len(live_calls) == 1
+            live = live_calls[0]
+            live_traffic = tr.values[live.uid]
+            assert float(value_of(live_traffic.kv_reads)) == 0.0
+            assert float(value_of(live_traffic.act_reads)) > 0.0
+
+            readers = [
+                c for c in live.children
+                if c.op in ("attention_score", "attention_apply")
+            ]
+            assert len(readers) == 2
+            for reader in readers:
+                rt = tr.values[reader.uid]
+                assert float(value_of(rt.kv_reads)) == 0.0
+                assert float(value_of(rt.act_reads)) > 0.0
+                kv_edge = rt.in_edges[1]
+                assert float(value_of(kv_edge.elements * kv_edge.width)) > 0.0
+
+            if not single_layer and phase == "decode":
+                own_calls = [
+                    n for n in analysis.program.language_nodes()
+                    if n.op == "own_attn"
+                ]
+                assert len(own_calls) == 1
+                assert float(value_of(tr.values[own_calls[0].uid].kv_reads)) > 0.0
+
+        if not single_layer:
+            mr = project_model(resolved, checkpoint=True)
+            for gate in PUBLICATION_GATES:
+                outcome = gate(resolved, cfg, mr)
+                assert outcome.findings == []

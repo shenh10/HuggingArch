@@ -37,12 +37,12 @@ removed. The orchestrator promotes these findings to validation errors.
 """
 from __future__ import annotations
 
+import math
 from typing import Dict, List, Optional, Set, Tuple
 
 import sympy as sp
 
 import backend.arch.roles as roles
-from backend.arch.block_synthesis import binding_of
 from backend.arch.eval.cache import (
     borrowed_by_call,
     context_span_gaps,
@@ -98,7 +98,7 @@ class _LineageView:
     def calls_of(self, name: str) -> List:
         return [
             node for node in self.program.language_nodes()
-            if node.children and binding_of(self.program.spec, node.op, name)
+            if node.children and node.op == name
         ]
 
     def call_backed(
@@ -157,10 +157,10 @@ class _LineageView:
         )
 
     def owned_by_path(self, name: str) -> Dict[str, bool]:
-        """Per call-site `display_path` flag of whether `call`'s subtree owns
+        """Per call-site `aggregation_id` flag of whether `call`'s subtree owns
         any persisting cache tensor."""
         return {
-            call.display_path: bool(self.subtree_owned.get(call))
+            call.aggregation_id: bool(self.subtree_owned.get(call))
             for call in self.calls_of(name)
         }
 
@@ -178,8 +178,13 @@ def _can_reuse_analysis(analysis, phase: str) -> bool:
         return False
     if phase == "decode":
         if isinstance(s_kv, (int, float)):
-            return s_kv > 1
-        if isinstance(s_kv, sp.Basic) and s_kv.is_number:
+            return math.isfinite(s_kv) and s_kv > 1
+        if (
+            isinstance(s_kv, sp.Basic)
+            and s_kv.is_number
+            and s_kv.is_real
+            and s_kv.is_finite
+        ):
             return bool(s_kv > 1)
         return False
     return True

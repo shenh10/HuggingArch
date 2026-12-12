@@ -2363,7 +2363,12 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
         if covered is None and landed is not None \
                 and landed.uid in context_srcs:
             covered = landed
-        if covered is not None:
+        # A pure live-only (`step_kv`) context stream has no persistent cache
+        # seed (`coverage.seeds` is empty, declared `FrozenSet[int]`): it is
+        # neither a mixed cache+live union nor a cache-backed stream, so it
+        # must stay on the normal activation-read path rather than entering
+        # cache replacement.
+        if covered is not None and context_srcs[covered.uid].seeds:
             coverage = context_srcs[covered.uid]
             split = _split_context(elements, coverage)
             if split is not None and all(
