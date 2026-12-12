@@ -171,15 +171,137 @@ class TestOptionalColumnsAndTheMigrationToolAgree:
         unknown = sorted(set(migrate.FILL) - set(PROVENANCE_COLUMNS))
         assert unknown == [], (
             f"migrate.FILL names columns outside PROVENANCE_COLUMNS: {unknown}")
+        required_base_metadata = {"schema_version", "contributor", "date"}
+        assert set(migrate.FILL).isdisjoint(required_base_metadata), (
+            f"migrate.FILL must not backfill required base metadata: "
+            f"{sorted(set(migrate.FILL) & required_base_metadata)}")
+        v2_base_provenance = required_base_metadata | {"sm"}
+        expected_migratable = set(PROVENANCE_COLUMNS) - v2_base_provenance
+        assert set(migrate.FILL) == expected_migratable, (
+            f"migrate.FILL diverged from post-v2 provenance columns: "
+            f"missing={sorted(expected_migratable - set(migrate.FILL))}, "
+            f"extra={sorted(set(migrate.FILL) - expected_migratable)}")
+
+        def _csv_for_cols(cols: list[str], row: dict[str, str]) -> str:
+            buf = io.StringIO()
+            w = csv.writer(buf, lineterminator="\n")
+            w.writerow(cols)
+            w.writerow([row[c] for c in cols])
+            return buf.getvalue()
+
+        old_row = _base_row(schema_version="2")
+        # Round-trip 1: omit every column in migrate.FILL, migrate, then validate.
+        # Any invalid fill vocabulary or illicit fill for required base metadata fails validate_text.
+        cols_without_fill = [c for c in ALL_COLUMNS if c not in migrate.FILL]
+        migrated = migrate.migrate_text(_csv_for_cols(cols_without_fill, old_row))
+        header, rows = validate_text(migrated, source="migrated_without_fill.csv")
+        assert header == list(ALL_COLUMNS)
+        assert len(rows) == 1
+        for col, expected in migrate.FILL.items():
+            assert rows[0][col] == expected
+        assert rows[0]["schema_version"] == str(KNOWN_SCHEMA_VERSION)
+
+        # Round-trip 2: literal v2 CSV carrying only identity + measurement + v2 base provenance.
+        # Dropping any post-v2 provenance column (e.g. run_id/box/kernel_symbol/measured_load_factor)
+        # from migrate.FILL causes migrate_text itself to refuse the file.
+        v2_cols = [
+            *IDENTITY_COLUMNS,
+            *MEASUREMENT_COLUMNS,
+            "schema_version", "contributor", "date", "sm",
+        ]
+        migrated_v2 = migrate.migrate_text(_csv_for_cols(v2_cols, old_row))
+        _, v2_rows = validate_text(migrated_v2, source="migrated_v2.csv")
+        assert len(v2_rows) == 1
 
     def test_comparison_columns_are_provenance_columns(self):
-        from backend.inference.benchmarks import PROVENANCE_COLUMNS, _COMPARISON_COLUMNS
-        assert set(_COMPARISON_COLUMNS) <= set(PROVENANCE_COLUMNS)
+        import re
+        from backend.inference import benchmarks as bm
+        comp = set(bm._COMPARISON_COLUMNS)
+        assert comp, "_COMPARISON_COLUMNS must not be empty"
+        assert comp <= set(PROVENANCE_COLUMNS)
+
+        doc_path = (pathlib.Path(__file__).resolve().parents[3]
+                    / "backend" / "inference" / "BENCHMARKS_CSV.md")
+        doc_text = doc_path.read_text(encoding="utf-8")
+        m = re.search(r"比较的四个数（([^）]+)）", doc_text)
+        assert m is not None, "BENCHMARKS_CSV.md no longer declares 比较的四个数（…）"
+        doc_comp = {
+            c for c in re.findall(r"`([a-z][a-z0-9_]*)`", m.group(1))
+            if c in ALL_COLUMNS
+        }
+        assert comp == doc_comp, (
+            f"_COMPARISON_COLUMNS={sorted(comp)} diverged from "
+            f"BENCHMARKS_CSV.md={sorted(doc_comp)}")
+
+        def _failure_row(*, outcome: str, outcome_detail: str, **over: str) -> dict[str, str]:
+            row = _base_row(
+                **{c: "" for c in MEASUREMENT_COLUMNS},
+                **{c: "" for c in doc_comp},
+                cross_check="unknown",
+                timing_method="",
+                outcome=outcome,
+                outcome_detail=outcome_detail,
+            )
+            row.update(over)
+            return row
+
+        # Behavioral gate: every declared comparison column is accepted on `mismatch`
+        # and rejected on non-mismatch failure outcomes (`error`, `oom`).
+        for col in bm._COMPARISON_COLUMNS:
+            bm.validate_row(
+                _failure_row(outcome="mismatch", outcome_detail="xcheck failed", **{col: "0.25"})
+            )
+            for non_mismatch, detail in (("error", "RuntimeError: boom"), ("oom", "")):
+                with pytest.raises(BenchmarkValidationError, match="ran no comparison"):
+                    bm.validate_row(
+                        _failure_row(outcome=non_mismatch, outcome_detail=detail, **{col: "0.25"})
+                    )
+
+        # Reverse behavioral gate: unrelated provenance columns remain allowed on
+        # non-mismatch failure rows (catches accidental inclusion in _COMPARISON_COLUMNS).
+        for non_mismatch, detail in (("error", "RuntimeError: boom"), ("oom", "")):
+            clean_failure = _failure_row(
+                outcome=non_mismatch,
+                outcome_detail=detail,
+                box="testbox",
+                run_id="20260516T000000Z-testhost-1",
+                kernel_symbol="38ea398b357d:flash_fwd",
+                contributor="@huggingarch-seed",
+                date="2026-05-16",
+            )
+            bm.validate_row(clean_failure)
 
     def test_format_slots_target_declared_dtype_slots(self):
-        from backend.inference.benchmark_identity import FORMAT_SLOTS
+        import dataclasses
+        import inspect
+        from backend.inference import benchmark_identity as bi
         from backend.inference.benchmarks import DTYPE_SLOTS
-        assert set(FORMAT_SLOTS.values()) <= set(DTYPE_SLOTS)
+        from kernel_bench.providers import KernelSignature
+
+        format_slots = bi.FORMAT_SLOTS
+        assert bool(format_slots), "FORMAT_SLOTS must not be empty"
+        assert set(format_slots.values()) <= set(DTYPE_SLOTS), (
+            f"FORMAT_SLOTS targets unknown dtype slots: "
+            f"{sorted(set(format_slots.values()) - set(DTYPE_SLOTS))}")
+        assert set(format_slots).isdisjoint(DTYPE_SLOTS), (
+            f"FORMAT_SLOTS keys collide with DTYPE_SLOTS: "
+            f"{sorted(set(format_slots) & set(DTYPE_SLOTS))}")
+
+        sig_format_fields = {
+            f.name for f in dataclasses.fields(KernelSignature)
+            if f.name.endswith("_format")
+        }
+        assert set(format_slots) == sig_format_fields, (
+            f"FORMAT_SLOTS keys {sorted(format_slots)} != "
+            f"KernelSignature *_format fields {sorted(sig_format_fields)}")
+
+        fn_format_params = {
+            name for name in inspect.signature(bi.compute_per_row_dtype_env_json).parameters
+            if name.endswith("_format")
+        }
+        assert set(format_slots) == fn_format_params, (
+            f"FORMAT_SLOTS keys {sorted(format_slots)} != "
+            f"compute_per_row_dtype_env_json *_format params {sorted(fn_format_params)}")
 
     def test_no_identity_column_is_optional(self):
         """An identity column may never be omitted: a row missing part of its
