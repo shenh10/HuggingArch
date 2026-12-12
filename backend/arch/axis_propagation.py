@@ -26,6 +26,7 @@ Consumers:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from enum import Enum
 from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Sequence, Tuple
 
 from backend.arch.ops import (
@@ -36,6 +37,29 @@ from backend.arch.ops import (
 )
 from backend.arch.op_names import membership_is, op_keyed
 from backend.arch.shape_node import ShapeProbe
+
+
+class DimSourceKind(str, Enum):
+    """Closed vocabulary of `DimSource.kind` axis-correspondence tags."""
+
+    FROM = "from"
+    SPLIT = "split"
+    MERGE = "merge"
+    CONCAT = "concat"
+    BROADCAST = "broadcast"
+    NEW = "new"
+    SELECT = "select"
+    CONST = "const"
+    CEIL_DIV = "ceil_div"
+    DIV = "div"
+    MUL = "mul"
+    EXTEND = "extend"
+    GRID = "grid"
+    FRAMES = "frames"
+    FRAME_GRID = "frame_grid"
+
+
+DIM_SOURCE_KINDS: FrozenSet[str] = frozenset(kind.value for kind in DimSourceKind)
 
 
 @dataclass(frozen=True)
@@ -78,6 +102,13 @@ class DimSource:
     # output dim's size. For "select", it supplies the upper bound combined
     # with the referenced input extent. Lets `infer_shape` work from DimMap alone.
     dim_key: Optional[str] = None
+
+    def __post_init__(self) -> None:
+        if self.kind not in DIM_SOURCE_KINDS:
+            raise ValueError(
+                f"unknown DimSource.kind {self.kind!r}; "
+                f"declared: {sorted(DIM_SOURCE_KINDS)}"
+            )
 
 
 def _rank_out(node) -> Optional[int]:

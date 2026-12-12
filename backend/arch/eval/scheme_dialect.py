@@ -14,9 +14,10 @@ structural.
 from __future__ import annotations
 
 import ast
+from dataclasses import dataclass
 from fractions import Fraction
 import re
-from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional
+from typing import TYPE_CHECKING, Any, Dict, FrozenSet, Optional, Tuple
 
 
 if TYPE_CHECKING:
@@ -108,11 +109,46 @@ def eval_predicate(expr_str: str, bindings: Dict[str, Any]) -> bool:
 # linear's input / output dim). `in` is a Python keyword and trips
 # ast.parse, so we rewrite to safe aliases purely for evaluation —
 # yaml authors keep writing `in` / `out`.
-_FORMULA_KEYWORD_REWRITES = (
-    (re.compile(r"\bin\b"),  "_in"),
-    (re.compile(r"\bout\b"), "_out"),
+@dataclass(frozen=True)
+class _KeywordRewrite:
+    source: str
+    alias: str
+    pattern: re.Pattern[str]
+
+    @classmethod
+    def of(cls, source: str, alias: str) -> "_KeywordRewrite":
+        return cls(
+            source=source,
+            alias=alias,
+            pattern=re.compile(rf"\b{re.escape(source)}\b"),
+        )
+
+
+_FORMULA_KEYWORD_REWRITES: Tuple[_KeywordRewrite, ...] = (
+    _KeywordRewrite.of("in", "_in"),
+    _KeywordRewrite.of("out", "_out"),
 )
-_FORMULA_BINDINGS_RENAME = {"in": "_in", "out": "_out"}
+
+
+def _rewrite_formula_keywords(src: str) -> str:
+    safe_src = src
+    for rw in _FORMULA_KEYWORD_REWRITES:
+        safe_src = rw.pattern.sub(rw.alias, safe_src)
+    return safe_src
+
+
+def _alias_binding_name(name: str) -> str:
+    for rw in _FORMULA_KEYWORD_REWRITES:
+        if rw.source == name:
+            return rw.alias
+    return name
+
+
+def _unalias_binding_name(name: str) -> str:
+    for rw in _FORMULA_KEYWORD_REWRITES:
+        if rw.alias == name:
+            return rw.source
+    return name
 
 
 def _shape_product(axes, bindings: Dict[str, Any]) -> int:
@@ -140,16 +176,13 @@ def formula_symbols(formula: str) -> FrozenSet[str]:
     src = formula.strip()
     if not src:
         raise ValueError("formula is empty")
-    safe_src = src
-    for pattern, replacement in _FORMULA_KEYWORD_REWRITES:
-        safe_src = pattern.sub(replacement, safe_src)
+    safe_src = _rewrite_formula_keywords(src)
     try:
         tree = ast.parse(safe_src, mode="eval")
     except SyntaxError as exc:
         raise ValueError(f"Syntax error in formula {formula!r}: {exc}") from exc
-    inverse = {value: key for key, value in _FORMULA_BINDINGS_RENAME.items()}
     return frozenset(
-        inverse.get(node.id, node.id)
+        _unalias_binding_name(node.id)
         for node in ast.walk(tree)
         if isinstance(node, ast.Name)
     )
@@ -172,11 +205,9 @@ def eval_formula(formula: str, bindings: Dict[str, Any]) -> int:
         raise ValueError("formula is empty")
 
     # Rewrite `in` / `out` keywords; rename bindings to match.
-    safe_src = src
-    for pat, repl in _FORMULA_KEYWORD_REWRITES:
-        safe_src = pat.sub(repl, safe_src)
+    safe_src = _rewrite_formula_keywords(src)
     safe_bindings = {
-        _FORMULA_BINDINGS_RENAME.get(k, k): v
+        _alias_binding_name(k): v
         for k, v in bindings.items()
     }
 
@@ -194,8 +225,7 @@ def eval_formula(formula: str, bindings: Dict[str, Any]) -> int:
             if node.id in safe_bindings:
                 return safe_bindings[node.id]
             # Translate back for error message readability.
-            inv = {v: k for k, v in _FORMULA_BINDINGS_RENAME.items()}
-            display = inv.get(node.id, node.id)
+            display = _unalias_binding_name(node.id)
             raise ValueError(
                 f"Formula {formula!r} references unbound symbol {display!r}; "
                 f"available: {sorted(bindings)}"

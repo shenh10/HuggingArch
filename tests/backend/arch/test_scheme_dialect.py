@@ -11,6 +11,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch.eval.scheme_dialect import (
     eval_formula,
     eval_predicate,
+    formula_symbols,
 )
 
 
@@ -86,6 +87,14 @@ class TestFormulaEval(unittest.TestCase):
     def test_unbound_symbol_rejected(self):
         with self.assertRaisesRegex(ValueError, "unbound symbol"):
             eval_formula("in * mystery", {"in": 4})
+        with self.assertRaisesRegex(ValueError, "unbound symbol 'in'"):
+            eval_formula("in * out", {"out": 4})
+
+    def test_formula_symbols_restores_keyword_names(self):
+        self.assertEqual(
+            formula_symbols("(in * out) / group_size"),
+            frozenset({"in", "out", "group_size"}),
+        )
 
     def test_floor_div_works(self):
         self.assertEqual(eval_formula("in // 2", {"in": 7}), 3)

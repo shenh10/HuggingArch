@@ -9,7 +9,11 @@ from __future__ import annotations
 
 import pytest
 
-from backend.op_workers.review._rules import check_auto_merge_eligibility
+from backend.arch.ops_base import ShapeKind
+from backend.op_workers.review._rules import (
+    AUTO_MERGE_SHAPE_KINDS,
+    check_auto_merge_eligibility,
+)
 
 _VALID_REGISTRATION = '''\
 register_op(OpSpec("rope_partial",
@@ -304,6 +308,25 @@ def test_unrecognizable_shape_kind_form_rejected(tmp_path):
         "OpSpec.shape_kind is not a recognizable string or "
         "ShapeKind.<NAME> form"
     ]
+
+
+@pytest.mark.parametrize("shape_kind", ['"not_a_shape_kind"', "ShapeKind.NOT_A_KIND"])
+def test_unknown_shape_kind_member_rejected(tmp_path, shape_kind):
+    op_dir = _write_op_dir(tmp_path, _registration(shape_kind=shape_kind))
+
+    eligible, reasons = check_auto_merge_eligibility(op_dir)
+
+    assert eligible is False
+    assert reasons == [
+        "OpSpec.shape_kind is not a recognizable string or "
+        "ShapeKind.<NAME> form"
+    ]
+
+
+def test_auto_merge_shape_kinds_are_enum_members():
+    assert isinstance(AUTO_MERGE_SHAPE_KINDS, frozenset)
+    assert set(AUTO_MERGE_SHAPE_KINDS) == {ShapeKind.PRESERVE, ShapeKind.AXIS_REPLACE}
+    assert all(isinstance(k, ShapeKind) for k in AUTO_MERGE_SHAPE_KINDS)
 
 
 def test_all_disqualifiers_reported_in_one_pass(tmp_path):

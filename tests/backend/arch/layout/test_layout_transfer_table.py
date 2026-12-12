@@ -75,6 +75,14 @@ class TestVocabularyAndContracts(unittest.TestCase):
             tt.Rejected("")
         with self.assertRaisesRegex(ValueError, "useful reason"):
             tt.Rejected("   ")
+        with self.assertRaisesRegex(ValueError, "non-empty capability"):
+            tt.Rejected("reason", engine_gap="  ")
+        with self.assertRaisesRegex(ValueError, "deployment refusal"):
+            tt.Rejected(
+                "reason",
+                code="indivisible_split",
+                engine_gap="should not be set",
+            )
         # Direct `.require(...)` on a pure algebraic `Rejected` raises a plain
         # `ValueError` carrying `self.reason` (never a bare `LayoutRefusal`).
         with self.assertRaises(ValueError) as ctx:
@@ -144,6 +152,7 @@ class TestVocabularyAndContracts(unittest.TestCase):
         unit = tt.transfer(tt.SPLIT, (BX,), extent=6, output_extents=(3, 2))
         self.assertIsInstance(unit, tt.Rejected)
         self.assertEqual(unit.code, "indivisible_split")
+        self.assertIsNone(unit.engine_gap)
         with self.assertRaises(IndivisibleSplitFactor) as ctx:
             rule.cell(fake_node, "split", unit)
         exc = ctx.exception
@@ -226,6 +235,7 @@ class TestVocabularyAndContracts(unittest.TestCase):
             with self.subTest(case=i, what=what):
                 self.assertIsInstance(result, tt.Rejected)
                 self.assertIsNone(result.code)
+                self.assertIsNone(result.engine_gap)
                 with self.assertRaises(ValueError) as ctx:
                     rule.cell(fake_node, what, result)
                 self.assertIs(type(ctx.exception), ValueError)
@@ -253,12 +263,14 @@ class TestVocabularyAndContracts(unittest.TestCase):
             with self.subTest(case=i, what=what):
                 self.assertIsInstance(result, tt.Rejected)
                 self.assertIsNotNone(result.code)
+                self.assertIsNotNone(result.engine_gap)
                 with self.assertRaises(EngineGap) as ctx:
                     rule.cell(fake_node, what, result)
                 exc = ctx.exception
                 self.assertIs(type(exc), EngineGap)
                 self.assertIsInstance(exc, LayoutRefusal)
                 self.assertTrue(exc.capability)
+                self.assertEqual(exc.capability, result.engine_gap)
                 self.assertIn(result.reason, str(exc))
                 refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
                 self.assertEqual(refusal.kind, ENGINE_KIND)

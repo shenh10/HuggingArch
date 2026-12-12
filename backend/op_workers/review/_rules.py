@@ -29,11 +29,13 @@ import ast
 import importlib.util
 from pathlib import Path
 
-from backend.arch.ops_base import LAYOUT_FAMILIES, RECURRENT_FAMILY
+from backend.arch.ops_base import LAYOUT_FAMILIES, RECURRENT_FAMILY, ShapeKind
 from backend.arch.promote_op_proposal import read_artifacts, spliced_files
 
 
-AUTO_MERGE_SHAPE_KINDS = {"preserve", "axis_replace"}
+AUTO_MERGE_SHAPE_KINDS: frozenset[ShapeKind] = frozenset(
+    {ShapeKind.PRESERVE, ShapeKind.AXIS_REPLACE}
+)
 
 
 def _load_patch(patch_py: Path):
@@ -54,18 +56,20 @@ def _find_calls(tree: ast.AST, name: str) -> list[ast.Call]:
     return out
 
 
-def _normalize_shape_kind(node: ast.expr) -> str | None:
+def _normalize_shape_kind(node: ast.expr) -> ShapeKind | None:
     """Extract the shape_kind value from an OpSpec keyword arg.
 
     Accepts both forms seen in the registry:
-      shape_kind="preserve"          → "preserve"
-      shape_kind=ShapeKind.PRESERVE  → "preserve"
+      shape_kind="preserve"          → ShapeKind.PRESERVE
+      shape_kind=ShapeKind.PRESERVE  → ShapeKind.PRESERVE
     """
     if isinstance(node, ast.Constant) and isinstance(node.value, str):
-        return node.value
+        for kind in ShapeKind:
+            if kind.value == node.value:
+                return kind
+        return None
     if isinstance(node, ast.Attribute):
-        # ShapeKind.PRESERVE → "preserve" (matches ShapeKind enum's lower-case values)
-        return node.attr.lower()
+        return ShapeKind.__members__.get(node.attr)
     return None
 
 
@@ -185,8 +189,8 @@ def check_auto_merge_eligibility(op_dir: Path | str) -> tuple[bool, list[str]]:
                 )
             elif sk not in AUTO_MERGE_SHAPE_KINDS:
                 reasons.append(
-                    f"OpSpec.shape_kind={sk!r}; auto-merge requires one of "
-                    f"{sorted(AUTO_MERGE_SHAPE_KINDS)}"
+                    f"OpSpec.shape_kind={sk.value!r}; auto-merge requires one of "
+                    f"{sorted(kind.value for kind in AUTO_MERGE_SHAPE_KINDS)}"
                 )
         reasons.extend(_layout_family_problems(kwargs))
 

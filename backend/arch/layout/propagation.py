@@ -1290,9 +1290,8 @@ class LayoutPropagation(Rule):
                 where=where,
                 what=what,
             )
-        capability = _TRANSFER_ENGINE_GAPS.get(result.code or "")
-        if capability is not None:
-            raise EngineGap(message, capability=capability)
+        if result.engine_gap is not None:
+            raise EngineGap(message, capability=result.engine_gap)
         # Any other rejection reaching `cell` (for example inner-cut merge or
         # proper Block/Product subinterval slice, which geometry handlers
         # redistribute before calling `cell`) stays a loud engine ValueError.
@@ -1397,27 +1396,6 @@ def _require_supported_axis(node: Any, slot: str, layout: AxisLayout) -> None:
         f"{node.display_path} weight axis {slot!r}: "
         f"{type(layout).__name__} weight layouts (nested cuts) are outside "
         "scope")
-
-
-#: Algebraic transfer-table rejections for which `LayoutPropagation` does not
-#: yet implement redistribution. Propagator-handled cases (inner merge cuts,
-#: proper Block/Product subinterval slices) are deliberately absent so a missed
-#: redistribution stays a loud plain `ValueError`.
-_TRANSFER_ENGINE_GAPS: Mapping[str, str] = {
-    "contract_heterogeneous_segmented": (
-        "contraction over heterogeneous Segmented layout"
-    ),
-    "split_padded_block": "split across a padded Block layout",
-    "split_segmented": "split across a Segmented layout",
-    "merge_padded_outer_block": "merge across a padded Block layout",
-    "merge_padded_block_into_product": (
-        "merge of a padded Block into a Product layout"
-    ),
-    "merge_segmented": "merge across a Segmented layout",
-    "slice_unaligned_segmented": "unaligned slice of a Segmented layout",
-    "repeat_segmented": "repeat over a Segmented layout",
-    "repeat_product": "repeat over a Product layout",
-}
 
 
 def _is_storing_kv_marker(spec: Any, node_dims: Mapping[str, Any]) -> bool:
