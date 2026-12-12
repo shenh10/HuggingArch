@@ -201,6 +201,27 @@ class RowTimes(NamedTuple):
 BOUNDS = ("compute", "memory", "comm", "launch")
 
 
+class AccessTerms(NamedTuple):
+    """The additive byte terms that sum to a row's `access` expression
+    (`build_row_exprs`): stored reads (`weight_read`, `metadata`) plus
+    activation traffic (`act_in`, `act_out`, `convert`). `kv_read` is a
+    sub-count of `act_in`, published beside it and never added again."""
+    weight_read: Any
+    metadata: Any
+    act_in: Any
+    act_out: Any
+    convert: Any
+
+    def total(self) -> sp.Expr:
+        return sum(self, sp.Integer(0))
+
+
+#: The additive byte terms whose sum is a row's `access` expression —
+#: derived from `AccessTerms._fields`, the same tuple `build_row_exprs`
+#: sums to produce `access` and `t_memory`.
+ACCESS_TERMS: Tuple[str, ...] = AccessTerms._fields
+
+
 class StoredRead(NamedTuple):
     """The stored bytes one step streams: weights and the scales beside them."""
     weight: int
@@ -513,7 +534,6 @@ def build_row_exprs(*, count: int, flops: Any, act_in: Any, act_out: Any,
 
     flops_e = sp.floor(n * _exact(flops) + sp.Rational(1, 2))
     act_in_e, act_out_e, convert_e = whole(act_in), whole(act_out), whole(convert)
-    act = act_in_e + act_out_e + convert_e
     asked = _exact(demand)
     if weight_total > 0:
         covered = as_written(sp.Min, asked, _exact(weight_total))
@@ -525,10 +545,18 @@ def build_row_exprs(*, count: int, flops: Any, act_in: Any, act_out: Any,
         # whole.
         weight_read = sp.Integer(0)
         metadata = _exact(metadata_total)
+    access_terms = AccessTerms(
+        weight_read=weight_read,
+        metadata=metadata,
+        act_in=act_in_e,
+        act_out=act_out_e,
+        convert=convert_e,
+    )
+    access = access_terms.total()
     payload = _exact(comm_payload)
     comm_bytes = payload if comm_priced else sp.Integer(0)
     t_compute = flops_e / PEAK_FLOPS
-    t_memory = (weight_read + metadata + act) / PEAK_BW
+    t_memory = access / PEAK_BW
     t_comm: sp.Expr = sp.Integer(0)
     if comm_priced:
         arms = [comm_bytes * rate + fixed for rate, fixed
@@ -536,18 +564,18 @@ def build_row_exprs(*, count: int, flops: Any, act_in: Any, act_out: Any,
         t_comm = arms[0] if len(arms) == 1 else as_written(sp.Min, *arms)
     # A row launches a kernel when it moves anything and is not a
     # collective (whose floor is its latency, priced or not).
-    launches = payload == 0 and not (flops_e == 0 and act == 0
-                                     and weight_read == 0 and metadata == 0)
+    launches = payload == 0 and not (flops_e == 0
+                                     and all(t == 0 for t in access_terms))
     t_launch = n * LAUNCH_S if launches else sp.Integer(0)
     return {
         "flops": flops_e,
-        "act_in": act_in_e,
-        "act_out": act_out_e,
-        "convert": convert_e,
+        "act_in": access_terms.act_in,
+        "act_out": access_terms.act_out,
+        "convert": access_terms.convert,
         "kv_read": whole(kv_read),
-        "weight_read": weight_read,
-        "metadata": metadata,
-        "access": weight_read + metadata + act,
+        "weight_read": access_terms.weight_read,
+        "metadata": access_terms.metadata,
+        "access": access,
         "comm_payload": payload,
         "comm_bytes": comm_bytes,
         "t_compute": t_compute,

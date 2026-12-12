@@ -14,7 +14,13 @@ from tests.snapshots import resolve_snapshot, snapshot_config
 
 import tests.corpus_row as _corpus
 
-from backend.api._models import InferenceEstimateRequest
+from backend.api._models import (
+    PRECISION_FIELDS_RETIRED,
+    CompareRequest,
+    InferenceEstimateRequest,
+    PrecisionRequest,
+    refuse_retired_precision,
+)
 
 
 def _make_req(**overrides) -> InferenceEstimateRequest:
@@ -722,13 +728,36 @@ class TestPrecisionRequestBoundary:
     spelling at the request boundary; the knobs it replaced are refused by
     name, never translated."""
 
+    def test_retired_precision_fields_are_disjoint_from_request_models(self):
+        retired = set(PRECISION_FIELDS_RETIRED)
+        assert len(retired) == len(PRECISION_FIELDS_RETIRED)
+        assert "precision" not in retired
+        assert retired.isdisjoint(set(InferenceEstimateRequest.model_fields))
+
+        def _all_subclasses(cls):
+            seen = []
+            for sub in cls.__subclasses__():
+                seen.append(sub)
+                seen.extend(_all_subclasses(sub))
+            return seen
+
+        checked = [PrecisionRequest, *_all_subclasses(PrecisionRequest), CompareRequest]
+        assert InferenceEstimateRequest in checked
+        for model_cls in checked:
+            overlap = retired & set(model_cls.model_fields)
+            assert not overlap, (
+                f"{model_cls.__name__}.model_fields overlaps PRECISION_FIELDS_RETIRED: "
+                f"{sorted(overlap)}"
+            )
+
     def test_retired_fields_are_refused_by_name(self):
-        for field, value in (("kv_dtype", "fp8"), ("act_dtype_bytes", 1),
-                             ("weight_dtype_bytes", 1.0),
-                             ("compute_dtype_bytes", 1.0)):
+        for field in PRECISION_FIELDS_RETIRED:
             with pytest.raises(Exception) as exc:
-                _make_req(**{field: value})
+                _make_req(**{field: "retired"})
             assert f"`{field}`" in str(exc.value) and "precision" in str(exc.value)
+            with pytest.raises(ValueError) as exc_compare:
+                refuse_retired_precision({field: "retired"}, takes_precision=False)
+            assert f"`{field}`" in str(exc_compare.value)
 
     def test_a_preset_and_its_rules_are_one_profile(self):
         from backend.arch.eval.precision import PRESETS

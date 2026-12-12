@@ -1,38 +1,97 @@
 """The public vocabulary shared by serving-law projections and estimates."""
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypedDict
 
 
-SERVING_POINT_FIELDS = (
-    "avg_input_tokens", "avg_output_tokens", "max_batch_per_gpu",
-    "max_decode_batch_per_gpu", "max_prefill_batch_per_gpu",
-    "max_decode_batch_total", "max_prefill_batch_total",
-    "max_tokens_per_gpu", "max_tokens_total", "num_gpus", "cluster_size",
-    "parallel", "gpu_memory_fraction",
-    "beyond_max_context", "infeasibility_reason", "max_context_tokens",
-    "parallel_warnings", "memory", "kv_cache", "phases",
-)
-SERVING_MEMORY_FIELDS = (
-    "total_bytes", "usable_bytes", "weight_bytes_total",
-    "weight_bytes_per_gpu", "host_offload_bytes_per_gpu", "host_offload",
-    "kv_budget_bytes", "weight_deficit_bytes", "static_scale_bytes", "fits",
-    "pp_stage", "weight_bytes_per_gpu_heaviest_stage",
-)
-SERVING_KV_FIELDS = (
-    "attention_type", "attention_variant", "is_hybrid_attention",
-    "per_request_kv_bytes", "effective_storage_tokens_per_request",
-    "replication_factor", "shard_divisor", "shard_note",
-    "static_scale_bytes", "unique_tokens_multiplier",
-)
-SERVING_PARALLEL_FIELDS = (
-    "pp", "tp_attention", "tp_dense_ffn", "tp_moe_expert", "ep_moe", "cp",
-    "dp_attention", "dp_replicas",
-)
-SERVING_PHASE_FIELDS = (
-    "phase", "batch", "binding", "t_sol_s", "t_measured_s", "coverage",
-    "throughput", "time_unpublished_reason",
-)
+class ServingMemory(TypedDict):
+    """The per-rank memory summary published on a serving view."""
+
+    total_bytes: int | float
+    usable_bytes: int | float
+    weight_bytes_total: int | float
+    weight_bytes_per_gpu: int | float
+    host_offload_bytes_per_gpu: int | float
+    host_offload: bool
+    kv_budget_bytes: int | float
+    weight_deficit_bytes: int | float
+    static_scale_bytes: int | float
+    fits: bool
+    pp_stage: int | None
+    weight_bytes_per_gpu_heaviest_stage: int | float
+
+
+class ServingKv(TypedDict):
+    """The KV-cache subset published on a serving view."""
+
+    attention_type: str | None
+    attention_variant: str | None
+    is_hybrid_attention: bool
+    per_request_kv_bytes: int | float
+    effective_storage_tokens_per_request: int
+    replication_factor: int | float
+    shard_divisor: int | float
+    shard_note: str
+    static_scale_bytes: int | float
+    unique_tokens_multiplier: int | float
+
+
+class ServingParallel(TypedDict):
+    """The parallelism degree fields published on a serving view."""
+
+    pp: int
+    tp_attention: int
+    tp_dense_ffn: int
+    tp_moe_expert: int
+    ep_moe: int
+    cp: int
+    dp_attention: int
+    dp_replicas: int
+
+
+class ServingPhase(TypedDict):
+    """One phase (prefill or decode) published on a serving view."""
+
+    phase: str
+    batch: int
+    binding: dict[str, Any]
+    t_sol_s: float | None
+    t_measured_s: float | None
+    coverage: dict[str, Any] | None
+    throughput: dict[str, Any]
+    time_unpublished_reason: str
+
+
+class ServingPoint(TypedDict):
+    """One served point in the serving projection's public vocabulary."""
+
+    avg_input_tokens: int
+    avg_output_tokens: int
+    max_batch_per_gpu: int
+    max_decode_batch_per_gpu: int
+    max_prefill_batch_per_gpu: int
+    max_decode_batch_total: int | None
+    max_prefill_batch_total: int | None
+    max_tokens_per_gpu: int | None
+    max_tokens_total: int | None
+    num_gpus: int
+    cluster_size: int
+    parallel: ServingParallel
+    gpu_memory_fraction: float
+    beyond_max_context: bool
+    infeasibility_reason: str | None
+    max_context_tokens: int | None
+    parallel_warnings: list[Any]
+    memory: ServingMemory | None
+    kv_cache: ServingKv | None
+    phases: dict[str, ServingPhase]
+
+
+SERVING_POINT_FIELDS: tuple[str, ...] = tuple(ServingPoint.__annotations__)
+SERVING_MEMORY_FIELDS: tuple[str, ...] = tuple(ServingMemory.__annotations__)
+SERVING_KV_FIELDS: tuple[str, ...] = tuple(ServingKv.__annotations__)
+SERVING_PARALLEL_FIELDS: tuple[str, ...] = tuple(ServingParallel.__annotations__)
+SERVING_PHASE_FIELDS: tuple[str, ...] = tuple(ServingPhase.__annotations__)
 
 
 def servingCapacityView(preparation: Any, ceilings: Any) -> dict[str, Any]:
@@ -43,7 +102,7 @@ def servingCapacityView(preparation: Any, ceilings: Any) -> dict[str, Any]:
     or an Inference plan's report. The producer stores this beside its law;
     a complete estimate is narrowed to the same fields when served.
     """
-    memory = {
+    memory: ServingMemory = {
         "total_bytes": preparation.mem_total_bytes,
         "usable_bytes": preparation.usable_bytes,
         "weight_bytes_total": preparation.weight_bytes_total,
