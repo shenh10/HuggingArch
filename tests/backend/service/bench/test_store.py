@@ -585,3 +585,22 @@ def test_rekey_env_drops_the_deployment_from_an_old_lake(lake, make_rows, annota
     assert store.rekey_env(lake) == 0
     (env,) = {r["env"] for r in lake.read("SELECT env FROM lake.measurements")}
     assert env == _md5_upper(f"{base['dtype_env_json']}\x1f{base['gpu']}")
+
+
+def test_roofline_columns_reconcile_across_benchmarks_store_and_routes():
+    """`store.ROOFLINE_COLUMNS` is imported directly from `benchmarks.py` and
+    reconciles with `MEASUREMENT_TYPES`, `MFU`/`MBU` SQL, and `BenchRestampRow`."""
+    import re
+    from backend.inference import benchmarks
+    from backend.service.bench import routes
+
+    assert store.ROOFLINE_COLUMNS is benchmarks.ROOFLINE_COLUMNS
+    assert set(store.ROOFLINE_COLUMNS) <= set(benchmarks.MEASUREMENT_COLUMNS)
+    for col in store.ROOFLINE_COLUMNS:
+        assert store.MEASUREMENT_TYPES[col] == "DOUBLE"
+
+    sql_cols = set(re.findall(r"\bm\.([a-z0-9_]+)\b", f"{store.MFU} {store.MBU}"))
+    assert sql_cols == set(store.ROOFLINE_COLUMNS)
+
+    restamp_fields = set(routes.BenchRestampRow.model_fields) - {"id"}
+    assert restamp_fields == set(store.ROOFLINE_COLUMNS)

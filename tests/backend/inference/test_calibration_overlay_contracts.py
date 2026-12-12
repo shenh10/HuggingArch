@@ -1142,3 +1142,42 @@ class TestAnalysisOwnsScaleDtype:
     def test_helper_lives_on_analysis(self):
         from backend.arch.eval.analysis import Analysis
         assert callable(Analysis.dominant_weight_scale_dtype)
+
+
+class TestAccessTermColumnsContract:
+    """`ACCESS_TERM_COLUMNS` derives from `row_roofline.ACCESS_TERMS` and
+    reconciles with `EXPR_NAMES`, `COLUMNS`, and `_access_terms` omission rules."""
+
+    def test_access_term_columns_derive_from_row_roofline_access_terms(self):
+        from backend.inference.calibration_overlay import ACCESS_TERM_COLUMNS
+        from backend.inference.row_roofline import (
+            ACCESS_TERMS,
+            COLUMNS,
+            EXPR_NAMES,
+            ROW,
+            AccessTerms,
+        )
+
+        assert ACCESS_TERMS == ("weight_read", "metadata", "act_in", "act_out", "convert")
+        assert tuple(ACCESS_TERM_COLUMNS) == ACCESS_TERMS == AccessTerms._fields
+        assert set(ACCESS_TERM_COLUMNS) <= set(EXPR_NAMES)
+        assert "kv_read" not in ACCESS_TERM_COLUMNS
+        assert "access" not in ACCESS_TERM_COLUMNS
+        assert dict(ACCESS_TERM_COLUMNS) == {
+            term: f"{term}_bytes_per_rank" for term in ACCESS_TERMS
+        }
+        row_cols = {c.name: c for c in COLUMNS if c.published_by == ROW}
+        for term, col in ACCESS_TERM_COLUMNS.items():
+            assert col in row_cols
+            assert row_cols[col].source == term
+
+    def test_access_terms_omits_absent_and_preserves_explicit_zero(self):
+        from backend.inference.calibration_overlay import _access_terms
+
+        got = _access_terms({
+            "weight_read_bytes_per_rank": 1024,
+            "metadata_bytes_per_rank": 0,
+            "act_in_bytes_per_rank": None,
+            "kv_read_bytes_per_rank": 512,  # never included in access_terms
+        })
+        assert got == {"weight_read": 1024.0, "metadata": 0.0}

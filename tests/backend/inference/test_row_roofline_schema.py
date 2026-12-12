@@ -4,6 +4,10 @@ from __future__ import annotations
 
 import sympy as sp
 
+from backend.inference.calibration_overlay import (
+    ACCESS_TERM_COLUMNS,
+    _access_terms,
+)
 from backend.inference.row_roofline import (
     ACCESS_TERMS,
     BOUNDS,
@@ -11,11 +15,18 @@ from backend.inference.row_roofline import (
     EXPR_NAMES,
     LAUNCH_S,
     PEAK_BW,
+    POINT_NAMES,
     ROW,
     AccessTerms,
+    LawBook,
+    RowCard,
     RowTimes,
+    Share,
     build_row_exprs,
+    law_columns,
+    point_columns,
 )
+from backend.inference.comm_cost import Fabric
 
 
 def test_bounds_expr_names_and_row_times_reconcile_bidirectionally():
@@ -112,3 +123,52 @@ def test_access_terms_reconcile_with_expr_names_columns_and_access_sum():
         one = build_row_exprs(**kwargs)
         assert one["access"] > 0
         assert one["t_launch"] == 2 * LAUNCH_S
+
+
+def test_calibration_overlay_access_term_columns_match_row_roofline_contract():
+    """`calibration_overlay.ACCESS_TERM_COLUMNS` derives from `ACCESS_TERMS`,
+    stays a subset of `EXPR_NAMES`, matches `COLUMNS` row publishers, and
+    extracts additive terms that close exactly to `access_bytes_per_rank`."""
+    assert tuple(ACCESS_TERM_COLUMNS) == ACCESS_TERMS == AccessTerms._fields
+    assert set(ACCESS_TERM_COLUMNS) <= set(EXPR_NAMES)
+    assert "kv_read" not in ACCESS_TERM_COLUMNS
+    assert "access" not in ACCESS_TERM_COLUMNS
+
+    row_columns = {c.name: c for c in COLUMNS if c.published_by == ROW}
+    for term, col_name in ACCESS_TERM_COLUMNS.items():
+        assert col_name == f"{term}_bytes_per_rank"
+        assert col_name in row_columns
+        col = row_columns[col_name]
+        assert col.source == term
+        assert col.additive is True
+        assert col.share is Share.RANK
+
+    # End-to-end producer -> consumer closure through LawBook + point_columns.
+    book = LawBook()
+    exprs = build_row_exprs(
+        count=2,
+        flops=512,
+        act_in=128,
+        act_out=64,
+        convert=32,
+        kv_read=96,
+        demand=200,
+        weight_total=1000,
+        metadata_total=40,
+    )
+    row = {**law_columns(exprs, book), "is_comm": False, "comm_world": 1}
+    point = {name: 1 for name in POINT_NAMES}
+    card = RowCard(peak_flops=1e12, peak_bw=1e12, fabric=Fabric(None, None, None), launch_s=0.0)
+    at = book.row_at(row, point, card)
+    published = point_columns(at, row, card, breakdown=False)
+
+    extracted = _access_terms(published)
+    assert tuple(extracted) == ACCESS_TERMS
+    assert extracted == {
+        "weight_read": 200.0,
+        "metadata": 8.0,
+        "act_in": 256.0,
+        "act_out": 128.0,
+        "convert": 64.0,
+    }
+    assert sum(extracted.values()) == float(published["access_bytes_per_rank"])

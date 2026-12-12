@@ -53,6 +53,7 @@ import statistics
 import uuid
 from dataclasses import dataclass, field
 from decimal import Decimal
+from enum import Enum
 from typing import TYPE_CHECKING, Any, Optional
 
 from backend.arch.dims import call_token_axes, symbols as dim_symbols
@@ -65,10 +66,43 @@ if TYPE_CHECKING:
     from backend.service.bench.derived import Derived
 
 
+class _BrowseView(str, Enum):
+    """The closed set of browse views (`Query.view`)."""
+    ENVELOPE = "envelope"
+    ROWS = "rows"
+    WORKLOAD = "workload"
+    CURVES = "curves"
+    COVERAGE = "coverage"
+
+    def __str__(self) -> str:
+        return self.value
+
+
+@dataclass(frozen=True)
+class _ViewSpec:
+    """Per-view contract declared once for every `_BrowseView` member."""
+    reads_latency: bool
+    has_facets: bool = True
+    default_desc: bool = False
+    allows_all_outcomes: bool = False
+    sortable: bool = False
+
+
+_VIEW_SPECS: dict[_BrowseView, _ViewSpec] = {
+    _BrowseView.ENVELOPE: _ViewSpec(reads_latency=True, sortable=True),
+    _BrowseView.ROWS: _ViewSpec(reads_latency=False, allows_all_outcomes=True, sortable=True),
+    _BrowseView.WORKLOAD: _ViewSpec(reads_latency=True, default_desc=True, sortable=True),
+    _BrowseView.CURVES: _ViewSpec(reads_latency=True, has_facets=False),
+    _BrowseView.COVERAGE: _ViewSpec(reads_latency=False),
+}
+if set(_VIEW_SPECS) != set(_BrowseView):
+    raise AssertionError("_VIEW_SPECS is out of step with _BrowseView")
+
+
 @dataclass(frozen=True)
 class Query:
     """One browse request, validated by the route."""
-    view: str = "envelope"            # envelope | rows | workload | curves | coverage
+    view: str = _BrowseView.ENVELOPE.value   # envelope | rows | workload | curves | coverage
     caller: Optional[str] = None       # the signed-in user, if any
     source: str = ""                   # "" (shared ∪ mine) | "shared" | "mine"
     run: str = ""                      # one of the caller's runs …
@@ -134,7 +168,7 @@ class _Field:
     shown: bool = False
     filter: Optional[str] = None
     sort: Optional[str] = None
-    views: tuple = ()
+    views: tuple[_BrowseView, ...] = ()
     check: bool = False
 
 
@@ -144,8 +178,13 @@ def _positive(sql: str) -> str:
 
 _DTYPE = "json_extract_string(m.dtype_env_json, '$.activation')"   # see facets
 #: The views that read a latency: only a measurement has one.
-_LATENCY_VIEWS = ("envelope", "workload", "curves")
-_WORKLOAD, _ENVELOPE = ("workload",), ("workload", "envelope")
+_LATENCY_VIEWS: tuple[_BrowseView, ...] = tuple(
+    view for view, spec in _VIEW_SPECS.items() if spec.reads_latency
+)
+_WORKLOAD: tuple[_BrowseView, ...] = (_BrowseView.WORKLOAD,)
+_ENVELOPE: tuple[_BrowseView, ...] = tuple(
+    view for view, spec in _VIEW_SPECS.items() if spec.reads_latency and spec.sortable
+)
 
 # The surface. Filters are listed in facet order. A row's rates are shown
 # only when positive; MFU / MBU and the check are the store's
@@ -179,8 +218,8 @@ _FIELDS = (
     _Field("dtype_env_json", "m.dtype_env_json", shown=True),
     _Field("node_spec_id", "m.node_spec_id", shown=True, sort="layer", views=_WORKLOAD),
     _Field("latency_us", "m.latency_us", shown=True, sort="latency", views=_ENVELOPE),
-    _Field("gain", None, sort="gain", views=("envelope",)),
-    _Field("n_candidates", None, sort="candidates", views=("envelope",)),
+    _Field("gain", None, sort="gain", views=(_BrowseView.ENVELOPE,)),
+    _Field("n_candidates", None, sort="candidates", views=(_BrowseView.ENVELOPE,)),
     _Field("achieved_tflops", "m.achieved_tflops", shown=True),
     _Field("achieved_bw_gbps", "m.achieved_bw_gbps", shown=True),
     _Field("peak_tflops_at_test", "m.peak_tflops_at_test", shown=True),
@@ -245,13 +284,24 @@ class _Surface:
         self.row = {f.name: _col(f.name) for f in fields if f.shown}
         self.dims = {f.filter: _col(f.name) for f in fields if f.filter}
         self.checks = {f.name: _col(f.name) for f in fields if f.check}
+        for f in fields:
+            for view in f.views:
+                if not isinstance(view, _BrowseView) or not _VIEW_SPECS[view].sortable:
+                    raise AssertionError(
+                        f"_Field({f.name!r}) targets non-sortable view {view!r}")
         sortable = [f for f in fields if f.sort]
         self.sorts = {
-            "rows": {f.sort: _col(f.name) for f in sortable if f.sql is not None},
-            "workload": {f.sort: _col(f.name) for f in sortable if "workload" in f.views},
+            _BrowseView.ROWS: {f.sort: _col(f.name) for f in sortable if f.sql is not None},
+            _BrowseView.WORKLOAD: {
+                f.sort: _col(f.name) for f in sortable if _BrowseView.WORKLOAD in f.views
+            },
             # the envelope view sorts its grouped CTE, by column name
-            "envelope": {f.sort: f.name for f in sortable if "envelope" in f.views},
+            _BrowseView.ENVELOPE: {
+                f.sort: f.name for f in sortable if _BrowseView.ENVELOPE in f.views
+            },
         }
+        if set(self.sorts) != {v for v, spec in _VIEW_SPECS.items() if spec.sortable}:
+            raise AssertionError("_Surface.sorts is out of step with sortable views in _VIEW_SPECS")
         #: what an envelope's winner can carry beyond a row column
         self.derived = {f.name for f in fields if f.sql is not None and not f.shown}
 
@@ -288,7 +338,7 @@ class _Browse:
 
     def __init__(self, lake: Lake, q: Query) -> None:
         self.lake, self.q = lake, q
-        self.view = q.view or "envelope"
+        self.view = q.view or _BrowseView.ENVELOPE.value
         self.size = min(max(q.page_size, 1), 200)
         self.off = max(q.page, 0) * self.size
         self.f = {k: v for k, v in q.filters.items() if v is not None and v != ""}
@@ -391,7 +441,7 @@ class _Browse:
 
     def desc(self) -> bool:
         if self.q.desc is None:
-            return self.view == "workload"
+            return _VIEW_SPECS[self.view].default_desc
         return self.q.desc
 
     def order(self, key: str, tie: str) -> str:
@@ -401,10 +451,15 @@ class _Browse:
     # --------------------------------------------------------------- answer
 
     def answer(self) -> dict:
-        views = {"envelope": self.envelope, "rows": self.rows, "workload": self.workload,
-                 "curves": self.curves, "coverage": self.coverage}
+        views = {
+            _BrowseView.ENVELOPE: self.envelope,
+            _BrowseView.ROWS: self.rows,
+            _BrowseView.WORKLOAD: self.workload,
+            _BrowseView.CURVES: self.curves,
+            _BrowseView.COVERAGE: self.coverage,
+        }
         out: dict = {}
-        if self.view != "curves":
+        if _VIEW_SPECS[self.view].has_facets:
             out["facets"] = self.facets()
         out.update(views[self.view]())
         return out
@@ -412,10 +467,11 @@ class _Browse:
     def check_request(self) -> None:
         """Refuse what the view cannot answer before reading anything."""
         sorts = _SURFACE.sorts
-        if self.view not in ("envelope", "rows", "workload", "curves", "coverage"):
+        spec = _VIEW_SPECS.get(self.view) if isinstance(self.view, str) else None
+        if spec is None:
             raise Refused(f"unknown view {self.view}")
         if self.all_outcomes:
-            if self.view != "rows":
+            if not spec.allows_all_outcomes:
                 raise Refused("outcome=all lists measurements and failures together; "
                               "only the rows view shows both")
             outcome = "measured"   # the latency-view guard below reads it
@@ -427,15 +483,15 @@ class _Browse:
         if self.view in _LATENCY_VIEWS and outcome != "measured":
             raise Refused(f"the {self.view} view reads latencies, and only a "
                           f"measurement has one; see outcome={outcome} in the rows view")
-        if self.view == "envelope" and self.sort not in sorts["envelope"]:
-            *head, last = sorts["envelope"]
+        if self.view == _BrowseView.ENVELOPE and self.sort not in sorts[_BrowseView.ENVELOPE]:
+            *head, last = sorts[_BrowseView.ENVELOPE]
             raise Refused(f"envelopes sort by {', '.join(head)} or {last}, not {self.sort}")
-        if self.view == "rows" and self.sort not in sorts["rows"]:
+        if self.view == _BrowseView.ROWS and self.sort not in sorts[_BrowseView.ROWS]:
             raise Refused(f"rows do not sort by {self.sort}")
-        if self.view == "workload":
+        if self.view == _BrowseView.WORKLOAD:
             if "model" not in self.f or "phase" not in self.f:
                 raise Refused("pick a model and a phase to see its workloads")
-            if self.sort not in sorts["workload"]:
+            if self.sort not in sorts[_BrowseView.WORKLOAD]:
                 raise Refused(f"workload rows do not sort by {self.sort}")
 
     def read(self, s: _Sql) -> list[dict]:

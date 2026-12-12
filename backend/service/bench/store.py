@@ -74,6 +74,7 @@ from typing import Any, Callable, Literal, Mapping, Optional, Sequence
 import numpy as np
 
 from backend.inference import benchmarks as _benchmarks
+from backend.inference.benchmarks import ROOFLINE_COLUMNS
 from backend.inference.benchmark_identity import canonical_identity_json
 from backend.service.bench.lake import Lake
 
@@ -109,8 +110,7 @@ ANNOTATIONS = tuple(name for name, _type, role in _INPUT_COLUMNS if role == "ann
 # `validate_row` parses as numbers; everything else is text.
 MEASUREMENT_TYPES: dict[str, str] = {
     **{c: "VARCHAR" for c in _benchmarks.ALL_COLUMNS},
-    **{c: "DOUBLE" for c in ("latency_us", "p50_us", "p95_us", "achieved_tflops",
-                             "achieved_bw_gbps", "peak_tflops_at_test", "peak_bw_at_test",
+    **{c: "DOUBLE" for c in ("latency_us", "p50_us", "p95_us", *ROOFLINE_COLUMNS,
                              "cross_check_rel_err", "cross_check_cosine",
                              "measured_load_factor")},
     **{c: "INTEGER" for c in ("samples", "count_per_step", "schema_version")},
@@ -507,13 +507,6 @@ def delete_rows(lake: Lake, *, owner: str, ids: Sequence[str]) -> int:
 
     with lake.owner_lock(owner):
         return lake.transact(delete)
-
-
-#: The columns `restamp` may rewrite: the two halves of every utilization a
-#: row shows (`MFU`, `MBU`, `WITHIN_PEAK` are SQL over exactly these). None
-#: is the measurement — that is the latency, which nothing here touches.
-ROOFLINE_COLUMNS = ("peak_tflops_at_test", "peak_bw_at_test",
-                    "achieved_tflops", "achieved_bw_gbps")
 
 
 def restamp(lake: Lake, *, owner: str,

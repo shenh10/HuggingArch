@@ -691,6 +691,78 @@ class TestDriverColumns:
         assert rows[0]["kmd_version"] == "575.57.08"
         assert rows[0]["umd_version"] == "580.95.05"
 
+
+class TestRooflineColumns:
+    """`ROOFLINE_COLUMNS` is declared once in `benchmarks.py` and spread into
+    `MEASUREMENT_COLUMNS`; utilization math and lake restamp read the same set."""
+
+    def test_roofline_columns_are_declared_once_and_spread_into_measurement_columns(self):
+        from backend.inference.benchmarks import (
+            OPTIONAL_COLUMNS, ROOFLINE_COLUMNS,
+        )
+        assert ROOFLINE_COLUMNS == (
+            "achieved_tflops",
+            "achieved_bw_gbps",
+            "peak_tflops_at_test",
+            "peak_bw_at_test",
+        )
+        assert len(ROOFLINE_COLUMNS) == len(set(ROOFLINE_COLUMNS))
+        assert MEASUREMENT_COLUMNS == (
+            "latency_us",
+            "p50_us",
+            "p95_us",
+            "samples",
+            "count_per_step",
+            *ROOFLINE_COLUMNS,
+        )
+        assert set(ROOFLINE_COLUMNS).isdisjoint(IDENTITY_COLUMNS)
+        assert set(ROOFLINE_COLUMNS).isdisjoint(PROVENANCE_COLUMNS)
+        assert set(ROOFLINE_COLUMNS).isdisjoint(OPTIONAL_COLUMNS)
+
+    def test_roofline_columns_match_measured_utilization_inputs(self):
+        from collections.abc import Mapping
+        from backend.inference.benchmarks import ROOFLINE_COLUMNS
+        from backend.inference.op_calibration import measured_utilization
+
+        class _TrackingRow(Mapping):
+            def __init__(self, data):
+                self._data = dict(data)
+                self.accessed: set[str] = set()
+
+            def __getitem__(self, key):
+                self.accessed.add(key)
+                return self._data[key]
+
+            def get(self, key, default=None):
+                self.accessed.add(key)
+                return self._data.get(key, default)
+
+            def __iter__(self):
+                return iter(self._data)
+
+            def __len__(self):
+                return len(self._data)
+
+        tracked = _TrackingRow({
+            "latency_us": "12.5",
+            "achieved_tflops": "500.0",
+            "achieved_bw_gbps": "1000.0",
+            "peak_tflops_at_test": "1000.0",
+            "peak_bw_at_test": "4000.0",
+        })
+        util = measured_utilization(tracked)
+        assert tracked.accessed == set(ROOFLINE_COLUMNS)
+        assert util["mfu"] == pytest.approx(0.5)
+        assert util["mbu"] == pytest.approx(0.25)
+        assert util["roof_status"] == "ok"
+
+        over = measured_utilization({
+            "achieved_tflops": "1200.0",
+            "achieved_bw_gbps": "5000.0",
+            "peak_tflops_at_test": "1000.0",
+            "peak_bw_at_test": "4000.0",
+        })
+        assert over["roof_status"] == "mfu+mbu"
     @pytest.mark.parametrize("value", [
         "575.57.08",    # a packaged kernel module's three-part form
         "595.84",       # an open kernel module's two-part form

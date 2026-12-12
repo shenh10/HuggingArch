@@ -1276,3 +1276,88 @@ def test_no_view_reads_the_lakes_files(corpus, view, monkeypatch):
     browse(lk, query("union", view=view, filters=f))
     assert seen and not [q for q in seen if "lake.measurements" in q or "lake.batches" in q
                          or "lake.inputs" in q]
+
+
+def test_browse_view_spec_table_and_derived_groups():
+    """`_BrowseView` + `_VIEW_SPECS` is the sole declaration of browse views;
+    `_LATENCY_VIEWS`, `_WORKLOAD`, `_ENVELOPE`, and `_SURFACE.sorts` all derive
+    from it and `_Surface` refuses non-sortable or untyped view targets."""
+    views = browse_mod._BrowseView
+    specs = browse_mod._VIEW_SPECS
+
+    assert {v.value for v in views} == {"envelope", "rows", "workload", "curves", "coverage"}
+    assert set(specs) == set(views)
+    for v in views:
+        assert isinstance(v, str)
+        assert str(v) == v.value
+        assert f"{v}" == v.value
+
+    expected_latency = tuple(v for v, spec in specs.items() if spec.reads_latency)
+    assert browse_mod._LATENCY_VIEWS == expected_latency
+    assert set(browse_mod._LATENCY_VIEWS) == {"envelope", "workload", "curves"}
+    assert all(isinstance(v, views) for v in browse_mod._LATENCY_VIEWS)
+
+    sortable = {v for v, spec in specs.items() if spec.sortable}
+    assert sortable == {views.ENVELOPE, views.ROWS, views.WORKLOAD}
+    assert {v for v, spec in specs.items() if not spec.has_facets} == {views.CURVES}
+    assert {v for v, spec in specs.items() if spec.default_desc} == {views.WORKLOAD}
+    assert {v for v, spec in specs.items() if spec.allows_all_outcomes} == {views.ROWS}
+    assert browse_mod._WORKLOAD == (views.WORKLOAD,)
+    assert set(browse_mod._ENVELOPE) == {views.WORKLOAD, views.ENVELOPE}
+    assert all(isinstance(v, views) and v in sortable for v in browse_mod._WORKLOAD)
+    assert all(isinstance(v, views) and v in sortable for v in browse_mod._ENVELOPE)
+    assert set(browse_mod._SURFACE.sorts) == sortable
+    for f in browse_mod._FIELDS:
+        for target in f.views:
+            assert isinstance(target, views) and target in sortable
+
+    with pytest.raises(AssertionError, match="non-sortable view"):
+        browse_mod._Surface((browse_mod._Field("x", "m.x", sort="x", views=(views.CURVES,)),))
+    with pytest.raises(AssertionError, match="non-sortable view"):
+        browse_mod._Surface((browse_mod._Field("x", "m.x", sort="x", views=("envelope",)),))
+
+
+def test_every_declared_view_enforces_its_spec_behaviorally(corpus):
+    """Every `_BrowseView` member is accepted by `check_request`, dispatched by
+    `answer`, emits facets iff `has_facets`, refuses non-measured outcomes iff
+    `reads_latency`, and accepts `outcome=all` iff `allows_all_outcomes`."""
+    lk, rows = corpus
+    r = next(row for row in rows if row["workload_batch"] is not None)
+    workload_filters = {
+        "model": r["model"],
+        "phase": r["phase"],
+        "batch": r["workload_batch"],
+        "context": r["workload_context"],
+    }
+
+    for view in browse_mod._BrowseView:
+        spec = browse_mod._VIEW_SPECS[view]
+        base_filters = dict(workload_filters) if view is browse_mod._BrowseView.WORKLOAD else {}
+
+        # Accepting enum member directly must format cleanly and return expected facets.
+        out = browse(lk, query("union", view=view, filters=base_filters))
+        assert ("facets" in out) == spec.has_facets
+        assert browse_mod._Browse(lk, Query(view=view)).desc() is spec.default_desc
+
+        # Non-measured outcome guard: driven by `reads_latency` / `_LATENCY_VIEWS`.
+        err_q = query("union", view=view, filters={**base_filters, "outcome": "error"})
+        if spec.reads_latency:
+            with pytest.raises(Refused) as exc:
+                browse(lk, err_q)
+            assert f"the {view.value} view reads latencies" in str(exc.value)
+            assert "_BrowseView" not in str(exc.value)
+        else:
+            err_out = browse(lk, err_q)
+            assert ("facets" in err_out) == spec.has_facets
+
+        # `outcome=all` guard: driven by `allows_all_outcomes`.
+        all_q = query("union", view=view, filters={**base_filters, "outcome": "all"})
+        if spec.allows_all_outcomes:
+            all_out = browse(lk, all_q)
+            assert ("facets" in all_out) == spec.has_facets
+        else:
+            with pytest.raises(Refused, match="only the rows view"):
+                browse(lk, all_q)
+
+    with pytest.raises(Refused, match="unknown view"):
+        browse(lk, Query(view="not_a_view"))

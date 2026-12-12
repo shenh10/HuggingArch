@@ -88,16 +88,26 @@ IDENTITY_COLUMNS: Tuple[str, ...] = (
     "kernel_impl",
 )
 
+#: The four roofline rate columns, as ONE declaration: the achieved rates and
+#: the GPU peaks recorded at test time (`measured_utilization` and the lake's
+#: `MFU` / `MBU` / `WITHIN_PEAK` SQL divide exactly these). `MEASUREMENT_COLUMNS`
+#: spreads this tuple for the CSV schema, and `store.restamp` /
+#: `routes.bench_restamp_rows` import it so only these four columns — never the
+#: latency — can be rewritten in place.
+ROOFLINE_COLUMNS: Tuple[str, ...] = (
+    "achieved_tflops",
+    "achieved_bw_gbps",
+    "peak_tflops_at_test",
+    "peak_bw_at_test",
+)
+
 MEASUREMENT_COLUMNS: Tuple[str, ...] = (
     "latency_us",
     "p50_us",
     "p95_us",
     "samples",
     "count_per_step",
-    "achieved_tflops",
-    "achieved_bw_gbps",
-    "peak_tflops_at_test",
-    "peak_bw_at_test",
+    *ROOFLINE_COLUMNS,
 )
 
 #: The two driver columns, as ONE declaration. Everything that needs the

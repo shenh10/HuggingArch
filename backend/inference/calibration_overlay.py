@@ -56,7 +56,8 @@ from .framework_bindings import (DEFAULT_FRAMEWORK, THEORY, CardEnvironment,
 # Top-level is safe here: module_rows pulls only arch.eval layers, not
 # pipeline/phases (which is why the pipeline import below stays lazy).
 from .module_rows import physical_module_rows
-from .row_roofline import RowRoofline, RowTimes, StepSum, StepTerm, row_law
+from .row_roofline import (ACCESS_TERMS, RowRoofline, RowTimes, StepSum,
+                           StepTerm, row_law)
 from .op_signatures import get_signature, op_bindings, op_signature
 from .op_calibration import (
     BenchmarkKey,
@@ -736,27 +737,13 @@ def _at_geometry(row: Mapping[str, Any], *, billed: float,
 #: `n_vocab/tp` rows and a token's vector is on exactly one of them, so a
 #: rank gathers half the rows. `rows x d_model/tp x dtype` lands on the same
 #: number by coincidence and for the wrong reason.
+#:
+#: Derived directly from `row_roofline.ACCESS_TERMS` (`weight_read`, `metadata`
+#: — the two the shapes cannot give — plus `act_in`, `act_out`, `convert`,
+#: carried until an oracle replaces them so `plan._numerator` closes over
+#: carried values alone).
 ACCESS_TERM_COLUMNS: Mapping[str, str] = {
-    # The two the shapes cannot give, and the reason this field exists.
-    "weight_read": "weight_read_bytes_per_rank",
-    "metadata": "metadata_bytes_per_rank",
-    # The three the shapes CAN give, carried anyway and only until an oracle
-    # replaces them. They are here because the closure gate in
-    # `plan._numerator` has to add up to the number being written using
-    # carried values alone; a sum with a term the job does not state cannot
-    # refuse anything. Measured on Qwen3-8B TP2 prefill: element count x the
-    # slot's dtype over `shape_in` / `shape_out` reproduces the activation
-    # side exactly for 15 of 19 ops, and the 4 misses are both explained by
-    # facts already declared elsewhere — `fused_add_rmsnorm` comes out at
-    # exactly 0.750 because it writes two outputs and `shape_out` exports
-    # one (`OpSpec.secondary_outputs` names the other), and `embedding`
-    # misses by 2,048 bytes, its 1,024 indices at their own dtype rather
-    # than the activation's. Teach `_numerator` those two rules and these
-    # three terms become a restatement of the shapes, which is what §1.4
-    # asks a field not to be.
-    "act_in": "act_in_bytes_per_rank",
-    "act_out": "act_out_bytes_per_rank",
-    "convert": "convert_bytes_per_rank",
+    term: f"{term}_bytes_per_rank" for term in ACCESS_TERMS
 }
 
 
