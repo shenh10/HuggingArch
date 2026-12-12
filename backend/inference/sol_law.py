@@ -1532,7 +1532,7 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                     decodeBatch: int | None = None,
                     prefillBatch: int | None = 1,
                     prefixCached: int = 0,
-                    verifyWidth: int = 1,
+                    verifyWidth: int | None = None,
                     draftTokens: int = 0,
                     countDraft: bool = False,
                     acceptanceRate: float = 1.0,
@@ -1541,7 +1541,11 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
     capacity facts. `card` must walk as the record's walk card does
     (`cardBinding`, the one place a card enters a law). `countDraft` counts
     the draft's K forwards in the step (draft + target); off, the step is the
-    target's verify alone."""
+    target's verify alone. When `verifyWidth` is omitted, it is derived from
+    `Speculation(draftTokens, acceptanceRate).s_verify` (`K + 1`)."""
+    resolvedVerifyWidth = (
+        Speculation(draftTokens, acceptanceRate).s_verify
+        if verifyWidth is None else verifyWidth)
     facts = _capacityAt(_capacityRecord(record, countDraft), card, context)
     return _servingLawPoint(
         record, facts=facts,
@@ -1555,7 +1559,7 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                 for name in ("prefill", "decode")},
         context=context, outputTokens=outputTokens, decodeBatch=decodeBatch,
         prefillBatch=prefillBatch, prefixCached=prefixCached,
-        verifyWidth=verifyWidth,
+        verifyWidth=resolvedVerifyWidth,
         draftTokens=draftTokens, acceptanceRate=acceptanceRate,
         countDraft=countDraft, prefillTimes={})
 
@@ -1578,7 +1582,7 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                      outputTokens: int,
                      prefillBatches: int | Sequence[int | None] = 1,
                      prefixCached: int | Sequence[int] = 0,
-                     verifyWidth: int | Sequence[int] = 1,
+                     verifyWidth: int | Sequence[int] | None = None,
                      draftTokens: int = 0,
                      countDraft: bool = False,
                      acceptanceRate: float = 1.0,
@@ -1614,7 +1618,9 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
         prefixes = list(prefixCached)
     else:
         raise ValueError("prefixCached must name one prefix per context")
-    if isinstance(verifyWidth, int):
+    if verifyWidth is None:
+        widths = [Speculation(draftTokens, acceptanceRate).s_verify] * len(contexts)
+    elif isinstance(verifyWidth, int):
         widths = [verifyWidth] * len(contexts)
     elif len(verifyWidth) == len(contexts):
         widths = list(verifyWidth)

@@ -338,6 +338,19 @@ def test_cse_keeps_an_as_written_extremum_over_cases():
         launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
     assert (0 < verifyOnly["phases"]["decode"]["t_sol_s"]
             < drafted["phases"]["decode"]["t_sol_s"])
+    # Omitting verifyWidth derives K + 1 from Speculation(draftTokens).s_verify.
+    derivedPoint = servingLawPoint(
+        record, card=Card.of("RTX-4090"), context=1024, outputTokens=256,
+        decodeBatch=1, prefillBatch=1, draftTokens=1, countDraft=True,
+        acceptanceRate=.8, comm_latency_us=COMM_LATENCY_US_DEFAULT,
+        launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    assert derivedPoint == drafted
+    [[derivedGridPoint]] = servingLawPoints(
+        record, card=Card.of("RTX-4090"), contexts=(1024,), decodeBatches=(1,),
+        outputTokens=256, prefillBatches=1, draftTokens=1, countDraft=True,
+        acceptanceRate=.8, comm_latency_us=COMM_LATENCY_US_DEFAULT,
+        launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    assert derivedGridPoint == drafted
 
 
 def test_draft_rows_enter_the_collective_sidecar(monkeypatch):
