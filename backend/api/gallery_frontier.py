@@ -104,7 +104,7 @@ from backend.inference.batch_sweep import measure_points
 from backend.inference.capacity import max_batch_rung, point_served
 from backend.inference.card import Card
 from backend.measure import lookup as _measure_lookup
-from backend.measure.auto_sweep import DECLINED, STATES, blend
+from backend.measure.measured import DECLINED, STATES, blend
 from backend.measure.lookup import MeasurementsUnavailable
 from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
                                         GPU_MEMORY_FRACTION_DEFAULT,
@@ -249,7 +249,7 @@ class FrontierView(NamedTuple):
             "decode_batches": batches,
             "prefill_batches": (1,) * len(batches),
             "prefix_tokens": (0,) * len(GALLERY_SEQ_LENS),
-            "verify_widths": (1 + int(draft_tokens),)
+            "verify_widths": (Speculation(draft_tokens).s_verify,)
             * len(GALLERY_SEQ_LENS),
         }
 
@@ -544,7 +544,7 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                     decodeBatches=[point["decode_batch_size"]
                                    for point in FRONTIER_BATCH_GRID],
                     outputTokens=GALLERY_OUTPUT_TOKENS, prefillBatches=1,
-                    prefixCached=0, verifyWidth=draft_tokens + 1,
+                    prefixCached=0,
                     draftTokens=draft_tokens, countDraft=count_draft,
                     acceptanceRate=SPEC_ACCEPTANCE_DEFAULT,
                     comm_latency_us=view.comm_latency_us,

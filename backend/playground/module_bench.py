@@ -56,7 +56,8 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Tuple
 import sympy as sp
 import yaml
 
-from backend.measure.auto_sweep import DECLINED, MeasuredTrack, PointMeasure
+from backend.measure.measure_matrix import fold_point
+from backend.measure.measured import DECLINED, MeasuredTrack, PointMeasure
 from backend.hf.metadata import fetch_config, fetch_metadata
 from backend.arch import dims as dims_mod
 from backend.arch.dim_resolution import _DIM_EXPR_FUNCTIONS
@@ -848,7 +849,7 @@ def phase_roofline(
             select = measured_selector([point], selection_mode="envelope",
                                        measurement_scope=_measurement_scope())
             if select is not None:
-                folded = point.fold(select)
+                folded = fold_point(point, select)
                 track = folded.track
                 rows = [_measured_row(r, folded.rows[k]) for k, r in enumerate(rows)]
         except _measure_lookup.MeasurementsUnavailable:

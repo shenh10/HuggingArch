@@ -56,7 +56,7 @@ from .phase_formulas import (
     phase_roofline_formulas,
 )
 from .step_eval import evaluate_step
-from backend.measure.auto_sweep import MeasuredTrack
+from backend.measure.measured import MeasuredTrack
 
 
 #: The times a step publishes only when it HAS one. A phase that was walked
@@ -203,9 +203,10 @@ class Speculation:
 
     @classmethod
     def verifying(cls, s_verify: int,
-                  acceptance_rate: float = 1.0) -> "Speculation":
+                  acceptance_rate: float = 1.0,
+                  count_draft: bool = False) -> "Speculation":
         """The speculation whose verify forward is `s_verify` wide."""
-        return cls(max(1, int(s_verify or 1)) - 1, acceptance_rate)
+        return cls(max(1, int(s_verify or 1)) - 1, acceptance_rate, count_draft)
 
     @property
     def s_verify(self) -> int:

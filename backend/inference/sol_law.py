@@ -19,10 +19,11 @@ import sympy as sp
 
 from backend.arch.law_text import read_walk_law
 from backend.arch.eval.analysis import Point
-from backend.measure.auto_sweep import (
-    _ExactPrinter, compile_law_float, compile_law_vector, exact_div,
-    MeasuredFormula, PointMeasure,
+from backend.measure.law_compile import (
+    _ExactPrinter, _eachLawInOrder, compile_law_float, compile_law_vector,
+    exact_div,
 )
+from backend.measure.measured import MeasuredFormula, PointMeasure
 
 from .capacity import (
     OtherCard,
@@ -277,22 +278,6 @@ def _compiledGraph(inputs: tuple[str, ...],
                   "_law_div": exact_div}],
         printer=_ExactPrinter,
         cse=_eachLawInOrder)
-
-
-def _eachLawInOrder(exprs: Sequence[Any]):
-    """Assign every graph expression in order, even an atom or a repeat.
-
-    A CSE graph's later expressions read the variables this gives the earlier
-    ones; unlike a list of independent laws, an expression cannot be deduped
-    away because its variable is itself a fact of the program.
-    """
-    assigned = []
-    out = []
-    for index, expr in enumerate(exprs):
-        variable = sp.Symbol(f"_law{index}")
-        assigned.append((variable, expr))
-        out.append(variable)
-    return assigned, out
 
 
 #: EXPERIMENT (exp/float-projection): read once; the exact program stays
@@ -937,13 +922,14 @@ def _measurePointTables(pending: Any, preparation: Any,
             # The rows are priced on the card they were walked on: the keys
             # read no card (`point_keys` with none) and the points are every
             # card's of `cards`.
-            onCard = replace(preparation, s_verify=k + 1)
+            spec = Speculation(k, count_draft=countDraft)
+            onCard = replace(preparation, s_verify=spec.s_verify)
             for decodeBatch in sorted(wanted):
                 if decodeBatch <= 0:
                     continue
                 at = _lawPoint({}, batch=decodeBatch, context=int(context),
                                outputTokens=outputTokens, prefixCached=0,
-                               verifyWidth=k + 1)
+                               verifyWidth=spec.s_verify)
                 refused = domain.refusals(at) + (
                     draftDomain.refusals(SpeculativeDraft.forward_point(at))
                     if countDraft else [])
@@ -1340,26 +1326,90 @@ def _capacityAt(record: Mapping[str, Any], card: Card, context: int):
         f"the serving law has no capacity fact for {card.sku} at {context}")
 
 
+def _resolveSpeculation(
+    *,
+    verifyWidth: int | None,
+    draftTokens: int | None,
+    acceptanceRate: float,
+    countDraft: bool,
+) -> Speculation:
+    """Resolve one point's `Speculation` from `(verifyWidth, draftTokens)`.
+
+    `verifyWidth` and `draftTokens` describe the same quantity (`s_verify == K + 1`):
+    - both omitted: plain autoregressive decode (`draft_tokens=0`);
+    - only `draftTokens`: `Speculation(draftTokens, acceptanceRate, count_draft=countDraft)`;
+    - only `verifyWidth`: validated `>= 1`, derived via `Speculation.verifying(...)`;
+    - both given: must agree (`int(verifyWidth) == Speculation(draftTokens).s_verify`),
+      else `ValueError`.
+    """
+    if verifyWidth is not None and int(verifyWidth) < 1:
+        raise ValueError(f"verifyWidth must be >= 1, got {verifyWidth}")
+    if verifyWidth is None and draftTokens is None:
+        return Speculation(0, acceptanceRate, count_draft=countDraft)
+    if verifyWidth is None:
+        assert draftTokens is not None
+        return Speculation(draftTokens, acceptanceRate, count_draft=countDraft)
+    if draftTokens is None:
+        return Speculation.verifying(
+            int(verifyWidth), acceptanceRate, count_draft=countDraft)
+    spec = Speculation(draftTokens, acceptanceRate, count_draft=countDraft)
+    if int(verifyWidth) != spec.s_verify:
+        raise ValueError(
+            f"verifyWidth={verifyWidth} contradicts draftTokens={draftTokens} "
+            f"(Speculation({draftTokens}).s_verify == {spec.s_verify})")
+    return spec
+
+
+def _resolveSpeculations(
+    count: int,
+    *,
+    verifyWidth: int | Sequence[int] | None,
+    draftTokens: int | Sequence[int] | None,
+    acceptanceRate: float,
+    countDraft: bool,
+) -> list[Speculation]:
+    if verifyWidth is None:
+        widths: list[int | None] = [None] * count
+    elif isinstance(verifyWidth, int):
+        widths = [verifyWidth] * count
+    elif len(verifyWidth) == count:
+        widths = [int(w) for w in verifyWidth]
+    else:
+        raise ValueError("verifyWidth must name one width per context")
+    if draftTokens is None:
+        drafts: list[int | None] = [None] * count
+    elif isinstance(draftTokens, int):
+        drafts = [draftTokens] * count
+    elif len(draftTokens) == count:
+        drafts = [int(d) for d in draftTokens]
+    else:
+        raise ValueError("draftTokens must name one draft count per context")
+    return [
+        _resolveSpeculation(
+            verifyWidth=w, draftTokens=d,
+            acceptanceRate=acceptanceRate, countDraft=countDraft)
+        for w, d in zip(widths, drafts, strict=True)
+    ]
+
+
 def servingLawPhaseView(record: Mapping[str, Any], name: str, *, batch: int,
                         time: float, context: int, outputTokens: int,
-                        verifyWidth: int, prefixCached: int, draftTokens: int,
-                        acceptanceRate: float, groups: int,
+                        prefixCached: int, speculation: Speculation,
+                        groups: int,
                         num_gpus: int) -> dict[str, Any]:
     phaseBinding = phase_binding(
         phase=name, avg_input_tokens=context,
         avg_output_tokens=outputTokens, s_prefix_cached=prefixCached,
-        s_verify=verifyWidth)
+        s_verify=speculation.s_verify)
     tokensPerStep = float(phaseBinding["tokens_per_step"])
-    if name == "decode" and draftTokens:
+    if name == "decode" and speculation.draft_tokens:
         effectiveTokens, effectiveFormula = step_tokens(
-            "decode", batch, tokensPerStep,
-            Speculation(draftTokens, acceptanceRate))
+            "decode", batch, tokensPerStep, speculation)
     else:
         effectiveTokens = tokensPerStep * batch
         effectiveFormula = {
             "symbolic": (
-                "B × s_query"
-                if name == "prefill" or draftTokens else "B × 1"),
+                "B × s_query" if name == "prefill" else "B × 1"),
             "substituted": f"{batch} × {tokensPerStep:g}",
         }
     phase = {
@@ -1371,9 +1421,9 @@ def servingLawPhaseView(record: Mapping[str, Any], name: str, *, batch: int,
             "effective_tokens_per_step": effectiveTokens,
             "effective_tokens_formula": effectiveFormula,
             "speculative_draft_tokens": (
-                draftTokens if name == "decode" else 0),
+                speculation.draft_tokens if name == "decode" else 0),
             "acceptance_rate": (
-                acceptanceRate if name == "decode" else 1.0),
+                speculation.acceptance_rate if name == "decode" else 1.0),
             "mla_absorbed": bool(
                 record["phases"][name].get("mla_absorbed")),
         },
@@ -1444,10 +1494,8 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                      graphs: Mapping[str, LawGraph], context: int,
                      outputTokens: int, decodeBatch: int | None,
                      prefillBatch: int | None, prefixCached: int,
-                     verifyWidth: int,
-                     draftTokens: int, acceptanceRate: float,
+                     speculation: Speculation,
                      prefillTimes: dict[tuple[int, int, int, int], float],
-                     countDraft: bool = False,
                      floorForms: bool = False) -> dict:
     # The `max` sentinel resolves through the rung like every other max
     # shape (`max_batch_rung`): the point the panels draw is the rung,
@@ -1464,13 +1512,14 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
         graph = graphs[name]
         point = _lawPoint(cardValues, batch=batch, context=context,
                           outputTokens=outputTokens,
-                          prefixCached=prefixCached, verifyWidth=verifyWidth,
-                          draftForwards=Speculation(draftTokens, count_draft=countDraft).draft_forwards)
+                          prefixCached=prefixCached,
+                          verifyWidth=speculation.s_verify,
+                          draftForwards=speculation.draft_forwards)
         _checkPoint(record, name, point,
-                    countDraft=countDraft and name == "decode")
+                    countDraft=speculation.count_draft and name == "decode")
         if name == "prefill":
             key = (int(context), int(prefixCached), prefillB,
-                   int(verifyWidth))
+                   speculation.s_verify)
             if key not in prefillTimes:
                 schedule = PrefillChunkSchedule.materialize(
                     PrefillEndpointGeometry(
@@ -1497,9 +1546,8 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
             t = form.at(*floorCard.floors_s)
         phases[name] = servingLawPhaseView(
             record, name, batch=batch, time=t, context=context,
-            outputTokens=outputTokens, verifyWidth=verifyWidth,
-            prefixCached=int(prefixCached),
-            draftTokens=draftTokens, acceptanceRate=acceptanceRate,
+            outputTokens=outputTokens, prefixCached=int(prefixCached),
+            speculation=speculation,
             groups=groups, num_gpus=num_gpus)
         if name == "decode" and floorForms:
             phases[name]["floors"] = form.to_json()
@@ -1533,7 +1581,7 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                     prefillBatch: int | None = 1,
                     prefixCached: int = 0,
                     verifyWidth: int | None = None,
-                    draftTokens: int = 0,
+                    draftTokens: int | None = None,
                     countDraft: bool = False,
                     acceptanceRate: float = 1.0,
                     comm_latency_us: float, launch_floor_us: float) -> dict:
@@ -1541,12 +1589,14 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
     capacity facts. `card` must walk as the record's walk card does
     (`cardBinding`, the one place a card enters a law). `countDraft` counts
     the draft's K forwards in the step (draft + target); off, the step is the
-    target's verify alone. When `verifyWidth` is omitted, it is derived from
-    `Speculation(draftTokens, acceptanceRate).s_verify` (`K + 1`)."""
-    resolvedVerifyWidth = (
-        Speculation(draftTokens, acceptanceRate).s_verify
-        if verifyWidth is None else verifyWidth)
-    facts = _capacityAt(_capacityRecord(record, countDraft), card, context)
+    target's verify alone. `verifyWidth` and `draftTokens` resolve to a single
+    `Speculation` (omitting either derives it from the other; passing
+    contradictory values raises `ValueError`)."""
+    speculation = _resolveSpeculation(
+        verifyWidth=verifyWidth, draftTokens=draftTokens,
+        acceptanceRate=acceptanceRate, countDraft=countDraft)
+    facts = _capacityAt(
+        _capacityRecord(record, speculation.count_draft), card, context)
     return _servingLawPoint(
         record, facts=facts,
         cardValues=cardBinding(
@@ -1559,9 +1609,7 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                 for name in ("prefill", "decode")},
         context=context, outputTokens=outputTokens, decodeBatch=decodeBatch,
         prefillBatch=prefillBatch, prefixCached=prefixCached,
-        verifyWidth=resolvedVerifyWidth,
-        draftTokens=draftTokens, acceptanceRate=acceptanceRate,
-        countDraft=countDraft, prefillTimes={})
+        speculation=speculation, prefillTimes={})
 
 
 def servingLawCapacityFacts(record: Mapping[str, Any], *, card: Card,
@@ -1583,7 +1631,7 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                      prefillBatches: int | Sequence[int | None] = 1,
                      prefixCached: int | Sequence[int] = 0,
                      verifyWidth: int | Sequence[int] | None = None,
-                     draftTokens: int = 0,
+                     draftTokens: int | Sequence[int] | None = None,
                      countDraft: bool = False,
                      acceptanceRate: float = 1.0,
                      comm_latency_us: float, launch_floor_us: float,
@@ -1618,14 +1666,9 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
         prefixes = list(prefixCached)
     else:
         raise ValueError("prefixCached must name one prefix per context")
-    if verifyWidth is None:
-        widths = [Speculation(draftTokens, acceptanceRate).s_verify] * len(contexts)
-    elif isinstance(verifyWidth, int):
-        widths = [verifyWidth] * len(contexts)
-    elif len(verifyWidth) == len(contexts):
-        widths = list(verifyWidth)
-    else:
-        raise ValueError("verifyWidth must name one width per context")
+    speculations = _resolveSpeculations(
+        len(contexts), verifyWidth=verifyWidth, draftTokens=draftTokens,
+        acceptanceRate=acceptanceRate, countDraft=countDraft)
     graphs = {name: LawGraph.from_json(record["phases"][name]["law"])
               for name in ("prefill", "decode")}
     capacityRecord = _capacityRecord(record, countDraft)
@@ -1649,21 +1692,22 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                               else 1)):
                 continue
             decodeKeys.append((context_index, batch_index))
+            spec = speculations[context_index]
             decodePoints.append(_lawPoint(
                 cardValues,
                 batch=(int(decodeBatch) if decodeBatch is not None
                        else max_batch_rung(facts["max_decode_batch"])),
                 context=int(context), outputTokens=outputTokens,
                 prefixCached=int(prefixes[context_index]),
-                verifyWidth=int(widths[context_index]),
-                draftForwards=Speculation(draftTokens, count_draft=countDraft).draft_forwards))
+                verifyWidth=spec.s_verify,
+                draftForwards=spec.draft_forwards))
     decodeForms = dict(zip(
         decodeKeys,
         graphs["decode"].floorForm_batch(decodePoints, floorCard)
         if decodePoints else (), strict=True))
     for context_index, context in enumerate(contexts):
         prefixCached = int(prefixes[context_index])
-        verifyWidth = int(widths[context_index])
+        spec = speculations[context_index]
         try:
             facts = _capacityAt(capacityRecord, card, int(context))
         except KeyError:
@@ -1690,9 +1734,8 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                     graphs=graphs, context=int(context),
                     outputTokens=outputTokens,
                     decodeBatch=decodeBatch, prefillBatch=prefillBatch,
-                    prefixCached=prefixCached, verifyWidth=verifyWidth,
-                    draftTokens=draftTokens, countDraft=countDraft,
-                    acceptanceRate=acceptanceRate, prefillTimes=prefillTimes,
+                    prefixCached=prefixCached, speculation=spec,
+                    prefillTimes=prefillTimes,
                     floorForms=floorForms,
                     precomputedForm=decodeForms[(context_index, i)])
             except AnotherWalk:

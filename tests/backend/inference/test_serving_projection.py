@@ -83,3 +83,21 @@ def test_only_a_producer_walk_and_precomputed_contexts_are_eligible():
     assert not covers(measurement_scope=object())
     with pytest.raises(ValueError, match="pipeline"):
         request(layout=ParallelConfig(pp=2).to_dict())
+
+
+def test_verify_widths_and_draft_tokens_must_agree():
+    # Consistent pair succeeds and matches omitted draft_tokens.
+    implicit = request(verify_widths=(3, 3))
+    explicit = request(verify_widths=(3, 3), draft_tokens=2)
+    assert (implicit.projection_identity(recordDigest="d").key
+            == explicit.projection_identity(recordDigest="d").key)
+
+    # Contradictory pair is refused.
+    with pytest.raises(ValueError, match="contradicts"):
+        request(verify_widths=(1, 1), draft_tokens=1)
+    with pytest.raises(ValueError, match="contradicts"):
+        request(verify_widths=(1, 2), draft_tokens=1)
+    with pytest.raises(ValueError, match="verify_widths must be >= 1"):
+        request(verify_widths=(0, 1))
+    with pytest.raises(ValueError, match="0 draft tokens"):
+        request(verify_widths=(1, 1), count_draft=True)

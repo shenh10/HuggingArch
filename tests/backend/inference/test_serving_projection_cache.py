@@ -150,7 +150,7 @@ _KEY_CHANGES = [
     {"decode_batches": (1,), "prefill_batches": (2,)},
     {"prefix_tokens": (1,)},
     {"verify_widths": (2,)},
-    {"draft_tokens": 1},
+    {"verify_widths": (2,), "draft_tokens": 1, "count_draft": True},
     {"environment": {
         "avg_output_tokens": 128, "acceptance_rate": 1.0,
         "comm_latency_us": 2.0, "launch_floor_us": 1.0,

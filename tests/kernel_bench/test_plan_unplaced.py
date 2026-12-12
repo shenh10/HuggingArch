@@ -203,9 +203,10 @@ def test_the_queue_carries_structural_records_without_reading_them(tmp_path):
 
 
 def test_coverage_keeps_zero_in_measured_and_details_with_unplaced():
-    from backend.measure.auto_sweep import (MEASURED, MISSING_PROJECTION,
-                                             MISSING_SIGNATURE, PointMeasure,
-                                             MeasuredFormula, ZERO_LAUNCH)
+    from backend.measure.measure_matrix import fold_point
+    from backend.measure.measured import (MEASURED, MISSING_PROJECTION,
+                                          MISSING_SIGNATURE, PointMeasure,
+                                          MeasuredFormula, ZERO_LAUNCH)
     from backend.measure.lookup import Key
 
     key = Key("gemm", '{"m":1}', '{"activation":"bf16"}', "H100-SXM", "decode")
@@ -217,7 +218,8 @@ def test_coverage_keeps_zero_in_measured_and_details_with_unplaced():
         reasons=(ZERO_LAUNCH, MISSING_SIGNATURE, MISSING_PROJECTION, ""),
         formula=MeasuredFormula("T_3*n_3", (True, False, False, False)),
         aggregation_ids=("view", "custom_op", "linear", "linear"))
-    folded = measure.fold(
+    folded = fold_point(
+        measure,
         lambda _key, _context, _label, _read: (1.0, MEASURED, None))
     coverage = folded.track.coverage()
     assert coverage["measured"] == 2
@@ -233,8 +235,8 @@ def test_coverage_keeps_zero_in_measured_and_details_with_unplaced():
 
 
 def test_structured_reasons_are_closed_vocabulary():
-    from backend.measure.auto_sweep import MEASURED, MISSING_SIGNATURE, PointMeasure
-    from backend.measure.auto_sweep import MeasuredFormula
+    from backend.measure.measured import (MEASURED, MISSING_SIGNATURE,
+                                          MeasuredFormula, PointMeasure)
 
     with pytest.raises(ValueError, match="unknown unplaced reason"):
         PointMeasure(

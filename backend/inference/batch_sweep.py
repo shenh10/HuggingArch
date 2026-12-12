@@ -68,9 +68,10 @@ from .row_roofline import (LawBook, RowCard, RowRoofline,
 from .speculative_draft import SpeculativeDraft
 from .chunk_terms import ChunkLaunchTerm, merge_chunk_launch_terms
 
-from backend.measure.auto_sweep import (DECLINED, MEASURED, PIPELINE_STAGE, UNPLACED,
-                                        ZERO_LAUNCH, MeasuredFormula, MeasuredTrack,
-                                        PointMeasure, look_up)
+from backend.measure.auto_sweep import look_up
+from backend.measure.measured import (DECLINED, MEASURED, PIPELINE_STAGE, UNPLACED,
+                                      ZERO_LAUNCH, MeasuredFormula, MeasuredTrack,
+                                      PointMeasure)
 from backend.measure.lookup import Key
 from backend.measure.measure_matrix import MeasureMatrix, MatrixFold
 from backend.measure.scope import NONE as NO_MEASUREMENTS

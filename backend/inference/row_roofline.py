@@ -113,7 +113,7 @@ from backend.arch.eval.dim import point_value, value_of
 from backend.arch.eval.storage import is_expert_axis
 from backend.arch.eval.transforms import Workload
 from backend.arch.law_text import as_written, read_walk_law
-from backend.measure.auto_sweep import compile_law
+from backend.measure.law_compile import compile_law
 from backend.arch.layout.comm_volume import NCCL, algorithms_for
 from .comm_cost import CollectiveSignature, Envelope, Fabric, price_collective
 from .gpu_specs import NoPeakBandwidth, NoPeakForDtype

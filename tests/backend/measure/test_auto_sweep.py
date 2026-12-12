@@ -8,6 +8,9 @@ from dataclasses import replace
 import pytest
 
 from backend.measure import auto_sweep as A
+from backend.measure import law_compile as L
+from backend.measure import measured as M
+from backend.measure.measure_matrix import fold_point
 from backend.measure.lookup import Key
 
 
@@ -21,19 +24,19 @@ class TestMeasuredTrack:
         three rows not measured: the counts add up to the rows the coverage
         leaves out (the page once read "76 / 84 measured; missing 3 ·
         unplaced 2")."""
-        track = A.MeasuredTrack.of(
-            [(A.MEASURED, "a", "")] + [(A.MISSING, "k", "")] * 3
-            + [(A.UNPLACED, "op", "")] * 2)
+        track = M.MeasuredTrack.of(
+            [(M.MEASURED, "a", "")] + [(M.MISSING, "k", "")] * 3
+            + [(M.UNPLACED, "op", "")] * 2)
         cov = track.coverage()
         assert cov["states"] == {"missing": ["k"], "unplaced": ["op"]}
         assert cov["rows_by_state"] == {"missing": 3, "unplaced": 2}
         assert sum(cov["rows_by_state"].values()) == cov["total"] - cov["measured"]
 
     def test_a_total_only_when_every_row_is_measured(self):
-        full = A.MeasuredTrack.of([(A.MEASURED, "a", ""), (A.MEASURED, "z", "")])
+        full = M.MeasuredTrack.of([(M.MEASURED, "a", ""), (M.MEASURED, "z", "")])
         assert full.coverage() == {"measured": 2, "total": 2}
         assert full.with_total(1.0).t_s == 1.0
-        part = A.MeasuredTrack.of([(A.MEASURED, "a", ""), (A.MISSING, "k", "")])
+        part = M.MeasuredTrack.of([(M.MEASURED, "a", ""), (M.MISSING, "k", "")])
         assert part.t_s is None
         assert part.coverage() == {"measured": 1, "total": 2, "states": {"missing": ["k"]},
                                    "rows_by_state": {"missing": 1}}
@@ -41,20 +44,20 @@ class TestMeasuredTrack:
             part.with_total(1.0)
 
     def test_no_rows_is_no_total(self):
-        assert A.MeasuredTrack.of([]).t_s is None
+        assert M.MeasuredTrack.of([]).t_s is None
 
     def test_each_state_is_listed_by_what_names_it(self):
-        t = A.MeasuredTrack.of([
-            (A.MISSING, "k1", ""), (A.AMBIGUOUS, "k2", ""),
-            (A.UNPLACED, "sample", ""), (A.DECLINED, "k3", "u8 has no token"),
-            (A.MISSING, "k1", "")])
+        t = M.MeasuredTrack.of([
+            (M.MISSING, "k1", ""), (M.AMBIGUOUS, "k2", ""),
+            (M.UNPLACED, "sample", ""), (M.DECLINED, "k3", "u8 has no token"),
+            (M.MISSING, "k1", "")])
         assert t.coverage()["states"] == {
             "missing": ["k1"], "ambiguous": ["k2"], "unplaced": ["sample"],
             "declined": [{"key": "k3", "reason": "u8 has no token"}]}
         assert (t.measured_rows, t.total_rows) == (0, 5)
 
     def test_rows_nothing_was_looked_up_for_are_in_no_state(self):
-        t = A.MeasuredTrack.unread(3)
+        t = M.MeasuredTrack.unread(3)
         assert t.coverage() == {"measured": 0, "total": 3}
         assert t.t_s is None
 
@@ -72,35 +75,35 @@ class TestMeasuredTrack:
         verdict all along; nothing added it up, so a total built on
         unchecked numbers read exactly like one built on checked ones.
         """
-        track = A.MeasuredTrack.of(
-            [(A.MEASURED, "a", ""), (A.MEASURED, "b", ""),
-             (A.MISSING, "k", "")], unchecked=1)
+        track = M.MeasuredTrack.of(
+            [(M.MEASURED, "a", ""), (M.MEASURED, "b", ""),
+             (M.MISSING, "k", "")], unchecked=1)
         assert track.coverage() == {
             "measured": 2, "total": 3, "unchecked": 1,
             "states": {"missing": ["k"]}, "rows_by_state": {"missing": 1}}
         # Silent when every measured row was checked: the absence of the
         # key is the ordinary case, not a zero to read past.
-        assert "unchecked" not in A.MeasuredTrack.of(
-            [(A.MEASURED, "a", "")]).coverage()
+        assert "unchecked" not in M.MeasuredTrack.of(
+            [(M.MEASURED, "a", "")]).coverage()
 
     def test_more_unchecked_than_measured_is_refused(self):
         """A row that was not measured has no verdict to be unchecked."""
         with pytest.raises(ValueError, match="has no verdict"):
-            A.MeasuredTrack.of([(A.MISSING, "k", "")], unchecked=1)
+            M.MeasuredTrack.of([(M.MISSING, "k", "")], unchecked=1)
 
     def test_an_unknown_state_is_refused(self):
         with pytest.raises(ValueError, match="unknown coverage state"):
-            A.MeasuredTrack.of([("guessed", "a", "")])
+            M.MeasuredTrack.of([("guessed", "a", "")])
 
 
 class TestSubstitution:
     def test_law_text_at_a_point(self):
-        assert A.evaluate("2*B + Max(B, 3)", {"B": 5}) == 15
-        assert A.evaluate("floor(B/2) + ceiling(B/2)", {"B": 7}) == 7
+        assert L.evaluate("2*B + Max(B, 3)", {"B": 5}) == 15
+        assert L.evaluate("floor(B/2) + ceiling(B/2)", {"B": 7}) == 7
 
     def test_a_symbol_the_point_does_not_bind_raises(self):
         with pytest.raises(ValueError, match="does not bind"):
-            A.evaluate("B*PEAK", {"B": 1})
+            L.evaluate("B*PEAK", {"B": 1})
 
     def test_a_cells_laws_compile_once_in_the_book_that_owns_them(self):
         """Compiled laws belong to the cell that wrote them
@@ -117,28 +120,28 @@ class TestSubstitution:
 
 class TestMeasuredFormula:
     def test_the_formula_binds_launches_and_times_per_term(self):
-        f = A.MeasuredFormula("T_0*n_0 + 2*T_1*n_1", (False, False, True))
+        f = M.MeasuredFormula("T_0*n_0 + 2*T_1*n_1", (False, False, True))
         assert f.at([3, 1, 0], [0.5, 0.25, None]) == pytest.approx(3 * 0.5 + 2 * 0.25)
 
     def test_all_zero_cost_is_zero(self):
-        f = A.MeasuredFormula("0", (True,))
+        f = M.MeasuredFormula("0", (True,))
         assert f.at([0], [None]) == 0.0
 
     def test_exact_until_a_float_enters(self):
         from fractions import Fraction
-        assert A.evaluate("B/3 + B/6", {"B": 2}) == Fraction(1)
-        assert A.evaluate("Piecewise((B, B > 2), (0, True))", {"B": 3}) == 3
+        assert L.evaluate("B/3 + B/6", {"B": 2}) == Fraction(1)
+        assert L.evaluate("Piecewise((B, B > 2), (0, True))", {"B": 3}) == 3
 
 
 class TestPointMeasure:
-    def _measure(self) -> A.PointMeasure:
+    def _measure(self) -> M.PointMeasure:
         keys = (_key("gemm"), None, _key("rmsnorm"), None, None)
-        return A.PointMeasure(
+        return M.PointMeasure(
             keys=keys, launches=(28.0, 1.0, 57.0, 1.0, 1.0),
-            unkeyed=(None, A.MEASURED, None, A.UNPLACED, A.DECLINED),
+            unkeyed=(None, M.MEASURED, None, M.UNPLACED, M.DECLINED),
             labels=("gemm", "sample", "rmsnorm", "custom_op", "embed"),
             reasons=("", "", "", "", "u8 has no corpus token"),
-            formula=A.MeasuredFormula("T_0*n_0 + T_2*n_2 + T_3*n_3 + T_4*n_4",
+            formula=M.MeasuredFormula("T_0*n_0 + T_2*n_2 + T_3*n_3 + T_4*n_4",
                                       (False, True, False, False, False)),
             context={"gpu": "H100-SXM"})
 
@@ -152,26 +155,26 @@ class TestPointMeasure:
 
         def select(key, ctx, label, read):
             seen.append((key.signature, ctx["gpu"]))
-            return ((2e-6, A.MEASURED, {"by": label}) if key.signature == "gemm"
-                    else (None, A.AMBIGUOUS, None))
-        folded = m.fold(select)
+            return ((2e-6, M.MEASURED, {"by": label}) if key.signature == "gemm"
+                    else (None, M.AMBIGUOUS, None))
+        folded = fold_point(m, select)
         track, per_row = folded.track, folded.rows
         assert track.t_s is None
         assert track.coverage() == {"measured": 2, "total": 5, "states": {
-            "ambiguous": [A.key_label(_key("rmsnorm"))], "unplaced": ["custom_op"],
+            "ambiguous": [M.key_label(_key("rmsnorm"))], "unplaced": ["custom_op"],
             "declined": [{"key": "embed", "reason": "u8 has no corpus token"}]},
             "rows_by_state": {"ambiguous": 1, "unplaced": 1, "declined": 1}}
         assert [t for _s, t, _l, _d in per_row] == [pytest.approx(56e-6), 0.0, None, None, None]
-        assert [s for s, *_ in per_row] == [A.MEASURED, A.MEASURED, A.AMBIGUOUS, A.UNPLACED,
-                                           A.DECLINED]
+        assert [s for s, *_ in per_row] == [M.MEASURED, M.MEASURED, M.AMBIGUOUS, M.UNPLACED,
+                                            M.DECLINED]
         assert per_row[0][3] == {"by": "gemm"}
         assert seen == [("gemm", "H100-SXM"), ("rmsnorm", "H100-SXM")]
 
     def test_a_complete_point_has_the_formulas_total(self):
         keys = (_key("gemm"), None)
-        m = A.PointMeasure(keys, (28.0, 1.0), (None, A.MEASURED), ("gemm", "sample"),
-                           ("", ""), A.MeasuredFormula("2*T_0*n_0", (False, True)))
-        folded = m.fold(lambda k, c, label, read: (1e-6, A.MEASURED, None))
+        m = M.PointMeasure(keys, (28.0, 1.0), (None, M.MEASURED), ("gemm", "sample"),
+                           ("", ""), M.MeasuredFormula("2*T_0*n_0", (False, True)))
+        folded = fold_point(m, lambda k, c, label, read: (1e-6, M.MEASURED, None))
         assert folded.track.t_s == pytest.approx(2 * 28e-6)
         assert [t for _s, t, _l, _d in folded.rows] == [pytest.approx(28e-6), 0.0]
 
@@ -179,39 +182,39 @@ class TestPointMeasure:
         # A step of one main row and a draft row run in 3 forwards: the
         # draft's share is the formula's own term, not a re-added sum.
         keys = (_key("main"), _key("draft"))
-        m = A.PointMeasure(keys, (2.0, 1.0), (None, None), ("main", "draft"), ("", ""),
-                           A.MeasuredFormula("T_0*n_0 + 3*T_1*n_1", (False, False)))
-        folded = m.fold(lambda k, c, label, read: (1e-6, A.MEASURED, None))
+        m = M.PointMeasure(keys, (2.0, 1.0), (None, None), ("main", "draft"), ("", ""),
+                           M.MeasuredFormula("T_0*n_0 + 3*T_1*n_1", (False, False)))
+        folded = fold_point(m, lambda k, c, label, read: (1e-6, M.MEASURED, None))
         assert folded.subtotal([1]) == pytest.approx(3e-6)
         assert folded.track.t_s == pytest.approx(5e-6)
-        missing = m.fold(lambda k, c, label, read: (
-            (1e-6, A.MEASURED, None) if label == "draft" else (None, A.MISSING, None)))
+        missing = fold_point(m, lambda k, c, label, read: (
+            (1e-6, M.MEASURED, None) if label == "draft" else (None, M.MISSING, None)))
         assert missing.subtotal([1]) == pytest.approx(3e-6)
         assert missing.subtotal([0, 1]) is None and missing.track.t_s is None
 
     def test_a_selection_must_say_what_it_found(self):
         m = self._measure()
         with pytest.raises(ValueError, match="selection"):
-            m.fold(lambda k, c, label, read: (None, A.MEASURED, None))
+            fold_point(m, lambda k, c, label, read: (None, M.MEASURED, None))
 
     def test_plain_data_round_trip(self):
         m = self._measure()
-        assert A.PointMeasure.from_json(m.to_json()) == m
+        assert M.PointMeasure.from_json(m.to_json()) == m
 
     def test_inconsistent_rows_are_refused(self):
         with pytest.raises(ValueError, match="zero-cost"):
-            A.PointMeasure((None,), (1.0,), (A.UNPLACED,), ("x",), ("",),
-                           A.MeasuredFormula("0", (True,)))
+            M.PointMeasure((None,), (1.0,), (M.UNPLACED,), ("x",), ("",),
+                           M.MeasuredFormula("0", (True,)))
         with pytest.raises(ValueError, match="a key, or a state"):
-            A.PointMeasure((_key("gemm"),), (1.0,), (A.UNPLACED,), ("x",), ("",),
-                           A.MeasuredFormula("T_0*n_0", (False,)))
+            M.PointMeasure((_key("gemm"),), (1.0,), (M.UNPLACED,), ("x",), ("",),
+                           M.MeasuredFormula("T_0*n_0", (False,)))
 
 
 def test_sweep_keys_are_the_union_in_order():
-    a = A.PointMeasure((_key("a"), _key("b")), (1.0, 1.0), (None, None), ("a", "b"),
-                       ("", ""), A.MeasuredFormula("T_0*n_0 + T_1*n_1", (False, False)))
-    b = A.PointMeasure((_key("b"), _key("c")), (1.0, 1.0), (None, None), ("b", "c"),
-                       ("", ""), A.MeasuredFormula("T_0*n_0 + T_1*n_1", (False, False)))
+    a = M.PointMeasure((_key("a"), _key("b")), (1.0, 1.0), (None, None), ("a", "b"),
+                       ("", ""), M.MeasuredFormula("T_0*n_0 + T_1*n_1", (False, False)))
+    b = M.PointMeasure((_key("b"), _key("c")), (1.0, 1.0), (None, None), ("b", "c"),
+                       ("", ""), M.MeasuredFormula("T_0*n_0 + T_1*n_1", (False, False)))
     assert A.sweep_keys([a, b]) == [_key("a"), _key("b"), _key("c")]
 
 
@@ -234,7 +237,7 @@ def test_the_partial_swaps_each_measured_term_s_sol_for_its_measurement():
     """`Folded.partial`: the SOL total with each measured term's weighted
     SOL swapped for its measured share; a measure that states no SOL for
     a measured term (a pool point) leaves the blend to its reader."""
-    from backend.measure.auto_sweep import Folded, MeasuredFormula, PointMeasure
+    from backend.measure.measured import Folded, MeasuredFormula, PointMeasure
     from backend.measure.lookup import Key
     key = Key("gemm", "{}", "{}", "H100", "decode")
     measure = PointMeasure(

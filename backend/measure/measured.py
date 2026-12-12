@@ -1,27 +1,18 @@
-"""Measured coverage vocabulary, law compilation/evaluation, and formula folds.
+"""Measured coverage vocabulary, point-measure records, and formula folds.
 
 Shared primitives depended on by both `measure_matrix` (record-level matrix
-folds) and `auto_sweep` (the sweep engine and `PointMeasure`). Placing them
-here keeps the package strictly layered:
-`lookup` -> `measured` -> `measure_matrix` -> `auto_sweep`.
+folds) and `auto_sweep` (the sweep engine). Placing them here keeps the
+package strictly layered as a DAG:
+`{lookup, law_compile} -> measured -> {measure_matrix, auto_sweep}`.
 """
 from __future__ import annotations
 
 from collections.abc import Mapping as ABCMapping
 from dataclasses import dataclass, replace
-from fractions import Fraction
-from functools import lru_cache
-import inspect
-import math
-import re
-from typing import (Any, Callable, ClassVar, Dict, Iterable,
+from typing import (Any, Dict, Iterable,
                     List, Mapping, Optional, Sequence, Tuple)
 
-import sympy as sp
-from sympy.printing.lambdarepr import LambdaPrinter
-
-from backend.arch.law_text import read_walk_law
-
+from .law_compile import evaluate
 from .lookup import Key
 
 # ---------------------------------------------------------------------------
@@ -200,239 +191,6 @@ class MeasuredTrack:
 
 
 # ---------------------------------------------------------------------------
-# Substitution: law text at a point.
-# ---------------------------------------------------------------------------
-
-
-class _ExactPrinter(LambdaPrinter):
-    """Prints a law's rationals as `Fraction`s, so a compiled law adds and
-    floors exactly and turns into a float only where a float value (a card's
-    rate, a measured time) enters it. Terms print in the order the
-    expression holds them (`order="none"`): an exact sum is the same sum in
-    any order, and sorting them for print costs more than the rest of the
-    compile."""
-
-    _default_settings: ClassVar[dict] = {**LambdaPrinter._default_settings, "order": "none"}
-
-    def _print_Rational(self, expr: sp.Rational) -> str:
-        return f"Fraction({expr.p}, {expr.q})"
-
-    def _print_Cases(self, expr: Any) -> str:
-        # Only the case the point selects is evaluated: the other may
-        # divide by what is zero there (`dim.ratio`).
-        condition, then, otherwise = expr.args
-        return (f"(({self._print(then)}) if ({self._print(condition)}) "
-                f"else ({self._print(otherwise)}))")
-
-    def _print_Quotient(self, expr: Any) -> str:
-        # The quotient is taken only where its divisor is not zero.
-        condition, empty, part, whole = expr.args
-        return (f"(({self._print(empty)}) if ({self._print(condition)}) "
-                f"else (_law_div({self._print(part)}, "
-                f"{self._print(whole)})))")
-
-
-def _each_law_once(exprs: Sequence[Any]
-                   ) -> Tuple[List[Tuple[sp.Symbol, Any]], List[Any]]:
-    """The laws of one compiled list, each computed once (`lambdify`'s
-    `cse` hook): a law is its own variable, and a later law that holds an
-    earlier one whole — a row's step time holds its FLOPs and bytes — reads
-    that variable rather than printing and computing it again. Only whole
-    laws of the list are named, never a part of one: each is computed
-    anyway, in the list's order, so no part of a case is computed where
-    the case does not select it (`_print_Cases`)."""
-    named: Dict[Any, sp.Symbol] = {}
-    assigned: List[Tuple[sp.Symbol, Any]] = []
-    out: List[Any] = []
-    # Rebuilt as written: a `Max` of a variable is not compared again. One
-    # context for the list: entering and leaving `evaluate(False)` clears
-    # SymPy's cache each time.
-    with sp.evaluate(False):
-        for i, expr in enumerate(exprs):
-            if not isinstance(expr, sp.Basic) or expr.is_Atom:
-                out.append(expr)
-                continue
-            if expr in named:
-                out.append(named[expr])
-                continue
-            variable = sp.Symbol(f"_law{i}")
-            if named:
-                expr = expr.xreplace(named)
-            assigned.append((variable, expr))
-            named[expr] = variable
-            out.append(variable)
-    return assigned, out
-
-
-def compile_law(exprs: Sequence[Any], names: Tuple[str, ...]
-                ) -> Callable[..., Any]:
-    """Laws compiled over `names`, in that order, exactly (`_ExactPrinter`):
-    one function returning their values in order — every point of a sweep
-    substituting into it. A name a law reads that is not in `names`
-    raises."""
-    by_name = {sym.name: sym for expr in exprs for sym in expr.free_symbols}
-    stray = sorted(set(by_name) - set(names))
-    if stray:
-        raise ValueError(f"laws read {stray}, which the point does not bind "
-                         f"(it binds {sorted(names)})")
-    return sp.lambdify([by_name.get(n, sp.Symbol(n)) for n in names],
-                       list(exprs),
-                       modules=[{"math": math, "Fraction": Fraction,
-                                 "_law_div": exact_div}],
-                       printer=_ExactPrinter,
-                       cse=_each_law_once)
-
-
-class _FloatPrinter(_ExactPrinter):
-    """EXPERIMENT (exp/float-projection): the same law graph, evaluated in
-    machine floats — a rational prints as one division, `_law_div` is the
-    plain `/`. Only `_print_Rational` changes: `Cases`/`Quotient` keep their
-    select-only-the-taken-arm shape (that is semantics, not precision)."""
-
-    def _print_Rational(self, expr: sp.Rational) -> str:
-        return f"({expr.p}/{expr.q})"
-
-
-def _eachLawInOrder(exprs: Sequence[Any]
-                    ) -> Tuple[List[Tuple[sp.Symbol, Any]], List[Any]]:
-    """Like `_each_law_once`, but every expression is assigned (even a repeat
-    or an atom), because a CSE graph's later expressions read the variables
-    the earlier ones define."""
-    assigned: List[Tuple[sp.Symbol, Any]] = []
-    out: List[Any] = []
-    for index, expr in enumerate(exprs):
-        variable = sp.Symbol(f"_law{index}")
-        assigned.append((variable, expr))
-        out.append(variable)
-    return assigned, out
-
-
-def compile_law_float(exprs: Sequence[Any], names: Tuple[str, ...]
-                      ) -> Callable[..., Any]:
-    """EXPERIMENT: `compile_law`'s float twin — same graph, same names,
-    float arithmetic. For measuring the projection's exact-arithmetic cost,
-    not for shipping."""
-    by_name = {sym.name: sym for expr in exprs for sym in expr.free_symbols}
-    return sp.lambdify([by_name.get(n, sp.Symbol(n)) for n in names],
-                       list(exprs),
-                       modules=[{"math": math, "_law_div": lambda a, b: a / b}],
-                       printer=_FloatPrinter,
-                       cse=_eachLawInOrder)
-
-
-class _VectorPrinter(_FloatPrinter):
-    """The same law graph, printed for numpy: every input may be an array.
-    `Cases` becomes `np.where` (both arms evaluate, the unselected one's
-    inf/nan is discarded), `Quotient` the same; `Max`/`Min`, `Piecewise` and
-    the logic connectives print as numpy's element-wise forms, since Python's
-    `max`/`and` ask an array for one truth value; `math.*` resolves to
-    numpy's functions of the same names (`compile_law_vector`)."""
-
-    def _print_Cases(self, expr: Any) -> str:
-        condition, then, otherwise = expr.args
-        return (f"np.where({self._print(condition)}, {self._print(then)}, "
-                f"{self._print(otherwise)})")
-
-    def _print_Quotient(self, expr: Any) -> str:
-        condition, empty, part, whole = expr.args
-        return (f"np.where({self._print(condition)}, {self._print(empty)}, "
-                f"({self._print(part)}) / ({self._print(whole)}))")
-
-    def _print_Piecewise(self, expr: Any) -> str:
-        # The pieces in order, the first true one taken: a fold of
-        # `np.where` from the last piece in. A final piece is its own
-        # default; with no `True` piece the uncovered points are nan.
-        pieces = list(expr.args)
-        last_value, last_condition = pieces[-1]
-        out = (self._print(last_value) if last_condition == sp.true
-               else f"np.where({self._print(last_condition)}, "
-                    f"{self._print(last_value)}, np.nan)")
-        for value, condition in reversed(pieces[:-1]):
-            out = (f"np.where({self._print(condition)}, "
-                   f"{self._print(value)}, {out})")
-        return out
-
-    def _elementwise(self, func: str, args: Sequence[Any]) -> str:
-        printed = [self._print(arg) for arg in args]
-        out = printed[0]
-        for arg in printed[1:]:
-            out = f"{func}({out}, {arg})"
-        return out
-
-    def _print_Max(self, expr: Any) -> str:
-        return self._elementwise("np.maximum", expr.args)
-
-    def _print_Min(self, expr: Any) -> str:
-        return self._elementwise("np.minimum", expr.args)
-
-    def _print_And(self, expr: Any) -> str:
-        return self._elementwise("np.logical_and", expr.args)
-
-    def _print_Or(self, expr: Any) -> str:
-        return self._elementwise("np.logical_or", expr.args)
-
-    def _print_Not(self, expr: Any) -> str:
-        return f"np.logical_not({self._print(expr.args[0])})"
-
-
-def compile_law_vector(exprs: Sequence[Any], names: Tuple[str, ...]
-                       ) -> Callable[..., Any]:
-    """A law compiled for numpy arrays: the same graph, but every input
-    may be an array and every output is an array of the broadcast shape.
-    Both arms of a `Cases` evaluate (the unselected one's inf/nan is
-    discarded by `np.where`); callers suppress the divide warnings."""
-    import numpy as np
-    by_name = {sym.name: sym for expr in exprs for sym in expr.free_symbols}
-    program = sp.lambdify([by_name.get(n, sp.Symbol(n)) for n in names],
-                          list(exprs),
-                          modules=[{"np": np, "math": np,
-                                    "_law_div": lambda a, b: a / b}],
-                          printer=_VectorPrinter,
-                          cse=_eachLawInOrder)
-    # A construct `_VectorPrinter` does not print element-wise falls back to
-    # Python's, which asks a whole array for one truth value: refused here,
-    # where the law is compiled, not where a batch first reaches it.
-    scalar = _SCALAR_ONLY.search(inspect.getsource(program))
-    if scalar:
-        raise ValueError(f"a law prints {scalar.group(0)!r}, which is not "
-                         "element-wise: `_VectorPrinter` needs its numpy form")
-    return program
-
-
-#: Python constructs that read one truth value or compare whole operands.
-_SCALAR_ONLY = re.compile(r"\b(?:if|else|and|or|not)\b|\b(?:max|min)\(")
-
-
-def exact_div(part: Any, whole: Any) -> Any:
-    """A quotient of two whole numbers stays exact in compiled law text.
-
-    Python's ``/`` always makes a float, even for ``int / int``; a law's
-    `Quotient` is exact until a card's float rate enters it, like every other
-    rational in the law language.
-    """
-    if isinstance(part, int) and isinstance(whole, int):
-        return Fraction(part, whole)
-    return part / whole
-
-
-# Compatibility for readers that learned the runtime helper by its old name.
-_exact_div = exact_div
-
-
-@lru_cache(maxsize=8)
-def _compiled_law(text: str, names: Tuple[str, ...]) -> Any:
-    return compile_law([read_walk_law(text)], names)
-
-
-def evaluate(text: str, binding: Mapping[str, Any]) -> Any:
-    """Law `text` at a point: every symbol it reads bound by `binding`
-    (name → number). Exact where no float enters."""
-    names = tuple(sorted(binding))
-    return _compiled_law(str(text), names)(
-        *(binding[n] for n in names))[0]
-
-
-# ---------------------------------------------------------------------------
 # The measured side.
 # ---------------------------------------------------------------------------
 
@@ -476,6 +234,177 @@ class MeasuredFormula:
         if not isinstance(times, ABCMapping):
             times = {f"T_{i}": times[:, i] for i in range(count)}
         return evaluate(self.text, {**launches, **times})
+
+
+@dataclass(frozen=True)
+class PointMeasure:
+    """One phase of one point before measurement — plain data a worker hands
+    back: per row its lookup key (None when it has none), its launches per
+    step, and what it is when it is not looked up (`measured` for a zero-cost
+    row, `unplaced` / `declined` for a row with no key, with `labels` /
+    `reasons` saying which); the phase's formula; and what the selection of a
+    measured row reads (`context`: the strategy, the framework, the card —
+    the estimator's, opaque here).
+
+    Folding a single `PointMeasure` over a selection lives in
+    `measure_matrix.fold_point` / `MeasureMatrix.fold_one`.
+    """
+
+    keys: Tuple[Optional[Key], ...]
+    launches: Tuple[float, ...]
+    unkeyed: Tuple[Optional[str], ...]
+    labels: Tuple[str, ...]
+    reasons: Tuple[str, ...]
+    formula: MeasuredFormula
+    context: Any = None
+    #: What the selection reads of each row beside its key (the estimator's,
+    #: opaque here; plain data), or empty when it reads nothing.
+    inputs: Tuple[Any, ...] = ()
+    #: Per-row selection contexts. Empty uses `context` for every row; a
+    #: chunk fold retains an unsafe duplicate-key group whose contexts differ.
+    contexts: Tuple[Any, ...] = ()
+    #: The per-op row's aggregation id, kept parallel to every other row field.
+    #: Empty means an older serialized measure; it has no structured details.
+    aggregation_ids: Tuple[str, ...] = ()
+    #: Each term's SOL time at the point — one occurrence, before the
+    #: formula's weight, the leaf the SOL total adds (`StepSum.total` over
+    #: `t_op`) — or None where the producer has none (a pipeline stage not
+    #: walked here). Empty when the producer states none: a pool point,
+    #: whose SOL is a function of the floors its reader picks
+    #: (`row_roofline.FloorForm.terms_at`).
+    sol: Tuple[Optional[float], ...] = ()
+
+    def __post_init__(self) -> None:
+        n = len(self.keys)
+        if self.inputs and len(self.inputs) != n:
+            raise ValueError("a point measure states every field once per row")
+        if self.contexts and len(self.contexts) != n:
+            raise ValueError("a point measure states every field once per row")
+        if not (len(self.launches) == len(self.unkeyed) == len(self.labels)
+                == len(self.reasons) == len(self.formula.zero_cost) == n):
+            raise ValueError("a point measure states every field once per row")
+        if self.aggregation_ids and len(self.aggregation_ids) != n:
+            raise ValueError("a point measure states every field once per row")
+        if self.sol and len(self.sol) != n:
+            raise ValueError("a point measure states every field once per row")
+        for k, u, z in zip(self.keys, self.unkeyed, self.formula.zero_cost, strict=True):
+            if z and u != MEASURED:
+                raise ValueError("a zero-cost row is measured at 0")
+            if not z and (k is None) == (u is None):
+                raise ValueError("a row has a key, or a state saying why it has none")
+        for _key, state, reason, zero in zip(
+                self.keys, self.unkeyed, self.reasons,
+                self.formula.zero_cost, strict=True):
+            structured = bool(self.aggregation_ids)
+            if zero and reason not in (*(("",) if not structured else ()),
+                                       ZERO_LAUNCH):
+                raise ValueError("a zero-cost row says why it was measured at 0")
+            if (state == UNPLACED
+                    and reason not in (*(("",) if not structured else ()),
+                                       *UNPLACED_REASONS)):
+                raise ValueError(
+                    f"unknown unplaced reason {reason!r}; one of {UNPLACED_REASONS}")
+
+    def key_set(self) -> List[Key]:
+        """The keys this point looks up."""
+        return [k for k, z in zip(self.keys, self.formula.zero_cost, strict=True)
+                if k is not None and not z]
+
+    def to_json(self) -> Dict[str, Any]:
+        """Plain data, compact: every string (key fields, labels) once in a
+        table, each key and label an index into it — a point's keys repeat
+        their card, phase and dtype environment on every row."""
+        table: Dict[str, int] = {}
+
+        def ix(text: str) -> int:
+            return table.setdefault(text, len(table))
+        return {"strings": None,  # filled below, after every index is taken
+                "keys": [[ix(f) for f in k] if k is not None else None for k in self.keys],
+                "labels": [ix(label) for label in self.labels],
+                "launches": list(self.launches), "unkeyed": list(self.unkeyed),
+                "reasons": list(self.reasons),
+                **({"aggregation_ids": list(self.aggregation_ids)}
+                   if self.aggregation_ids else {}),
+                "zero_cost": list(self.formula.zero_cost),
+                "formula": self.formula.text, "context": self.context,
+                "inputs": list(self.inputs),
+                **({"contexts": list(self.contexts)}
+                   if self.contexts else {}),
+                **({"sol": list(self.sol)} if self.sol else {})} | {"strings": list(table)}
+
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> "PointMeasure":
+        strings = d["strings"]
+        return cls(tuple(Key(*(strings[i] for i in k)) if k is not None else None
+                         for k in d["keys"]),
+                   tuple(float(n) for n in d["launches"]), tuple(d["unkeyed"]),
+                   tuple(strings[i] for i in d["labels"]), tuple(d["reasons"]),
+                   MeasuredFormula(d["formula"], tuple(d["zero_cost"])),
+                   d.get("context"), tuple(d.get("inputs") or ()),
+                   tuple(d.get("contexts") or ()),
+                   tuple(d.get("aggregation_ids") or ()),
+                   tuple(None if v is None else float(v)
+                         for v in d.get("sol") or ()))
+
+
+@dataclass(frozen=True)
+class Folded:
+    """A point measure at one point: per term `(state, measured time per
+    step or None, label, detail)` — `detail` the selection's word on a
+    measured row, the reason on a declined one — and the totals the one
+    formula gives: the whole (`track`) and any part (`subtotal`)."""
+
+    measure: PointMeasure
+    rows: Tuple[Tuple[str, Optional[float], str, Any], ...]
+    times: Tuple[Optional[float], ...]
+
+    @property
+    def track(self) -> MeasuredTrack:
+        """The coverage of every term, and the formula's total at full
+        coverage."""
+        # The verdict rides in the selection's badge, which is where the
+        # row's own `cross_check` arrives (`op_calibration`'s measured
+        # badge). A measured row with no badge is one nothing was looked up
+        # for — a zero-cost term — and has nothing to be unchecked.
+        unchecked = sum(
+            1 for state, _t, _label, detail in self.rows
+            if state == MEASURED and isinstance(detail, dict)
+            and ((detail.get("source_badge") or {}).get("cross_check")
+                 or "passed") != "passed")
+        track = MeasuredTrack.of(
+            ((state, label, detail if state in (DECLINED, UNPLACED) else "")
+             for state, _t, label, detail in self.rows),
+            unchecked=unchecked,
+            aggregation_ids=self.measure.aggregation_ids)
+        if not track.complete:
+            return track
+        return track.with_total(self.measure.formula.at(self.measure.launches, self.times))
+
+    @property
+    def measured_terms(self) -> Tuple[int, ...]:
+        """The terms with a measured time (a zero-cost term among them)."""
+        return tuple(k for k, row in enumerate(self.rows) if row[0] == MEASURED)
+
+    @property
+    def measured_part_s(self) -> float:
+        """The formula's share of the measured terms: what the partial
+        track puts in place of their SOL."""
+        return self.measure.formula.at(self.measure.launches, self.times,
+                                       self.measured_terms)
+
+    def partial(self, t_sol: Optional[float]) -> Optional[Dict[str, float]]:
+        """The partial track off the measure's own SOL leaves
+        (`partial_of`)."""
+        return partial_of(self.measure.formula, self.measured_terms,
+                          self.measured_part_s, self.measure.sol, t_sol)
+
+    def subtotal(self, terms: Iterable[int]) -> Optional[float]:
+        """The formula's share of `terms` — a draft's forwards, a module's
+        subtree — only when every one of them is measured; else None."""
+        terms = list(terms)
+        if not terms or any(self.rows[k][0] != MEASURED for k in terms):
+            return None
+        return self.measure.formula.at(self.measure.launches, self.times, terms)
 
 
 def blend(t_sol: float, sol_measured: float, measured_part_s: float

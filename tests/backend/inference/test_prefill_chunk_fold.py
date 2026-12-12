@@ -7,7 +7,8 @@ import pytest
 
 from backend.inference.batch_sweep import apply_measured, fold_chunk_point_measures
 from backend.inference.phases import phase_binding
-from backend.measure.auto_sweep import MEASURED, MISSING, MeasuredFormula, PointMeasure
+from backend.measure.measure_matrix import fold_point
+from backend.measure.measured import MEASURED, MISSING, MeasuredFormula, PointMeasure
 from backend.measure.lookup import Key
 
 
@@ -41,7 +42,7 @@ def _chunk_measure(
 
 
 def measure_formula(text):
-    from backend.measure.auto_sweep import MeasuredFormula
+    from backend.measure.measured import MeasuredFormula
     return MeasuredFormula(text, (False, False))
 
 
@@ -93,7 +94,7 @@ def test_an_endpoint_is_the_sum_of_its_chunk_point_measures():
         measure.keys[2]: 0.005,
         measure.keys[3]: 0.007,
     }
-    folded = measure.fold(_select(times))
+    folded = fold_point(measure, _select(times))
     assert folded.track.t_s == pytest.approx(
         18 * 0.002 + 4 * (0.003 + 0.005 + 0.007))
     # The old endpoint-sized cell is not one of the requested keys.
@@ -109,7 +110,7 @@ def test_one_missing_context_key_makes_the_whole_endpoint_incomplete():
         measure.keys[1]: 0.003,
         measure.keys[3]: 0.007,
     }
-    folded = measure.fold(_select(times))
+    folded = fold_point(measure, _select(times))
     assert folded.track.t_s is None
     coverage = folded.track.coverage()
     assert coverage["measured"] == 3
@@ -127,7 +128,7 @@ def test_one_graph_row_owns_all_of_its_chunk_terms():
             {"uid": "token"}, {"uid": "attention"}],
         "phases": {"prefill": {}},
     }
-    folded = measure.fold(_select(times))
+    folded = fold_point(measure, _select(times))
     apply_measured(point, {"prefill": {**endpoint, "phase": "prefill"}},
                    {"prefill": folded})
     token, attention = point["per_op_timing"]
@@ -258,7 +259,7 @@ def _assert_projected_context_keys_merge_as_launch_counts(
     assert by_shape == expected_counts
     times = {key: 0.003 if key.shape_json == keys[-1][1] else 0.002
              for key in measure.keys}
-    folded = measure.fold(_select(times)).track
+    folded = fold_point(measure, _select(times)).track
     assert folded.t_s == pytest.approx(sum(
         launch * times[key] for key, launch in zip(
             measure.keys, measure.launches, strict=True)))

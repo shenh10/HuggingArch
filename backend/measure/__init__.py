@@ -30,11 +30,14 @@ the results are kept in:
   pool.py     the persistent process pool the heavy work runs on: one job
               (`submit`, the server's requests) or a sweep's cells in order
               (`run_parallel`, `map_cells`).
+  law_compile.py  symbolic law compilation and evaluation (`compile_law`,
+              `compile_law_float`, `compile_law_vector`, `exact_div`,
+              `evaluate`).
   measured.py the shared measured primitives: coverage state vocabulary
-              (`STATES`), `MeasuredTrack`, law compilation and `evaluate`,
-              `MeasuredFormula`, `blend`, `partial_of`, and `key_label`.
+              (`STATES`), `MeasuredTrack`, `MeasuredFormula`, `PointMeasure`,
+              `Folded`, `blend`, `partial_of`, and `key_label`.
   measure_matrix.py  record-level matrix folds over measured terms
-              (`MeasureMatrix`, `MatrixFold`, `stored_key`, `stored_context`).
+              (`MeasureMatrix`, `MatrixFold`, `fold_point`, `stored_key`, `stored_context`).
   auto_sweep.py  the sweep engine: one walk per cell, substitution per
               point, the union of every point's keys looked up once, and the
               all-or-nothing measured track with its coverage

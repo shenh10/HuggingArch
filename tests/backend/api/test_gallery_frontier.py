@@ -16,7 +16,7 @@ import pytest
 import backend.api.gallery_frontier as f
 from backend.code_trace.provider import recording
 from backend.measure.measure_matrix import MeasureMatrix
-from backend.measure.auto_sweep import MeasuredFormula, PointMeasure
+from backend.measure.measured import MeasuredFormula, PointMeasure
 from backend.measure.lookup import Key
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.row_roofline import FloorForm, FloorTerm

@@ -400,7 +400,7 @@ class TestMeasuredTermIndex(unittest.TestCase):
 
     class _Folded:
         def __init__(self, n):
-            from backend.measure.auto_sweep import MEASURED
+            from backend.measure.measured import MEASURED
             self.rows = tuple((MEASURED, 1.0, f"k{i}", None) for i in range(n))
             self.asked = []
 

@@ -31,8 +31,8 @@ from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
 from backend.inference.framework_bindings import DEFAULT_FRAMEWORK
 from backend.inference.benchmark_identity import MatrixShard
 from backend.inference.op_signatures import get_signature
-from backend.measure.auto_sweep import (DECLINED_REASON, MISSING_PROJECTION,
-                                        MISSING_SIGNATURE, ZERO_LAUNCH)
+from backend.measure.measured import (DECLINED_REASON, MISSING_PROJECTION,
+                                      MISSING_SIGNATURE, ZERO_LAUNCH)
 
 from .providers import served_kv_block_sizes
 

@@ -565,7 +565,7 @@ class TestThePlanCoversScalingSpeculation(unittest.TestCase):
             ROUTINE_BATCH_GRID, ROUTINE_OUTPUT_TOKENS,
             SPEC_ACCEPTANCE_DEFAULT, SPEC_DRAFT_TOKENS,
         )
-        from backend.measure.auto_sweep import PointMeasure
+        from backend.measure.measured import PointMeasure
         from kernel_bench.sweep import build_sweep_jobs
         cls.demand: Dict[str, Set[Tuple[str, ...]]] = {}
         for k in (0, *SPEC_DRAFT_TOKENS):

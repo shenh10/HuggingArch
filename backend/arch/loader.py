@@ -23,13 +23,14 @@ import threading
 import weakref
 from dataclasses import dataclass
 from pathlib import Path
-from typing import (Any, Dict, FrozenSet, List, Optional, Sequence, Tuple,
-                    TYPE_CHECKING)
+from typing import (Any, Callable, Dict, FrozenSet, List, Optional, Sequence,
+                    Tuple, TYPE_CHECKING, TypeVar)
 
 if TYPE_CHECKING:
     from backend.hf.header import SafetensorsHeader
 
 logger = logging.getLogger(__name__)
+_T = TypeVar("_T")
 
 
 class SpecLoadError(RuntimeError):
@@ -1083,13 +1084,29 @@ class SpecLoader:
         too (library components never reference drafts), and the spec's
         component closure does not hold it: nothing in the prefill graph
         calls it."""
-        found = self._component_lib.get(name)
-        if found is not None:
-            return found
-        document = self._documents.get(spec_name)
-        if document is not None and name in document.drafts:
-            return self._draft_lib.get(name)
-        return None
+        with self._mutation_lock:
+            found = self._component_lib.get(name)
+            if found is not None:
+                return found
+            document = self._documents.get(spec_name)
+            if document is not None and name in document.drafts:
+                return self._draft_lib.get(name)
+            return None
+
+    def current_revision(self) -> int:
+        """Committed mutation revision of this loader, read under `_mutation_lock`."""
+        with self._mutation_lock:
+            return self.revision
+
+    def snapshot_read(self, reader: Callable[[], _T]) -> Tuple[int, _T]:
+        """Evaluate `reader()` under `_mutation_lock` and return `(revision, value)`.
+
+        Guarantees `reader()` observes a committed loader state (never an
+        in-flight or rolled-back overlay/spec load) paired with the exact
+        `revision` at which the read occurred.
+        """
+        with self._mutation_lock:
+            return self.revision, reader()
 
     def _check_role_propagation_in_components(self) -> None:
         """Warn when a wrapper component invokes another component with
@@ -1370,10 +1387,10 @@ class SpecLoader:
                 raise
             finally:
                 self._deactivate_drafts(promoted)
-        spec.source_path = path
-        spec.unresolved_note = _extract_unresolved_note(source_text)
-        self._documents[spec.name] = document
-        return spec
+            spec.source_path = path
+            spec.unresolved_note = _extract_unresolved_note(source_text)
+            self._documents[spec.name] = document
+            return spec
 
     def _restore_dim_layers(self, before: Dict[str, int]) -> None:
         """Put the `dim_symbols` layers back as `before` had them: withdraw
@@ -1963,20 +1980,30 @@ class SpecLoader:
         """
         if not CACHE_DIR.is_dir():
             return
-        for sub in CACHE_DIR.iterdir():
-            spec_path = sub / "spec.yaml"
-            if not spec_path.is_file():
-                continue
-            try:
-                spec = self.load_model_spec(str(spec_path))
-                if spec:
-                    self._specs[spec.name] = spec
-                    self._custom_dir_to_spec[sub.name] = spec.name
-            except (OSError, yaml.YAMLError, ValueError, SpecLoadError) as e:
-                logger.warning(f"Failed to load custom spec {spec_path}: {e}")
-        # Runtime add: a custom id colliding with a shared one keeps shared
-        # (contract E) and must never raise — this runs on every match().
-        self._build_id_index(strict=False)
+        with self._mutation_lock:
+            changed = False
+            for sub in CACHE_DIR.iterdir():
+                spec_path = sub / "spec.yaml"
+                if not spec_path.is_file():
+                    continue
+                try:
+                    prev_docs = dict(self._documents)
+                    spec = self.load_model_spec(str(spec_path))
+                    if spec:
+                        prev_spec = self._specs.get(spec.name)
+                        prev_doc = prev_docs.get(spec.name)
+                        new_doc = self._documents.get(spec.name)
+                        if prev_spec != spec or prev_doc != new_doc:
+                            changed = True
+                        self._specs[spec.name] = spec
+                        self._custom_dir_to_spec[sub.name] = spec.name
+                except (OSError, yaml.YAMLError, ValueError, SpecLoadError) as e:
+                    logger.warning(f"Failed to load custom spec {spec_path}: {e}")
+            # Runtime add: a custom id colliding with a shared one keeps shared
+            # (contract E) and must never raise — this runs on every match().
+            self._build_id_index(strict=False)
+            if changed:
+                self.revision += 1
 
     def _spec_by_model_id(self, model_id: str) -> Optional[ArchSpec]:
         """The spec a `custom:<dir>` pin or a registered `match.model_id`

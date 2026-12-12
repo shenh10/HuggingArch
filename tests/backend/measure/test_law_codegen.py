@@ -6,7 +6,7 @@ from fractions import Fraction
 import pytest
 
 from backend.arch.law_text import read_walk_law
-from backend.measure.auto_sweep import evaluate
+from backend.measure.law_compile import evaluate
 
 
 def test_rationals_stay_exact_until_a_float_enters():

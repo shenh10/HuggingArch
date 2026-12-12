@@ -63,8 +63,8 @@ from .op_calibration import (
     PhysicalKey,
 )
 import sympy as sp
-from backend.measure.auto_sweep import (DECLINED_REASON, MISSING_PROJECTION,
-                                         MISSING_SIGNATURE, ZERO_LAUNCH)
+from backend.measure.measured import (DECLINED_REASON, MISSING_PROJECTION,
+                                      MISSING_SIGNATURE, ZERO_LAUNCH)
 
 
 # ---------------------------------------------------------------------------

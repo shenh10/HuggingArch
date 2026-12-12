@@ -12,6 +12,7 @@ from backend.measure.cache import (
     private_copy,
 )
 from backend.inference.card import Card
+from backend.inference.phases import Speculation
 from backend.inference.sol_data import (
     ServingWalkFacts,
     ServingWalkKey,
@@ -126,7 +127,7 @@ class PublicServingLawRequest:
     prefix_tokens: tuple[int, ...]
     verify_widths: tuple[int, ...]
     measurement_scope: Any = NONE
-    draft_tokens: int = 0
+    draft_tokens: int | None = None
     #: Count the draft's K forwards in the step (draft + target); off, the
     #: step is the target's verify alone (`sol_law.servingLawPoints`).
     count_draft: bool = False
@@ -145,6 +146,20 @@ class PublicServingLawRequest:
                 or len(self.verify_widths) != len(self.contexts)):
             raise ValueError(
                 "a serving request needs one prefix and verify width per context")
+        for width in self.verify_widths:
+            if int(width) < 1:
+                raise ValueError(
+                    f"verify_widths must be >= 1, got {self.verify_widths}")
+        if self.draft_tokens is not None:
+            expected = Speculation(
+                self.draft_tokens, count_draft=self.count_draft).s_verify
+            if any(int(width) != expected for width in self.verify_widths):
+                raise ValueError(
+                    f"verify_widths={self.verify_widths} contradicts "
+                    f"draft_tokens={self.draft_tokens} (expected {expected})")
+        else:
+            for width in self.verify_widths:
+                Speculation.verifying(int(width), count_draft=self.count_draft)
 
     @property
     def law_key(self) -> StepLawKey:
@@ -198,6 +213,9 @@ class PublicServingLawRequest:
         never split one projection.
         """
         _canonical, contexts, batches = _canonicalAxes(self)
+        drafts = tuple(Speculation.verifying(int(width)).draft_tokens
+                       for width in _canonical.verify_widths)
+        canonical_draft: Any = drafts[0] if len(set(drafts)) == 1 else drafts
         return ResultIdentity(
             kind="serving-projection",
             version={"record": self.law_key.identity.key,
@@ -207,7 +225,7 @@ class PublicServingLawRequest:
                 "card": self.card,
                 "contexts": contexts,
                 "batches": batches,
-                "draft_tokens": int(self.draft_tokens),
+                "draft_tokens": canonical_draft,
                 "count_draft": bool(self.count_draft),
                 "output_tokens": int(self.environment["avg_output_tokens"]),
                 "acceptance_rate": float(

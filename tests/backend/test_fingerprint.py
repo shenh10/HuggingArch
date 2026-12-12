@@ -342,12 +342,23 @@ def test_normalized_source_non_ascii_docstring_keeps_neighbor_code():
     assert docs == base
 
 
-def test_result_version_fast_memo_skips_reserialization_and_invalidates(monkeypatch):
+def test_result_version_fast_memo_skips_reserialization_and_invalidates(
+    tmp_path, monkeypatch
+):
     """Repeated `result_version` calls for the same loader-owned spec and
-    config skip decode-twin rebinding and spec serialization, while a config
-    change or a loader overlay revision bump invalidates the memo."""
-    loader = shared_loader()
+    config skip decode-twin rebinding and spec serialization, while a real
+    `attach_overlay` advances `loader.revision`, busts the fast memo, and
+    surfaces updated spec/decode-twin digests; a failed/rolled-back overlay
+    leaves `revision` and the memo clean (even under concurrency)."""
+    import threading
+
+    loader = SpecLoader()
     cfg = snapshot_config(DEEPSEEK)
+    qwen_cfg = snapshot_config(QWEN)
+    gqa_attn = (
+        Path(engine_hash.ROOT)
+        / "arch" / "components" / "library" / "gqa_attention.yaml"
+    ).read_text(encoding="utf-8")
     fp._FOOTPRINTS.clear()
     rebind_calls = 0
     spec_fp_calls = 0
@@ -367,7 +378,31 @@ def test_result_version_fast_memo_skips_reserialization_and_invalidates(monkeypa
     monkeypatch.setattr(fp, "rebind_decode_variants", counted_rebind)
     monkeypatch.setattr(fp, "spec_fingerprint", counted_spec_fp)
 
+    def _write_overlay(name: str, *, attn_draft: str, attn_yaml: str,
+                       broken: bool = False) -> Path:
+        root = tmp_path / name
+        (root / "models").mkdir(parents=True)
+        (root / "components" / "drafts").mkdir(parents=True)
+        (root / "components" / "drafts" / f"{attn_draft}.yaml").write_text(
+            attn_yaml, encoding="utf-8")
+        model_yaml = (
+            "base: nonexistent_base_xyz\n"
+            if broken else
+            "base: qwen2\n"
+            f"drafts:\n  - {attn_draft}\n"
+            "match: {model_id: [my-org/overlay-fp-demo]}\n"
+            "components:\n"
+            f"  attention: {attn_draft}\n"
+            "  ffn_dense: swiglu_ffn\n"
+            "  norm: rmsnorm\n"
+            "  block: pre_norm\n"
+        )
+        (root / "models" / "overlay-fp-demo.yaml").write_text(
+            model_yaml, encoding="utf-8")
+        return root
+
     try:
+        # 1. Cold compute then fast-memo hit on the same loader-owned spec.
         v1 = fp.result_version(loader.match(cfg, model_id=DEEPSEEK))
         after_first = (rebind_calls, spec_fp_calls)
         assert after_first[0] > 0 and after_first[1] > 0
@@ -376,10 +411,89 @@ def test_result_version_fast_memo_skips_reserialization_and_invalidates(monkeypa
         assert v2 == v1
         assert (rebind_calls, spec_fp_calls) == after_first
 
-        # A loader overlay revision bump invalidates the fast memo.
-        monkeypatch.setattr(loader, "revision", loader.revision + 1)
+        # 2. A failed/rolled-back overlay does not advance revision or poison memo.
+        rev_before = loader.revision
+        bad_ov = _write_overlay(
+            "bad_ov", attn_draft="bad_attn", attn_yaml=gqa_attn, broken=True)
+        assert loader.attach_overlay(str(bad_ov)) is False
+        assert loader.revision == rev_before
+        assert fp.result_version(loader.match(cfg, model_id=DEEPSEEK)) == v1
+        assert (rebind_calls, spec_fp_calls) == after_first
+
+        # 3. A real committed attach_overlay advances revision and busts the fast memo.
+        ov1 = _write_overlay(
+            "ov1", attn_draft="fp_attn_v1", attn_yaml=gqa_attn)
+        assert loader.attach_overlay(str(ov1)) is True
+        assert loader.revision == rev_before + 1
         v3 = fp.result_version(loader.match(cfg, model_id=DEEPSEEK))
         assert v3 == v1
         assert rebind_calls > after_first[0] and spec_fp_calls > after_first[1]
+
+        # 4. Updating an overlay spec via a second real attach_overlay produces
+        # a genuinely new result_version.
+        ov_v1 = fp.result_version(
+            loader.match(qwen_cfg, model_id="my-org/overlay-fp-demo"))
+        ov2 = _write_overlay(
+            "ov2",
+            attn_draft="fp_attn_v2",
+            attn_yaml=gqa_attn.replace(
+                "Plain Grouped-Query Attention", "Overlay v2 GQA Attention", 1),
+        )
+        assert loader.attach_overlay(str(ov2)) is True
+        assert loader.revision == rev_before + 2
+        ov_v2 = fp.result_version(
+            loader.match(qwen_cfg, model_id="my-org/overlay-fp-demo"))
+        assert ov_v2 != ov_v1
+
+        # 5. Concurrency gate: a reader computing result_version while a failing
+        # attach_overlay is mid-flight blocks on the loader's mutation lock
+        # until rollback finishes and never sees transient draft state.
+        fp._FOOTPRINTS.clear()
+        entered = threading.Event()
+        release = threading.Event()
+        rebind_saw_midflight = []
+        midflight = False
+        real_scan = loader._scan_draft_dir
+
+        def pausing_scan(drafts_dir):
+            nonlocal midflight
+            real_scan(drafts_dir)
+            midflight = True
+            entered.set()
+            release.wait(timeout=5.0)
+            midflight = False
+
+        def check_rebind(resolved, *args, **kwargs):
+            rebind_saw_midflight.append(midflight)
+            return real_rebind(resolved, *args, **kwargs)
+
+        monkeypatch.setattr(loader, "_scan_draft_dir", pausing_scan)
+        monkeypatch.setattr(fp, "rebind_decode_variants", check_rebind)
+
+        resolved_ds = loader.match(cfg, model_id=DEEPSEEK)
+        reader_out = []
+        attach_out = []
+
+        def run_attach():
+            attach_out.append(loader.attach_overlay(str(bad_ov)))
+
+        def run_reader():
+            entered.wait(timeout=5.0)
+            reader_out.append(fp.result_version(resolved_ds))
+
+        t_attach = threading.Thread(target=run_attach)
+        t_reader = threading.Thread(target=run_reader)
+        t_attach.start()
+        t_reader.start()
+        assert entered.wait(timeout=5.0)
+        # Give reader a brief window to hit the lock while attach is paused.
+        threading.Event().wait(0.05)
+        assert reader_out == []
+        release.set()
+        t_attach.join(timeout=10.0)
+        t_reader.join(timeout=10.0)
+        assert attach_out == [False]
+        assert reader_out == [v1]
+        assert rebind_saw_midflight == [False]
     finally:
         fp._FOOTPRINTS.clear()

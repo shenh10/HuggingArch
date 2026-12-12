@@ -11,8 +11,8 @@ import pytest
 
 from backend.inference.calibration_overlay import zero_cost
 from backend.inference.parallel_config import ParallelConfig
-from backend.measure.auto_sweep import (DECLINED, MEASURED, MISSING, STATES,
-                                        UNPLACED)
+from backend.measure.measured import (DECLINED, MEASURED, MISSING, STATES,
+                                      UNPLACED)
 from tests.sweep_parity import Deployment, FixtureBench
 
 LLAMA = "meta-llama/Llama-3.2-1B"
@@ -138,7 +138,7 @@ def test_a_pipeline_step_waits_for_every_stage(monkeypatch):
     zero term when its structured reason was blank.
     """
     from backend.inference import batch_sweep
-    from backend.measure.auto_sweep import ZERO_LAUNCH
+    from backend.measure.measured import ZERO_LAUNCH
     real_measure = batch_sweep.PointMeasure
     measures = []
 

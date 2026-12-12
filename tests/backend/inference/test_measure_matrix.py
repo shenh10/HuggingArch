@@ -8,7 +8,7 @@ import pytest
 from backend.measure.measure_matrix import MeasureMatrix
 from backend.inference.sol_law import _measurePointsToJson
 from backend.inference.card import Card
-from backend.measure.auto_sweep import (
+from backend.measure.measured import (
     MEASURED, MISSING, MeasuredFormula, PointMeasure,
 )
 from backend.measure.lookup import Key

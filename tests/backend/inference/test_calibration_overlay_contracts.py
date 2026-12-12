@@ -65,7 +65,8 @@ from backend.inference.op_calibration import (
 from backend.inference.batch_sweep import _measured_row, selector, step_measure
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.row_roofline import StepSum
-from backend.measure.auto_sweep import PointMeasure
+from backend.measure.measure_matrix import fold_point
+from backend.measure.measured import PointMeasure
 from backend.inference.pipeline import AnalysisResult
 
 
@@ -433,7 +434,8 @@ class TestOverlayContract:
         m = step_measure(StepSum.of(rows), dict(zip(map(id, rows), result.points, strict=True)),
                          dict.fromkeys(map(id, rows), "per_op_timing"),
                          gpu_sku="H100-SXM", framework="vllm", binding=None, written={})
-        folded = PointMeasure.from_json(m["measure"]).fold(
+        folded = fold_point(
+            PointMeasure.from_json(m["measure"]),
             selector(registry, strategy=strategy, kernel_mix=kernel_mix))
         return [_measured_row(r, folded.rows[k]) for k, r in enumerate(rows)]
 

@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Protocol, Sequence
+from typing import Any, Callable, Iterable, Optional, Sequence
 
 import numpy as np
 
@@ -15,6 +15,7 @@ from backend.measure.measured import (
     MISSING,
     MeasuredFormula,
     MeasuredTrack,
+    PointMeasure,
     STATES,
     UNPLACED,
     UNPLACED_REASONS,
@@ -22,19 +23,6 @@ from backend.measure.measured import (
     partial_of,
 )
 from backend.measure.lookup import Key
-
-
-class _PointMeasureLike(Protocol):
-    keys: tuple[Optional[Key], ...]
-    launches: tuple[float, ...]
-    unkeyed: tuple[Optional[str], ...]
-    labels: tuple[str, ...]
-    reasons: tuple[str, ...]
-    formula: MeasuredFormula
-    context: Any
-    inputs: tuple[Any, ...]
-    contexts: tuple[Any, ...]
-    aggregation_ids: tuple[str, ...]
 
 
 _STATE_CODES = {MEASURED: 0, MISSING: 1, AMBIGUOUS: 2, UNPLACED: 3, DECLINED: 4}
@@ -127,7 +115,7 @@ class MeasureMatrix:
             np.empty(0, dtype=np.int32), {})
 
     @classmethod
-    def of_measures(cls, measures: Sequence[_PointMeasureLike]) -> "MeasureMatrix":
+    def of_measures(cls, measures: Sequence[PointMeasure]) -> "MeasureMatrix":
         width = max((len(measure.formula.zero_cost) for measure in measures),
                     default=0)
         rows = len(measures)
@@ -476,6 +464,23 @@ class MeasureMatrix:
             total_s=total,
         )
 
+    @classmethod
+    def fold_one(
+        cls,
+        measure: PointMeasure,
+        select: Callable[[Key, Any, str, Any], tuple[Optional[float], str, Any]],
+    ) -> "MatrixFold":
+        """Fold a single `PointMeasure` over `select` as a one-row matrix."""
+        return cls.of_measures([measure]).fold(select)[0]
+
+
+def fold_point(
+    measure: PointMeasure,
+    select: Callable[[Key, Any, str, Any], tuple[Optional[float], str, Any]],
+) -> "MatrixFold":
+    """Fold a single `PointMeasure` over `select` (`MeasureMatrix.fold_one`)."""
+    return MeasureMatrix.fold_one(measure, select)
+
 
 
 @dataclass
@@ -543,7 +548,7 @@ class MatrixFold:
     @property
     def measured_part_s(self) -> float:
         """The formula's share of the measured terms: what the partial
-        track puts in place of their SOL (`auto_sweep.blend`)."""
+        track puts in place of their SOL (`measured.blend`)."""
         return MeasuredFormula(
             self.formula_text, tuple(bool(v) for v in self.zero)).at(
             tuple(float(v) for v in self.launches),
@@ -553,7 +558,7 @@ class MatrixFold:
     def partial(self, t_sol: Optional[float],
                 sol: Sequence[Optional[float]]) -> Optional[dict[str, float]]:
         """The partial track off the measure's own SOL leaves
-        (`PointMeasure.sol`, `auto_sweep.partial_of`)."""
+        (`PointMeasure.sol`, `measured.partial_of`)."""
         return partial_of(
             MeasuredFormula(self.formula_text,
                             tuple(bool(v) for v in self.zero)),

@@ -40,7 +40,7 @@ from packaging.version import InvalidVersion, Version
 
 from . import benchmarks as _benchmarks
 from backend.measure import lookup as _measure_lookup
-from backend.measure.auto_sweep import AMBIGUOUS, MEASURED, MISSING
+from backend.measure.measured import AMBIGUOUS, MEASURED, MISSING
 from backend.measure.scope import MeasurementScope
 from backend.arch.spec_id_compose import split_aggregation_id
 

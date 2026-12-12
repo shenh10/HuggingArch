@@ -351,24 +351,53 @@ def test_only_an_answer_that_reads_no_measurement_is_keyed(monkeypatch):
     assert inf._sweep_cache_key("sweep", req("theoretical_only")) is None
 
 
-def test_a_model_pays_for_result_version_once_per_config(monkeypatch):
+def test_a_model_pays_for_result_version_once_per_config(tmp_path, monkeypatch):
     """A model's model-level and direct row requests share one
     `result_version`.
 
     Memoisation belongs to `backend.fingerprint` (not to a raw-config read in
     `sweep_runtime`): repeated `sweep_cache_key` calls for the same loaded
     spec and config hit `_FOOTPRINTS` without re-serializing the spec or
-    re-walking its program, while a config edit misses and recomputes.
+    re-walking its program, a config edit misses the fast memo, and a real
+    overlay/spec change produces a distinct sweep cache key.
     """
+    from pathlib import Path
+    import backend.code_trace.engine_hash as engine_hash
     import backend.fingerprint as fp
     import backend.api.sweep_runtime as sweep_rt
     from backend.api._models import InferenceEstimateSweepRequest
-    from tests.snapshots import shared_loader, snapshot_config
+    from backend.arch.loader import SpecLoader
+    from tests.snapshots import snapshot_config
 
     model = "Qwen/Qwen3-8B"
-    loader = shared_loader()
+    loader = SpecLoader()
     base_cfg = snapshot_config(model)
     edited_cfg = {**base_cfg, "num_hidden_layers": base_cfg["num_hidden_layers"] + 1}
+    gqa_attn = (
+        Path(engine_hash.ROOT)
+        / "arch" / "components" / "library" / "gqa_attention.yaml"
+    ).read_text(encoding="utf-8")
+
+    def _attach_demo(name: str, draft_name: str, note: str) -> None:
+        root = tmp_path / name
+        (root / "models").mkdir(parents=True)
+        (root / "components" / "drafts").mkdir(parents=True)
+        (root / "components" / "drafts" / f"{draft_name}.yaml").write_text(
+            gqa_attn.replace("Plain Grouped-Query Attention", note, 1),
+            encoding="utf-8")
+        (root / "models" / "warm-demo.yaml").write_text(
+            "base: qwen2\n"
+            f"drafts:\n  - {draft_name}\n"
+            "match: {model_id: [my-org/warm-demo]}\n"
+            "components:\n"
+            f"  attention: {draft_name}\n"
+            "  ffn_dense: swiglu_ffn\n"
+            "  norm: rmsnorm\n"
+            "  block: pre_norm\n",
+            encoding="utf-8")
+        assert loader.attach_overlay(str(root)) is True
+
+    _attach_demo("ov1", "warm_block_v1", "warm v1")
     fp._FOOTPRINTS.clear()
     spec_fp_calls = 0
     real_spec_fp = fp.spec_fingerprint
@@ -380,7 +409,7 @@ def test_a_model_pays_for_result_version_once_per_config(monkeypatch):
 
     monkeypatch.setattr(fp, "spec_fingerprint", counted_spec_fp)
     monkeypatch.setattr(sweep_rt, "resolved_spec_for",
-                        lambda _m: loader.match(base_cfg, model_id=model))
+                        lambda _m: loader.match(base_cfg, model_id="my-org/warm-demo"))
     req = InferenceEstimateSweepRequest(
         model_id=model, gpu_sku="H100-SXM", seq_lens=[4096],
         sol_only=True)
@@ -393,11 +422,22 @@ def test_a_model_pays_for_result_version_once_per_config(monkeypatch):
         assert after_first > 0
         assert spec_fp_calls == after_first
 
+        # A config edit misses the fast memo and re-checks the footprint.
         monkeypatch.setattr(
             sweep_rt, "resolved_spec_for",
-            lambda _m: loader.match(edited_cfg, model_id=model))
+            lambda _m: loader.match(edited_cfg, model_id="my-org/warm-demo"))
         sweep_rt.sweep_cache_key("sweep", req)
-        assert spec_fp_calls > after_first
+        after_config_edit = spec_fp_calls
+        assert after_config_edit > after_first
+
+        # A real overlay change produces a genuinely new sweep cache key.
+        _attach_demo("ov2", "warm_block_v2", "warm v2")
+        monkeypatch.setattr(
+            sweep_rt, "resolved_spec_for",
+            lambda _m: loader.match(base_cfg, model_id="my-org/warm-demo"))
+        changed = sweep_rt.sweep_cache_key("sweep", req)
+        assert changed is not None and changed != first
+        assert spec_fp_calls > after_config_edit
     finally:
         fp._FOOTPRINTS.clear()
 

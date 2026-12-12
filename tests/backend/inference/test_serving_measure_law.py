@@ -28,7 +28,7 @@ from backend.inference.sweep_grid import (
     GALLERY_SEQ_LENS,
 )
 from backend.inference.serving_view import servingLawPointView
-from backend.measure.auto_sweep import (
+from backend.measure.measured import (
     blend,
     Folded, MEASURED, MISSING, PointMeasure, key_label,
 )

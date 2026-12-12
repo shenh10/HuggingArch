@@ -159,10 +159,13 @@ def test_a_decode_floor_form_is_the_law_at_every_floor():
     law = LawGraph.from_json(record["phases"]["decode"]["law"])
     [row] = servingLawPoints(
         record, card=card, contexts=(8192,), decodeBatches=(1, 64),
-        outputTokens=256, verifyWidth=3,
+        outputTokens=256, verifyWidth=3, draftTokens=2,
         comm_latency_us=COMM_LATENCY_US_DEFAULT,
         launch_floor_us=LAUNCH_FLOOR_US_DEFAULT, floorForms=True)
     for point, batch in zip(row, (1, 64), strict=True):
+        decodeBinding = point["phases"]["decode"]["binding"]
+        assert decodeBinding["s_verify"] == 3
+        assert decodeBinding["speculative_draft_tokens"] == 2
         form = FloorForm.from_json(point["phases"]["decode"]["floors"])
         assert form.terms
         for comm_us, launch_us in ((0.0, 0.0), (2.3, 3.7), (40.0, 0.1),
@@ -177,7 +180,7 @@ def test_a_decode_floor_form_is_the_law_at_every_floor():
     # Without the flag a point publishes the time alone.
     [[plain, _]] = servingLawPoints(
         record, card=card, contexts=(8192,), decodeBatches=(1, 64),
-        outputTokens=256, verifyWidth=3,
+        outputTokens=256, verifyWidth=3, draftTokens=2,
         comm_latency_us=COMM_LATENCY_US_DEFAULT,
         launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
     assert "floors" not in plain["phases"]["decode"]
@@ -351,6 +354,59 @@ def test_cse_keeps_an_as_written_extremum_over_cases():
         acceptanceRate=.8, comm_latency_us=COMM_LATENCY_US_DEFAULT,
         launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
     assert derivedGridPoint == drafted
+
+    # Contradictory (verifyWidth, draftTokens) must raise ValueError at entry.
+    with pytest.raises(ValueError, match="contradicts"):
+        servingLawPoint(
+            record, card=Card.of("RTX-4090"), context=1024, outputTokens=256,
+            decodeBatch=1, prefillBatch=1, verifyWidth=1, draftTokens=3,
+            acceptanceRate=.8, comm_latency_us=COMM_LATENCY_US_DEFAULT,
+            launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    with pytest.raises(ValueError, match="contradicts"):
+        servingLawPoint(
+            record, card=Card.of("RTX-4090"), context=1024, outputTokens=256,
+            decodeBatch=1, prefillBatch=1, verifyWidth=3, draftTokens=0,
+            acceptanceRate=.8, comm_latency_us=COMM_LATENCY_US_DEFAULT,
+            launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    with pytest.raises(ValueError, match="contradicts"):
+        servingLawPoints(
+            record, card=Card.of("RTX-4090"), contexts=(1024, 1024),
+            decodeBatches=(1,), outputTokens=256, prefillBatches=1,
+            verifyWidth=(2, 3), draftTokens=1, acceptanceRate=.8,
+            comm_latency_us=COMM_LATENCY_US_DEFAULT,
+            launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+
+    # Passing only verifyWidth > 1 derives draftTokens via Speculation.verifying
+    # and keeps effective_tokens_per_step (with acceptanceRate != 1) & formula consistent.
+    fromVerifyOnly = servingLawPoint(
+        record, card=Card.of("RTX-4090"), context=1024, outputTokens=256,
+        decodeBatch=4, prefillBatch=1, verifyWidth=3, acceptanceRate=.8,
+        comm_latency_us=COMM_LATENCY_US_DEFAULT,
+        launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    fromDraftOnly = servingLawPoint(
+        record, card=Card.of("RTX-4090"), context=1024, outputTokens=256,
+        decodeBatch=4, prefillBatch=1, draftTokens=2, acceptanceRate=.8,
+        comm_latency_us=COMM_LATENCY_US_DEFAULT,
+        launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    assert fromVerifyOnly == fromDraftOnly
+    binding = fromVerifyOnly["phases"]["decode"]["binding"]
+    assert binding["s_verify"] == 3
+    assert binding["speculative_draft_tokens"] == 2
+    assert binding["acceptance_rate"] == pytest.approx(0.8)
+    assert binding["effective_tokens_per_step"] == pytest.approx(4 * (1.0 + 0.8 * 2))
+    assert binding["effective_tokens_formula"]["symbolic"] == "B × (1 + α·K)"
+
+    # Per-context verifyWidth sequence derives matching per-context Speculation.
+    [[plainCtx], [specCtx]] = servingLawPoints(
+        record, card=Card.of("RTX-4090"), contexts=(1024, 1024),
+        decodeBatches=(4,), outputTokens=256, prefillBatches=1,
+        verifyWidth=(1, 3), acceptanceRate=.8,
+        comm_latency_us=COMM_LATENCY_US_DEFAULT,
+        launch_floor_us=LAUNCH_FLOOR_US_DEFAULT)
+    assert plainCtx["phases"]["decode"]["binding"]["speculative_draft_tokens"] == 0
+    assert plainCtx["phases"]["decode"]["binding"]["effective_tokens_per_step"] == pytest.approx(4.0)
+    assert plainCtx["phases"]["decode"]["binding"]["effective_tokens_formula"]["symbolic"] == "B × 1"
+    assert specCtx == fromDraftOnly
 
 
 def test_draft_rows_enter_the_collective_sidecar(monkeypatch):

@@ -249,15 +249,58 @@ def _binding_entries(framework: str) -> Dict[str, Any]:
         }
 
 
-#: A model's footprint digest by what it is a function of: the fingerprints
-#: of its spec and decode twin, and the config and dims its program is built
-#: at — plus a fast path keyed on a loader-owned `ResolvedSpec`'s `(spec,
-#: loader, loader.revision, config, dim_values)` with weakrefs so repeated
-#: `result_version(resolved)` calls skip decode-twin rebinding and Pydantic
-#: spec serialization. Both share this dict so `_FOOTPRINTS.clear()` resets
-#: everything. Bounded: a server resolves a fresh spec object per request.
-_FOOTPRINTS: Dict[str, Any] = {}
 _FOOTPRINTS_MAX = 4096
+
+
+class _FootprintCache(dict):
+    """Two-tier bounded cache for model footprint digests:
+
+    - `self` (`Dict[str, str]`): content-keyed `inputs_digest -> digest`,
+      computed from the fingerprints of a spec and its decode twin plus the
+      config/dims payload digest.
+    - `self.by_resolved`: loader-owned fast memo keyed on
+      `(id(spec), id(loader), loader_revision, payload_digest)` with weakrefs
+      to `(spec, loader)` so repeated `result_version(resolved)` calls skip
+      decode-twin rebinding and Pydantic spec serialization.
+
+    Calling `.clear()` resets both tiers together.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.by_resolved: Dict[
+            Tuple[int, int, int, str],
+            Tuple[str, weakref.ReferenceType[Any], weakref.ReferenceType[Any]],
+        ] = {}
+
+    def clear(self) -> None:
+        super().clear()
+        self.by_resolved.clear()
+
+    def put_content(self, key: str, digest: str) -> None:
+        if len(self) >= _FOOTPRINTS_MAX:
+            super().clear()
+        self[key] = digest
+
+    def get_resolved(
+        self, key: Tuple[int, int, int, str], spec: Any, loader: Any
+    ) -> Optional[str]:
+        entry = self.by_resolved.get(key)
+        if entry is not None and entry[1]() is spec and entry[2]() is loader:
+            return entry[0]
+        return None
+
+    def put_resolved(
+        self, key: Tuple[int, int, int, str], digest: str, spec: Any, loader: Any
+    ) -> None:
+        if len(self.by_resolved) >= _FOOTPRINTS_MAX:
+            self.by_resolved.clear()
+        self.by_resolved[key] = (digest, weakref.ref(spec), weakref.ref(loader))
+
+
+#: Bounded footprint memo (`_FootprintCache`). Calling `_FOOTPRINTS.clear()`
+#: resets both the content tier and the loader-owned fast tier.
+_FOOTPRINTS = _FootprintCache()
 
 
 def _key_code() -> str:
@@ -290,46 +333,44 @@ def data_version(resolved: Any) -> str:
     ).hexdigest()[:16]
 
 
-def _fast_footprint_entry(
-    resolved: Any,
-) -> Optional[Tuple[str, weakref.ReferenceType[Any], weakref.ReferenceType[Any]]]:
-    """Cheap lookup key for a loader-owned `ResolvedSpec`: spec identity,
-    loader identity + overlay revision, and the config + dims payload."""
-    if not isinstance(resolved, ResolvedSpec) or resolved.spec is None:
-        return None
-    loader = resolved.declared_by
-    if loader is None:
-        return None
-    payload = hashlib.sha256(json.dumps(
+def _resolved_payload_digest(resolved: Any) -> str:
+    """Content digest of the config and dim bindings one resolved spec carries."""
+    return hashlib.sha256(json.dumps(
         [resolved.config, resolved.dim_values],
         sort_keys=True, default=str).encode()).hexdigest()
-    key = f"resolved:{id(resolved.spec)}:{id(loader)}:{loader.revision}:{payload}"
-    return key, weakref.ref(resolved.spec), weakref.ref(loader)
 
 
 def _footprint_digest(resolved: Any) -> str:
     """`ModelFootprint(resolved).digest`, memoised by what it is a function
     of."""
-    fast = _fast_footprint_entry(resolved)
-    if fast is not None:
-        fast_key, spec_ref, loader_ref = fast
-        cached = _FOOTPRINTS.get(fast_key)
-        if (isinstance(cached, tuple) and cached[1]() is resolved.spec
-                and cached[2]() is resolved.declared_by):
-            return cached[0]
+    payload = _resolved_payload_digest(resolved)
+    loader = (resolved.declared_by
+              if isinstance(resolved, ResolvedSpec) and resolved.spec is not None
+              else None)
+    if loader is not None:
+        rev = loader.current_revision()
+        fast_key = (id(resolved.spec), id(loader), rev, payload)
+        cached = _FOOTPRINTS.get_resolved(fast_key, resolved.spec, loader)
+        if cached is not None:
+            return cached
     footprint = ModelFootprint(resolved)
+    if loader is not None:
+        # Pair revision read and decode-variant binding under the loader's
+        # mutation lock so an in-flight or rolled-back overlay cannot leak
+        # transient state into the fast memo.
+        rev_at_read, specs = loader.snapshot_read(lambda: footprint.specs)
+    else:
+        rev_at_read, specs = None, footprint.specs
     inputs = hashlib.sha256(json.dumps([
-        [spec_fingerprint(spec) for spec in footprint.specs],
-        resolved.config, resolved.dim_values,
-    ], sort_keys=True, default=str).encode()).hexdigest()
+        [spec_fingerprint(spec) for spec in specs],
+        payload,
+    ], sort_keys=True).encode()).hexdigest()
     digest = _FOOTPRINTS.get(inputs)
     if digest is None:
-        if len(_FOOTPRINTS) >= _FOOTPRINTS_MAX:
-            _FOOTPRINTS.clear()
-        digest = _FOOTPRINTS[inputs] = footprint.digest
-    if fast is not None:
-        if len(_FOOTPRINTS) >= _FOOTPRINTS_MAX:
-            _FOOTPRINTS.clear()
-            _FOOTPRINTS[inputs] = digest
-        _FOOTPRINTS[fast_key] = (digest, spec_ref, loader_ref)
+        digest = footprint.digest
+        _FOOTPRINTS.put_content(inputs, digest)
+    if (loader is not None and rev_at_read is not None
+            and loader.current_revision() == rev_at_read):
+        fast_key = (id(resolved.spec), id(loader), rev_at_read, payload)
+        _FOOTPRINTS.put_resolved(fast_key, digest, resolved.spec, loader)
     return digest
