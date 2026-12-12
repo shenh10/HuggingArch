@@ -1,7 +1,8 @@
 """The public vocabulary shared by serving-law projections and estimates."""
-from __future__ import annotations
 
-from typing import Any, TypedDict
+# Keep annotations eagerly evaluated (Python >=3.13) so TypedDict.__optional_keys__
+# and __required_keys__ reflect typing.NotRequired[...] at runtime.
+from typing import Any, NotRequired, TypedDict
 
 
 class ServingMemory(TypedDict):
@@ -53,12 +54,12 @@ class ServingPhase(TypedDict):
     """One phase (prefill or decode) published on a serving view."""
 
     phase: str
-    batch: int
-    binding: dict[str, Any]
-    t_sol_s: float | None
+    batch: int | None
+    binding: NotRequired[dict[str, Any]]
+    t_sol_s: NotRequired[float | None]
     t_measured_s: float | None
     coverage: dict[str, Any] | None
-    throughput: dict[str, Any]
+    throughput: NotRequired[dict[str, Any]]
     time_unpublished_reason: str
 
 

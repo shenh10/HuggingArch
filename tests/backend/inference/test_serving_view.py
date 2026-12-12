@@ -2,9 +2,10 @@
 from __future__ import annotations
 
 import dataclasses
-from typing import get_type_hints
+from typing import NotRequired, get_args, get_origin, get_type_hints
 
 import pytest
+from pydantic import TypeAdapter
 
 from backend.arch.layout.parallel_config import ParallelConfig
 from backend.inference.capacity import (
@@ -63,6 +64,19 @@ def test_serving_field_tuples_derive_from_typeddict_annotations():
         assert len(fields) == len(set(fields))
         hints = get_type_hints(typed_dict)
         assert tuple(hints) == fields
+        hints_with_extras = get_type_hints(typed_dict, include_extras=True)
+        assert tuple(hints_with_extras) == fields
+
+    phase_hints = get_type_hints(ServingPhase)
+    phase_hints_extras = get_type_hints(ServingPhase, include_extras=True)
+    assert set(get_args(phase_hints["batch"])) == {int, type(None)}
+    expected_optional = frozenset({"binding", "t_sol_s", "throughput"})
+    assert ServingPhase.__optional_keys__ == expected_optional
+    assert ServingPhase.__required_keys__ == (
+        frozenset(SERVING_PHASE_FIELDS) - expected_optional
+    )
+    for key in expected_optional:
+        assert get_origin(phase_hints_extras[key]) is NotRequired
 
 
 def test_serving_view_fields_reconcile_with_estimate_capacity(live_serving_artifacts):
@@ -81,6 +95,18 @@ def test_serving_view_fields_reconcile_with_estimate_capacity(live_serving_artif
     assert capacity_view["kv_cache"] == {
         field: estimate["kv_cache"][field] for field in SERVING_KV_FIELDS
     }
+    capacity_scalar_keys = (
+        "max_tokens_per_gpu",
+        "max_tokens_total",
+        "max_batch_total",
+        "max_decode_batch_total",
+        "max_prefill_batch_total",
+    )
+    assert set(capacity_view) == {"memory", "kv_cache", *capacity_scalar_keys}
+    for key in capacity_scalar_keys:
+        assert capacity_view[key] == estimate[key], (
+            f"servingCapacityView()[{key!r}]={capacity_view[key]!r} != estimate[{key!r}]={estimate[key]!r}"
+        )
 
     # Projecting the real estimate keeps every declared field and drops extras.
     view = servingLawPointView(estimate)
@@ -91,6 +117,56 @@ def test_serving_view_fields_reconcile_with_estimate_capacity(live_serving_artif
     assert set(view["phases"]) == {"prefill", "decode"}
     for phase_name in ("prefill", "decode"):
         assert set(view["phases"][phase_name]) == set(SERVING_PHASE_FIELDS)
+    TypeAdapter(ServingPoint).validate_python(view, strict=True)
+
+
+def test_serving_view_reconciles_infeasible_withheld_phases():
+    """Infeasible weight-OOM and KV-OOM points publish withheld phases with
+    `batch=None` and without the NotRequired step fields (`binding`, `t_sol_s`,
+    `throughput`), matching `ServingPhase` and `ServingPoint` strictly."""
+    cases = (
+        (
+            "kv_oom",
+            "meta-llama/Llama-3.2-1B",
+            dict(avg_input_tokens=5_000_000, avg_output_tokens=128, decode_batch_size=1),
+        ),
+        (
+            "weight_oom",
+            "Qwen/Qwen2.5-72B",
+            dict(avg_input_tokens=512, avg_output_tokens=128, decode_batch_size=1),
+        ),
+    )
+    point_adapter = TypeAdapter(ServingPoint)
+    phase_adapter = TypeAdapter(ServingPhase)
+    expected_omitted = {"binding", "t_sol_s", "throughput"}
+
+    for label, model_id, workload in cases:
+        estimate = estimate_capacity(
+            config=snapshot_config(model_id),
+            resolved=resolve_snapshot(model_id),
+            gpu_sku="H100-SXM",
+            num_gpus=1,
+            parallel=ParallelConfig(),
+            selection_mode="theoretical_only",
+            **workload,
+        )
+        view = servingLawPointView(estimate)
+        assert isinstance(view["infeasibility_reason"], str) and view["infeasibility_reason"], label
+        assert set(view) == set(SERVING_POINT_FIELDS), label
+        assert set(view["phases"]) == {"prefill", "decode"}, label
+        point_adapter.validate_python(view, strict=True)
+        for phase_name in ("prefill", "decode"):
+            phase = view["phases"][phase_name]
+            phase_adapter.validate_python(phase, strict=True)
+            phase_keys = set(phase)
+            assert ServingPhase.__required_keys__ <= phase_keys <= set(SERVING_PHASE_FIELDS)
+            omitted = set(SERVING_PHASE_FIELDS) - phase_keys
+            assert omitted == expected_omitted <= ServingPhase.__optional_keys__
+            assert phase["phase"] == phase_name
+            assert phase["batch"] is None
+            assert phase["t_measured_s"] is None
+            assert phase["coverage"] is None
+            assert isinstance(phase["time_unpublished_reason"], str) and phase["time_unpublished_reason"]
 
 
 def test_serving_parallel_fields_reconcile_with_parallel_config():

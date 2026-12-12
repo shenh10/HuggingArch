@@ -9,6 +9,7 @@ from typing import ClassVar
 from unittest import mock
 
 import pytest
+from pydantic import ValidationError
 
 from tests.snapshots import resolve_snapshot, snapshot_config
 
@@ -19,7 +20,6 @@ from backend.api._models import (
     CompareRequest,
     InferenceEstimateRequest,
     PrecisionRequest,
-    refuse_retired_precision,
 )
 
 
@@ -728,8 +728,20 @@ class TestPrecisionRequestBoundary:
     spelling at the request boundary; the knobs it replaced are refused by
     name, never translated."""
 
+    _CORE_RETIRED_FIELDS: ClassVar[tuple[str, ...]] = (
+        "kv_dtype",
+        "act_dtype_bytes",
+        "weight_dtype_bytes",
+        "compute_dtype_bytes",
+    )
+
     def test_retired_precision_fields_are_disjoint_from_request_models(self):
         retired = set(PRECISION_FIELDS_RETIRED)
+        core_retired = set(self._CORE_RETIRED_FIELDS)
+        assert core_retired <= retired, (
+            f"core retired precision fields missing from PRECISION_FIELDS_RETIRED: "
+            f"{sorted(core_retired - retired)}"
+        )
         assert len(retired) == len(PRECISION_FIELDS_RETIRED)
         assert "precision" not in retired
         assert retired.isdisjoint(set(InferenceEstimateRequest.model_fields))
@@ -751,13 +763,32 @@ class TestPrecisionRequestBoundary:
             )
 
     def test_retired_fields_are_refused_by_name(self):
-        for field in PRECISION_FIELDS_RETIRED:
-            with pytest.raises(Exception) as exc:
+        core_retired = set(self._CORE_RETIRED_FIELDS)
+        retired = set(PRECISION_FIELDS_RETIRED)
+        assert core_retired <= retired, (
+            f"core retired precision fields missing from PRECISION_FIELDS_RETIRED: "
+            f"{sorted(core_retired - retired)}"
+        )
+        assert CompareRequest(models=["a", "b"]).models == ["a", "b"]
+
+        fields_to_refuse = tuple(
+            dict.fromkeys((*self._CORE_RETIRED_FIELDS, *PRECISION_FIELDS_RETIRED))
+        )
+        for field in fields_to_refuse:
+            with pytest.raises(ValidationError) as exc:
                 _make_req(**{field: "retired"})
             assert f"`{field}`" in str(exc.value) and "precision" in str(exc.value)
-            with pytest.raises(ValueError) as exc_compare:
-                refuse_retired_precision({field: "retired"}, takes_precision=False)
-            assert f"`{field}`" in str(exc_compare.value)
+            with pytest.raises(ValidationError) as exc_compare:
+                CompareRequest(models=["a", "b"], **{field: "retired"})
+            assert f"`{field}`" in str(exc_compare.value) and (
+                "not taken here" in str(exc_compare.value)
+            )
+
+        with pytest.raises(ValidationError) as exc_compare_precision:
+            CompareRequest(models=["a", "b"], precision={"preset": "kv_fp8"})
+        assert "`precision`" in str(exc_compare_precision.value) and (
+            "not taken here" in str(exc_compare_precision.value)
+        )
 
     def test_a_preset_and_its_rules_are_one_profile(self):
         from backend.arch.eval.precision import PRESETS
