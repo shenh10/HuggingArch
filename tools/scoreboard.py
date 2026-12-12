@@ -286,8 +286,8 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("backend/rendering/_node_build.py", "_DETAIL_SKIP_DIM_KEYS"): "the generic dim tooltip's display vocabulary; the detail renderer refuses to print these generic axes",
     # --- B1 (F6): HF Hub / vLLM 上游外部词表(拒错/互斥门) ---
     ("backend/hf/task_gate.py", "SUPPORTED_PIPELINES"): "产品支持的 HF pipeline_tag 唯一边界词表;HubTask.refusal 拒收其外全部任务,_SCOPE 由其派生",
-    ("backend/hf/vllm_source.py", "NON_SEMANTIC_DIRS"): "上游 vLLM 仓库非语义子目录外部词表;test_vllm_source 门禁校验合法段名且与语义目录互斥",
-    ("backend/hf/vllm_source.py", "_NON_TARGET_DEVICE_TYPES"): "上游 vLLM 非目标设备名唯一事实源;_NON_TARGET_PLATFORM_METHODS 由其派生,test_vllm_source 门禁校验与 _TARGET_DEVICE 互斥",
+    ("backend/hf/vllm_source.py", "NON_SEMANTIC_DIRS"): "上游 vLLM 仓库非语义子目录外部词表;test_vllm_source 门禁校验合法段名、与核心语义目录互斥并绑定 VllmTree.module_files 过滤",
+    ("backend/hf/vllm_source.py", "_NON_TARGET_DEVICE_TYPES"): "上游 vLLM 非目标设备名唯一事实源;_platform_method_truth/_platform_test_truth 直接消费它与 _TARGET_DEVICE,test_vllm_source 门禁校验标识合法性、全路径求值与单源联动",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")

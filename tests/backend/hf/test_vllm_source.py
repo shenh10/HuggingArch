@@ -4,6 +4,7 @@ draft vLLM's speculative config assigns it), staged beside the modeling
 files and citable by their path. Runs on an in-memory vLLM tree; no network."""
 from __future__ import annotations
 
+import ast
 import sys
 import threading
 from pathlib import Path
@@ -724,20 +725,67 @@ def test_a_path_that_leaves_the_source_dir_is_refused(tmp_path):
         stage_vllm_source(tmp_path, [{"path": "../escape.py", "text": "x"}])
 
 
-def test_platform_device_vocabularies_are_disjoint_and_derived():
+def test_platform_device_vocabularies_and_truth_gate(monkeypatch):
     target = vllm_source._TARGET_DEVICE
     non_target = vllm_source._NON_TARGET_DEVICE_TYPES
-    target_methods = vllm_source._TARGET_PLATFORM_METHODS
-    non_target_methods = vllm_source._NON_TARGET_PLATFORM_METHODS
 
+    for name in (target, *non_target):
+        assert name.isidentifier() and name == name.lower() and not name.startswith("is_")
     assert target not in non_target
-    assert target_methods.isdisjoint(non_target_methods)
-    assert {f"is_{d}" for d in non_target} <= non_target_methods
-    assert {f"is_{target}", f"is_{target}_alike"} == target_methods
+
+    def eval_guard(expr: str):
+        return vllm_source._platform_test_truth(ast.parse(expr, mode="eval").body)
+
+    for d in non_target:
+        assert eval_guard(f"current_platform.is_{d}()") is False
+        assert eval_guard(f'current_platform.device_type == "{d}"') is False
+        assert eval_guard(f'"{d}" == current_platform.device_type') is False
+        assert eval_guard(f'current_platform.device_type != "{d}"') is True
+        assert eval_guard(f'current_platform.device_type in ("{d}",)') is False
+        assert eval_guard(f'current_platform.device_type not in ("{d}",)') is True
+
+    assert eval_guard(f"current_platform.is_{target}()") is True
+    assert eval_guard(f"current_platform.is_{target}_alike()") is True
+    assert eval_guard(f'current_platform.device_type == "{target}"') is True
+    assert eval_guard(f'current_platform.device_type != "{target}"') is False
+    assert eval_guard(f'current_platform.device_type in ("{target}", "xpu")') is True
+    assert eval_guard(f'current_platform.device_type not in ("{target}", "xpu")') is False
+
+    assert eval_guard("current_platform.is_out_of_tree()") is False
+
+    assert eval_guard("current_platform.is_unknown()") is None
+    assert eval_guard('current_platform.device_type == "unknown"') is None
+    assert eval_guard('current_platform.device_type in ("rocm", "unknown")') is None
+
+    assert eval_guard("current_platform.is_npu()") is None
+    assert eval_guard('current_platform.device_type == "npu"') is None
+    monkeypatch.setattr(
+        vllm_source,
+        "_NON_TARGET_DEVICE_TYPES",
+        non_target | {"npu"},
+    )
+    assert eval_guard("current_platform.is_npu()") is False
+    assert eval_guard('current_platform.device_type == "npu"') is False
 
 
 def test_non_semantic_dirs_are_clean_segments_and_exclude_semantic_dirs():
     for name in NON_SEMANTIC_DIRS:
-        assert name and name == name.lower() and "/" not in name
-    semantic_dirs = {"ops", "models", "layers", "attention", "config"}
+        assert name.isidentifier() and name == name.lower()
+    semantic_dirs = {
+        "ops",
+        "models",
+        "layers",
+        "attention",
+        "config",
+        "nvidia",
+        "common",
+        vllm_source._TARGET_DEVICE,
+    }
     assert NON_SEMANTIC_DIRS.isdisjoint(semantic_dirs)
+
+    all_paths = frozenset(
+        f"vllm/models/pkg/{d}/mod.py" for d in (NON_SEMANTIC_DIRS | semantic_dirs)
+    )
+    tree = VllmTree(commit="deadbeef", paths=all_paths)
+    got = set(tree.module_files("vllm.models.pkg"))
+    assert got == {f"vllm/models/pkg/{d}/mod.py" for d in semantic_dirs}

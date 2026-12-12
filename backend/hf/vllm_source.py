@@ -73,7 +73,8 @@ NON_SEMANTIC_DIRS: frozenset[str] = frozenset({
     "third_party",
 })
 #: target platform device name and non-target upstream vLLM `current_platform.device_type`
-#: vocabulary; platform predicate sets below are derived from these two sources.
+#: vocabulary; `_platform_method_truth` and `_platform_test_truth` evaluate guards
+#: directly from these two sources so non-target stubs cannot pollute the closure.
 _TARGET_DEVICE: str = "cuda"
 _NON_TARGET_DEVICE_TYPES: frozenset[str] = frozenset({
     "rocm",
@@ -82,16 +83,6 @@ _NON_TARGET_DEVICE_TYPES: frozenset[str] = frozenset({
     "tpu",
     "hpu",
     "neuron",
-})
-#: `current_platform` predicates known to evaluate false on the target
-#: (CUDA/NVIDIA) platform — branches guarded by these are pruned during AST
-#: import closure analysis so XPU/CPU/ROCm/TPU stubs cannot pollute the closure.
-_NON_TARGET_PLATFORM_METHODS: frozenset[str] = (
-    frozenset(f"is_{d}" for d in _NON_TARGET_DEVICE_TYPES) | {"is_out_of_tree"}
-)
-_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
-    f"is_{_TARGET_DEVICE}",
-    f"is_{_TARGET_DEVICE}_alike",
 })
 #: transient HTTP status codes retried by `_get`
 _RETRYABLE_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
@@ -334,16 +325,25 @@ def _str_collection(node: ast.AST) -> Optional[Set[str]]:
     return None
 
 
+def _platform_method_truth(attr: str) -> Optional[bool]:
+    """Evaluate a zero-arg `current_platform.<attr>()` predicate directly from
+    `_TARGET_DEVICE` and `_NON_TARGET_DEVICE_TYPES`."""
+    if attr in (f"is_{_TARGET_DEVICE}", f"is_{_TARGET_DEVICE}_alike"):
+        return True
+    if attr == "is_out_of_tree":
+        return False
+    if attr.startswith("is_") and attr.removeprefix("is_") in _NON_TARGET_DEVICE_TYPES:
+        return False
+    return None
+
+
 def _platform_test_truth(test: ast.AST) -> Optional[bool]:
     """Evaluate `current_platform` guards on the target (CUDA/NVIDIA) platform.
     Returns `True` / `False` when statically known, or `None` otherwise."""
     if (isinstance(test, ast.Call) and isinstance(test.func, ast.Attribute)
             and _is_current_platform(test.func.value)
             and not test.args and not test.keywords):
-        if test.func.attr in _NON_TARGET_PLATFORM_METHODS:
-            return False
-        if test.func.attr in _TARGET_PLATFORM_METHODS:
-            return True
+        return _platform_method_truth(test.func.attr)
     if isinstance(test, ast.UnaryOp) and isinstance(test.op, ast.Not):
         inner = _platform_test_truth(test.operand)
         return None if inner is None else (not inner)
