@@ -352,17 +352,95 @@ def test_a_recurrent_proposal_declares_its_axis_use(tmp_path):
 
 
 def test_build_artifact_listing_orders_contract_files_then_extras(tmp_path):
+    from backend.op_workers.proposal.artifacts import PROPOSAL_ARTIFACTS
     from backend.op_workers.review._prompts.components import build_artifact_listing
 
-    for name in ("zeta.txt", "rationale.md", "alpha.txt", "gap.json", "patch.py"):
+    # Write all 6 contract artifacts (including dims.yaml) out of order plus
+    # unknown files to confirm contract order comes from PROPOSAL_ARTIFACTS
+    # and unknown files land in sorted extras.
+    for name in (
+        "zeta.txt",
+        "rationale.md",
+        "dims.yaml",
+        "worked_example.yaml",
+        "alpha.txt",
+        "tests.py",
+        "gap.json",
+        "patch.py",
+    ):
         (tmp_path / name).write_text(f"body:{name}", encoding="utf-8")
 
     listing = build_artifact_listing(tmp_path)
     headings = [line for line in listing.splitlines() if line.startswith("### ")]
-    assert headings == [
+    expected_contract = [f"### `{artifact.filename}`" for artifact in PROPOSAL_ARTIFACTS]
+    assert expected_contract == [
         "### `gap.json`",
         "### `patch.py`",
+        "### `dims.yaml`",
+        "### `tests.py`",
+        "### `worked_example.yaml`",
         "### `rationale.md`",
-        "### `alpha.txt`",
-        "### `zeta.txt`",
     ]
+    assert headings == [*expected_contract, "### `alpha.txt`", "### `zeta.txt`"]
+
+
+def test_proposal_artifact_contract_matches_prompts_and_promoter():
+    """PROPOSAL_ARTIFACTS is the single contract shared across proposal
+    prompts, review artifact listing, and promote_op_proposal.read_artifacts,
+    with retired `glossary.md` completely absent."""
+    import ast
+    import inspect
+    import re
+
+    from backend.arch.promote_op_proposal import read_artifacts
+    from backend.op_workers.proposal._prompts.system import (
+        build_system_prompt as build_proposal_system_prompt,
+    )
+    from backend.op_workers.proposal._prompts.tasks import build_propose_op_task_body
+    from backend.op_workers.proposal.artifacts import PROPOSAL_ARTIFACTS
+    from backend.op_workers.review._prompts.system import (
+        build_system_prompt as build_review_system_prompt,
+    )
+
+    contract_names = tuple(artifact.filename for artifact in PROPOSAL_ARTIFACTS)
+    assert len(contract_names) == len(set(contract_names)) == 6
+    assert "glossary.md" not in contract_names
+
+    proposal_system = build_proposal_system_prompt()
+    system_declared = tuple(
+        re.findall(r"^### \d+\.\s+`([^`]+)`$", proposal_system, flags=re.MULTILINE)
+    )
+    assert system_declared == contract_names
+
+    task_body = build_propose_op_task_body("dummy_op", {"op": "dummy_op"})
+    step6 = re.search(
+        r"6\. \*\*Write all six artifacts\*\*.*?\n(.*?)\n\n## Hard rules",
+        task_body,
+        flags=re.DOTALL,
+    )
+    assert step6 is not None
+    task_declared = tuple(
+        re.findall(r"^\s+-\s+`([^`]+)`\s+—", step6.group(1), flags=re.MULTILINE)
+    )
+    assert task_declared == contract_names
+
+    # Every artifact filename read by promote_op_proposal.read_artifacts must
+    # match the promoted subset of PROPOSAL_ARTIFACTS.
+    read_tree = ast.parse(inspect.getsource(read_artifacts))
+    promoted_read = {
+        node.right.value
+        for node in ast.walk(read_tree)
+        if isinstance(node, ast.BinOp)
+        and isinstance(node.op, ast.Div)
+        and isinstance(node.right, ast.Constant)
+        and isinstance(node.right.value, str)
+    }
+    assert promoted_read == {
+        artifact.filename for artifact in PROPOSAL_ARTIFACTS if artifact.promoted
+    }
+    assert promoted_read.issubset(set(contract_names))
+
+    review_system = build_review_system_prompt()
+    for prompt_text in (proposal_system, task_body, review_system):
+        assert "glossary.md" not in prompt_text
+    assert "dims.yaml" in review_system

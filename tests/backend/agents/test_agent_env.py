@@ -577,21 +577,82 @@ def test_host_run_in_a_private_home_without_credentials_is_refused(monkeypatch, 
 
 
 def test_backends_and_agent_env_vars_match_bidirectionally():
-    """Every registered backend has an AGENT_ENV_VARS entry and vice versa,
-    and every entry declares its official default endpoint URL."""
+    """AGENT_ENV_VARS and VALID_AGENTS derive directly from the registered
+    backends in registry order, with each backend owning its own env_vars."""
     from backend.agents import _BACKENDS, available_clis, get_backend
     from backend.agents.base import AGENT_ENV_VARS
+    from backend.service import agent_credentials as creds
 
-    assert set(_BACKENDS) == set(AGENT_ENV_VARS)
-    assert set(available_clis()) == set(AGENT_ENV_VARS)
-    for cli, backend in _BACKENDS.items():
+    clis = available_clis()
+    assert clis == tuple(_BACKENDS.keys())
+    assert tuple(AGENT_ENV_VARS.keys()) == clis
+    assert clis == creds.VALID_AGENTS
+    for cli in clis:
+        backend = get_backend(cli)
+        assert backend is _BACKENDS[cli]
         assert backend.cli_name == cli
-        assert get_backend(cli) is backend
-    for cli, spec in AGENT_ENV_VARS.items():
+        assert backend.env_vars is not None
+        assert AGENT_ENV_VARS[cli] == backend.env_vars
+        spec = AGENT_ENV_VARS[cli]
         assert spec.credentials, cli
         assert spec.base_url and spec.model, cli
         assert spec.default_base_url.startswith("https://"), cli
         assert not spec.default_base_url.endswith("/"), cli
+
+
+def test_registry_rejects_duplicate_cli_name_and_invalid_env_vars():
+    """Falsifiable gate on the sole backend registration entry point:
+    duplicate/blank cli_name or missing/incomplete env_vars must raise."""
+    import pytest
+    from backend.agents import _build_registry
+    from backend.agents.base import AgentBackend, AgentEnvVars
+
+    class _StubBackend(AgentBackend):
+        def spawn(self, prompt, env=None, workspace=None):
+            raise NotImplementedError
+
+        def parse_event(self, evt):
+            return []
+
+    def _make(cli: str, spec):
+        b = _StubBackend()
+        b.cli_name = cli
+        b.env_vars = spec
+        return b
+
+    valid_spec = AgentEnvVars(
+        credentials=("STUB_API_KEY",),
+        base_url="STUB_BASE_URL",
+        model="STUB_MODEL",
+        default_base_url="https://api.stub.example",
+    )
+
+    # Duplicate cli_name must be rejected instead of silently overwriting.
+    with pytest.raises(ValueError, match="Duplicate"):
+        _build_registry((_make("stub", valid_spec), _make("stub", valid_spec)))
+
+    # Empty / whitespace cli_name must be rejected.
+    for bad_cli in ("", "   ", " stub "):
+        with pytest.raises(ValueError, match="cli_name"):
+            _build_registry((_make(bad_cli, valid_spec),))
+
+    # Missing env_vars (the base default None) must be rejected on registration.
+    with pytest.raises(ValueError, match="env_vars"):
+        _build_registry((_make("stub", None),))
+
+    # Incomplete or malformed env_vars fields must be rejected.
+    bad_specs = [
+        AgentEnvVars((), "STUB_BASE_URL", "STUB_MODEL", "https://api.stub.example"),
+        AgentEnvVars(("  ",), "STUB_BASE_URL", "STUB_MODEL", "https://api.stub.example"),
+        AgentEnvVars(("STUB_API_KEY",), "", "STUB_MODEL", "https://api.stub.example"),
+        AgentEnvVars(("STUB_API_KEY",), "STUB_BASE_URL", " ", "https://api.stub.example"),
+        AgentEnvVars(("STUB_API_KEY",), "STUB_BASE_URL", "STUB_MODEL", "http://api.stub.example"),
+        AgentEnvVars(("STUB_API_KEY",), "STUB_BASE_URL", "STUB_MODEL", "https://api.stub.example/"),
+        AgentEnvVars(("STUB_API_KEY",), "STUB_BASE_URL", "STUB_MODEL", "https://"),
+    ]
+    for bad_spec in bad_specs:
+        with pytest.raises(ValueError):
+            _build_registry((_make("stub", bad_spec),))
 
 
 def test_safe_env_allowlist_is_disjoint_from_agent_env_vars():

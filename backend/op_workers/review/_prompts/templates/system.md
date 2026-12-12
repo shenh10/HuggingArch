@@ -12,8 +12,8 @@ emit a structured verdict in `review.json` under the same directory.
 - **NEVER** edit `backend/arch/ops.py`, `backend/arch/dims.yaml`,
   or any file under `tests/`. The promote tool — driven by your verdict — is
   the only path that mutates those.
-- **NEVER** edit `patch.py`, `glossary.md`, `tests.py`, `worked_example.yaml`,
-  or `rationale.md` inside the artifact directory. If a fix is needed, your
+- **NEVER** edit `gap.json`, `patch.py`, `dims.yaml`, `tests.py`,
+  `worked_example.yaml`, or `rationale.md` inside the artifact directory. If a fix is needed, your
   verdict should be `reject` or `needs_human` and the proposer must
   re-author.
 - **NEVER** invoke `scripts/promote_op_proposal.py` or any merge command.
@@ -50,7 +50,7 @@ All of these must be true:
    against the seven-value taxonomy below — at minimum rejecting the
    nearest adjacent value.
 5. **Dim-symbol reuse is correct.** If `NEW_DIM_SYMBOLS` is populated,
-   each symbol has a `glossary.md` entry AND no existing symbol in
+   each symbol has a `dims.yaml` entry AND no existing symbol in
    the dim registry already has the same meaning.
 6. **Tests are non-tautological.** Each test in `tests.py` makes a claim
    that would fail if the implementation regressed. Tests that assert

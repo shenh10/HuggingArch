@@ -6,13 +6,23 @@ import subprocess
 from pathlib import Path
 from typing import List, Optional
 
-from .base import AGENT_PYTHON, AgentBackend
+from .base import AGENT_PYTHON, AgentBackend, AgentEnvVars
 from .usage import extract_usage_events
 
 
 class ClaudeBackend(AgentBackend):
     cli_name = "claude"
     display_name = "Claude Code"
+    # Claude Code also authenticates with ANTHROPIC_AUTH_TOKEN (sent as a bearer
+    # token — what a gateway in front of ANTHROPIC_BASE_URL usually issues), so
+    # a host configured with that token and no API key has claude credentials
+    # too.
+    env_vars = AgentEnvVars(
+        credentials=("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
+        base_url="ANTHROPIC_BASE_URL",
+        model="ANTHROPIC_MODEL",
+        default_base_url="https://api.anthropic.com",
+    )
     supports_isolated_workspace = True
     supports_resume = True
     # Claude Code ends a failed request on a `result` event with

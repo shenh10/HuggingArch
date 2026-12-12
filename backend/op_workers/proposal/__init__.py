@@ -28,6 +28,10 @@ Public API (consumed by api / scripts):
   • Prompt building: prepare_propose_op_prompt
   • Execution: stream_agent (mirror of spec_worker.stream_agent)
 """
+from .artifacts import (
+    PROPOSAL_ARTIFACTS,
+    ProposalArtifact,
+)
 from .runtime import (
     acquire,
     release,
@@ -55,7 +59,9 @@ __all__ = [
     "GAP_DIR",
     "LOG_DIR",
     "PROPOSALS_DIR",
+    "PROPOSAL_ARTIFACTS",
     "VALID_AGENT_CLIS",
+    "ProposalArtifact",
     "acquire",
     "build_propose_op_prompt",
     "configure_runtime",

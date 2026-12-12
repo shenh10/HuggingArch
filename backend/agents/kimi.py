@@ -12,7 +12,7 @@ from typing import List, Optional
 
 import httpx
 
-from .base import AgentBackend
+from .base import AgentBackend, AgentEnvVars
 from .usage import extract_usage_events
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,12 @@ logger = logging.getLogger(__name__)
 class KimiBackend(AgentBackend):
     cli_name = "kimi"
     display_name = "Kimi Code"
+    env_vars = AgentEnvVars(
+        credentials=("KIMI_MODEL_API_KEY",),
+        base_url="KIMI_MODEL_BASE_URL",
+        model="KIMI_MODEL_NAME",
+        default_base_url="https://api.moonshot.cn",
+    )
     # Resume rides the `session.resume_hint` meta event that print mode emits
     # at end of turn ({"type": "session.resume_hint", "session_id": ...},
     # verified on kimi-code 2.1.1) and `--session <id>` for the follow-up

@@ -91,34 +91,11 @@ class AgentEnvVars(NamedTuple):
         return self.credentials[0]
 
 
-# The only credentials a host-managed agent may receive from the server's own
-# environment. Keep this mapping in core so both subprocess construction and
-# service BYOK storage use the same names. A selected agent receives only its
-# own variables.
-#
-# Claude Code also authenticates with ANTHROPIC_AUTH_TOKEN (sent as a bearer
-# token — what a gateway in front of ANTHROPIC_BASE_URL usually issues), so a
-# host configured with that token and no API key has claude credentials too.
-AGENT_ENV_VARS: dict[str, AgentEnvVars] = {
-    "claude": AgentEnvVars(
-        ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"),
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_MODEL",
-        "https://api.anthropic.com",
-    ),
-    "codex": AgentEnvVars(
-        ("OPENAI_API_KEY",),
-        "OPENAI_BASE_URL",
-        "OPENAI_MODEL",
-        "https://api.openai.com",
-    ),
-    "kimi": AgentEnvVars(
-        ("KIMI_MODEL_API_KEY",),
-        "KIMI_MODEL_BASE_URL",
-        "KIMI_MODEL_NAME",
-        "https://api.moonshot.cn",
-    ),
-}
+# Derived in-place by `backend/agents/__init__.py` from each registered
+# `AgentBackend.env_vars` declaration (in registry order). Kept on `base`
+# so existing `from backend.agents.base import AGENT_ENV_VARS` callers keep
+# working without a second handwritten CLI roster.
+AGENT_ENV_VARS: dict[str, AgentEnvVars] = {}
 
 
 def build_scrubbed_env(overlay: Optional[dict] = None) -> dict:
@@ -233,6 +210,10 @@ class AgentBackend(ABC):
 
     cli_name: str = ""          # matches SPEC_AGENT_CLI value
     display_name: str = ""      # human-readable name (shown in server logs)
+    # Credential/endpoint env-var contract for this CLI. Every registered
+    # concrete backend declares a complete AgentEnvVars; the base default stays
+    # None so lightweight test doubles don't have to stub it.
+    env_vars: Optional[AgentEnvVars] = None
     supports_isolated_workspace: bool = False
     # True when the CLI can re-enter a finished session with a follow-up turn
     # (claude: `-p --resume <id>`). The runner prefers this on repair rounds so

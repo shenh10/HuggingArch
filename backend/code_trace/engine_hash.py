@@ -27,8 +27,9 @@ from .source import normalized_py_source
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 #: The engine trees, in the order their files are hashed: the one
-#: declaration of them (`tests/meta/test_code_trace_gate.py` holds its AST
-#: rules over these, `tests/backend/test_fingerprint.py` copies these).
+#: declaration of them (`tests/backend/code_trace/test_provider.py` pins
+#: `engine_files()`/`code_chunks()` against them, and
+#: `tests/backend/test_fingerprint.py` copies them).
 #:
 #: Narrower than `provider.TRACED_TREES`, which adds `backend.measure` and
 #: `backend.hf`: that names what a *verifying* trace may name, down to the

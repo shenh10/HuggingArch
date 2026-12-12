@@ -1,4 +1,4 @@
-"""Reviewer prompt components — artifact listing + ops_doc + glossary.
+"""Reviewer prompt components — artifact listing + ops_doc + dim registry.
 
 Re-uses `op_workers.proposal._prompts.components` for the
 registry-snapshot helpers so the reviewer sees identically what the
@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from backend.op_workers.proposal.artifacts import PROPOSAL_ARTIFACTS
 from backend.op_workers.proposal._prompts.components import (
     build_existing_ops_doc,
     read_dim_registry,
@@ -20,27 +21,20 @@ from backend.op_workers.proposal._prompts.components import (
 def build_artifact_listing(op_dir: Path | str) -> str:
     """Dump every artifact file under `op_dir/` as a fenced block.
 
-    Files are emitted in a stable order matching the proposer's
-    contract (gap → patch → glossary → tests → worked_example →
-    rationale). Anything else in the directory is appended at the
-    end so unexpected files surface to the reviewer instead of
-    being silently dropped.
+    Files are emitted in the proposer contract order declared by
+    `PROPOSAL_ARTIFACTS` (gap.json → patch.py → dims.yaml → tests.py →
+    worked_example.yaml → rationale.md). Anything else in the directory is
+    appended at the end so unexpected files surface to the reviewer instead
+    of being silently dropped.
     """
     op_dir = Path(op_dir)
     if not op_dir.is_dir():
         return f"(artifact directory not found: {op_dir})"
 
-    artifact_order = (
-        "gap.json",
-        "patch.py",
-        "glossary.md",
-        "tests.py",
-        "worked_example.yaml",
-        "rationale.md",
-    )
+    contract_names = tuple(artifact.filename for artifact in PROPOSAL_ARTIFACTS)
     files = {f.name for f in op_dir.iterdir() if f.is_file()}
-    ordered = [n for n in artifact_order if n in files]
-    extras = sorted(files - set(artifact_order))
+    ordered = [n for n in contract_names if n in files]
+    extras = sorted(files - set(contract_names))
 
     chunks: list[str] = []
     for name in ordered + extras:

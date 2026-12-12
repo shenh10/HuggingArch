@@ -6,13 +6,19 @@ import re
 import subprocess
 from typing import List, Optional
 
-from .base import AgentBackend
+from .base import AgentBackend, AgentEnvVars
 from .usage import extract_usage_events
 
 
 class CodexBackend(AgentBackend):
     cli_name = "codex"
     display_name = "Codex"
+    env_vars = AgentEnvVars(
+        credentials=("OPENAI_API_KEY",),
+        base_url="OPENAI_BASE_URL",
+        model="OPENAI_MODEL",
+        default_base_url="https://api.openai.com",
+    )
     supports_resume = True
     # `codex exec --json` ends a refused request on `turn.failed` quoting the
     # HTTP status (`unexpected status 401 Unauthorized: Missing bearer or

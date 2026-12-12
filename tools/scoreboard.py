@@ -289,9 +289,9 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("backend/hf/vllm_source.py", "NON_SEMANTIC_DIRS"): "上游 vLLM 仓库非语义子目录外部词表;test_vllm_source 门禁校验合法段名、与核心语义目录互斥并绑定 VllmTree.module_files 过滤",
     ("backend/hf/vllm_source.py", "_NON_TARGET_DEVICE_TYPES"): "上游 vLLM 非目标设备名唯一事实源;_platform_method_truth/_platform_test_truth 直接消费它与 _TARGET_DEVICE,test_vllm_source 门禁校验标识合法性、全路径求值与单源联动",
     # --- F7: Agent CLI specs, sandbox env allowlist, and engine hash trees ---
-    ("backend/agents/base.py", "AGENT_ENV_VARS"): "the single authoritative agent CLI env/default-endpoint spec table; backend/agents/__init__.py enforces set(_BACKENDS) == set(AGENT_ENV_VARS) at import time and test_agent_env.py pins the bidirectional gate",
+    # --- F7: Sandbox env allowlist and engine hash trees ---
     ("backend/agents/base.py", "_SAFE_ENV_ALLOWLIST"): "sandbox host-env pass-through allowlist (security policy, not a domain roster); test_agent_env.py pins disjointness from AGENT_ENV_VARS and test_lake.py guards against lake-secret leaks",
-    ("backend/code_trace/engine_hash.py", "TREES"): "the single declaration of engine source trees hashed into GlobalHash; engine_files() raises ValueError if any tree is missing and test_code_trace_gate.py / test_fingerprint.py consume it",
+    ("backend/code_trace/engine_hash.py", "TREES"): "the single declaration of engine source trees hashed into GlobalHash; engine_files() and code_chunks() raise ValueError if any tree is missing or empty, pinned by tests/backend/code_trace/test_provider.py and consumed by tests/backend/test_fingerprint.py",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")
