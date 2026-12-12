@@ -260,5 +260,322 @@ class TestKvGrowthLaw(unittest.TestCase):
                         "constant_state must fire on an Lq-dependent stream")
 
 
+class TestMixedAndParameterizedSwaAxioms(unittest.TestCase):
+    """Mixed-ownership and parameterized SWA window contracts:
+    - Owning a windowed key while borrowing an unbounded full value must fail
+      `swa_cache_unbounded` (no short-circuit when `tensors` is non-empty);
+    - Owning a constant recurrent state while borrowing windowed SWA KV must
+      pass (no false positive when owned tensors are non-growing);
+    - Parameterized `param_attn` bound to `kv_store` sets `persists=True` and
+      surfaces `kv_store`'s tensors to `_window_contract` and
+      `_check_config_windowing`, while `kv_borrowed` keeps `persists=False`."""
+
+    def test_window_contract_unit_merges_owned_and_borrowed_tensors(self):
+        import sympy as sp
+        from backend.arch.eval.cache import CachedTensor
+        from backend.arch.validate._axioms import _Call
+
+        s_kv = sp.Symbol("s_kv")
+        win_t = CachedTensor(
+            node=1, name="k_win", elements=sp.Integer(16),
+            stored=sp.Min(sp.Integer(4), s_kv), read=sp.Min(sp.Integer(4), s_kv),
+        )
+        full_t = CachedTensor(
+            node=2, name="v_full", elements=sp.Integer(16),
+            stored=s_kv, read=s_kv,
+        )
+        state_t = CachedTensor(
+            node=3, name="conv_state", elements=sp.Integer(64),
+            stored=sp.Integer(1), read=sp.Integer(1), recurrent=True,
+        )
+
+        # Owned window + borrowed unbounded full -> must fail swa_cache_unbounded.
+        mixed_bad = _Call(
+            template="mixed_swa", path="layers.1.attn", role="attention",
+            label="SWA", axioms=None, tensors=(win_t,),
+            borrowed_tensors=(full_t,), dims={},
+        )
+        self.assertEqual(
+            [f.kind for f in mixed_bad._window_contract()],
+            ["swa_cache_unbounded"],
+        )
+
+        # Owned constant state + borrowed window -> must pass.
+        state_plus_win = _Call(
+            template="state_swa", path="layers.1.attn", role="attention",
+            label="SWA", axioms=None, tensors=(state_t,),
+            borrowed_tensors=(win_t,), dims={},
+        )
+        self.assertEqual(state_plus_win._window_contract(), [])
+
+        # Owned constant state + borrowed unbounded full -> must fail.
+        state_plus_full = _Call(
+            template="state_swa", path="layers.1.attn", role="attention",
+            label="SWA", axioms=None, tensors=(state_t,),
+            borrowed_tensors=(full_t,), dims={},
+        )
+        self.assertEqual(
+            [f.kind for f in state_plus_full._window_contract()],
+            ["swa_cache_unbounded"],
+        )
+
+        # Owned constant state alone (no growing stream at all) -> must fail.
+        state_only = _Call(
+            template="state_swa", path="layers.1.attn", role="attention",
+            label="SWA", axioms=None, tensors=(state_t,),
+            borrowed_tensors=(), dims={},
+        )
+        self.assertEqual(
+            [f.kind for f in state_only._window_contract()],
+            ["swa_cache_unbounded"],
+        )
+
+    def test_mixed_ownership_swa_end_to_end_negative_and_positive(self):
+        from tests.backend.arch.test_type_contracts import (
+            _BASE_CFG,
+            _load_yaml_spec,
+        )
+
+        # Negative: family=SWA owns windowed K and borrows unbounded full V.
+        mixed_bad_spec = """
+match: { model_type: [_test_axioms_mixed_swa_bad] }
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "2"
+  d_head: "8"
+  s_window: config.sliding_window
+blocks:
+  full_owner:
+    role: attention
+    cache: { family: GQA, entries: [{ node: k, kind: kv }, { node: v, kind: kv }] }
+    stream_out: { shared_v: v }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: v, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  mixed_swa:
+    role: attention
+    cache: { family: SWA, entries: [{ node: k_win, kind: kv }] }
+    reads: [shared_v]
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_win: { op: sliding_window_kv, in: k_raw, dims: { s_window: s_window } }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k_win, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: shared_v, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0: { graph: { a: { op: full_owner, in: x } }, outputs: [a] }
+  b1: { graph: { a: { op: mixed_swa, in: x } }, outputs: [a] }
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_v: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_v: "0" } }
+      map: { p: { template: b0 }, c: { template: b1 } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        r_bad = _load_yaml_spec(
+            mixed_bad_spec,
+            {**_BASE_CFG, "model_type": "_test_axioms_mixed_swa_bad", "sliding_window": 4},
+        )
+        findings_bad = run_axiom_checks("mixed_bad", r_bad)
+        self.assertIn(
+            ("swa_cache_unbounded", "mixed_swa"),
+            [(f.kind, f.template) for f in findings_bad],
+        )
+
+        # Positive: family=SWA owns constant recurrent state and borrows windowed SWA KV.
+        mixed_good_spec = """
+match: { model_type: [_test_axioms_mixed_swa_good] }
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "2"
+  d_head: "8"
+  s_window: config.sliding_window
+  s_conv_kernel: "4"
+blocks:
+  swa_owner:
+    role: attention
+    cache: { family: SWA, entries: [{ node: kv_win, kind: kv }] }
+    stream_out: { shared_kv: kv_win }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv_win: { op: sliding_window_kv, in: kv_raw, dims: { s_window: s_window } }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: kv_win, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  state_plus_borrowed_swa:
+    role: attention
+    cache:
+      family: SWA
+      entries:
+        - { state: conv_state, shape: [d_model, s_conv_kernel], carrier: q_proj, kind: conv_state }
+    reads: [shared_kv]
+    graph:
+      q_proj: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q_proj, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: shared_kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0: { graph: { a: { op: swa_owner, in: x } }, outputs: [a] }
+  b1: { graph: { a: { op: state_plus_borrowed_swa, in: x } }, outputs: [a] }
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_kv: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_kv: "0" } }
+      map: { p: { template: b0 }, c: { template: b1 } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        r_good = _load_yaml_spec(
+            mixed_good_spec,
+            {**_BASE_CFG, "model_type": "_test_axioms_mixed_swa_good", "sliding_window": 4},
+        )
+        self.assertEqual(run_axiom_checks("mixed_good", r_good), [])
+
+    def test_parameterized_swa_source_layer_persists_and_checks_config_windowing(self):
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.validate._axioms import _Call
+        from tests.backend.arch.test_type_contracts import (
+            _BASE_CFG,
+            _load_yaml_spec,
+        )
+
+        def _spec(windowed: bool) -> str:
+            sw_dim = '  s_window: config.sliding_window\n' if windowed else ''
+            kv_nodes = (
+                '      kv_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }\n'
+                '      kv: { op: sliding_window_kv, in: kv_raw, dims: { s_window: s_window } }\n'
+                if windowed else
+                '      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }\n'
+            )
+            return f"""
+match: {{ model_type: [_test_axioms_param_swa_{windowed}] }}
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "2"
+  d_head: "8"
+{sw_dim}blocks:
+  kv_store:
+    cache: {{ entries: [{{ node: kv, kind: kv }}] }}
+    stream_out: {{ shared_kv: kv }}
+    graph:
+{kv_nodes}    outputs: [kv]
+  kv_borrowed:
+    reads: [shared_kv]
+    graph:
+      kv: {{ op: identity, in: shared_kv }}
+    outputs: [kv]
+  param_attn:
+    role: attention
+    cache: {{ family: SWA }}
+    params: {{ kv_source: {{ kind: component }} }}
+    graph:
+      q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      kv: {{ op: <kv_source>, in: x }}
+      qh: {{ op: head_split, in: q, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+  layer_blk:
+    params: {{ attn: {{ kind: component }} }}
+    graph: {{ a: {{ op: <attn>, in: x }} }}
+    outputs: [a]
+model_inputs: {{ input_ids: {{ kind: tokens }} }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: {{ hidden: {{ carries: true }}, shared_kv: {{}} }}
+    per_layer:
+      assign:
+        - {{ type: p, range: ["0", "0"] }}
+        - {{ type: c, rest: true, reads_from: {{ shared_kv: "0" }} }}
+      map:
+        p:
+          template: layer_blk
+          params:
+            attn: {{ template: param_attn, params: {{ kv_source: kv_store }} }}
+        c:
+          template: layer_blk
+          params:
+            attn: {{ template: param_attn, params: {{ kv_source: kv_borrowed }} }}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+        # Windowed kv_store -> passes, layer 0 persists=True & keeps_a_window=True, layer 1 persists=False.
+        cfg_ok = {**_BASE_CFG, "model_type": "_test_axioms_param_swa_True", "sliding_window": 4}
+        r_ok = _load_yaml_spec(_spec(True), cfg_ok)
+        self.assertEqual(run_axiom_checks("param_ok", r_ok), [])
+        analysis = Deployment(Program.of(r_ok)).at(batch=1, input_tokens=16).analyze()
+        attn_calls = [c for c in _Call.all_in(r_ok, analysis) if c.template == "param_attn"]
+        self.assertEqual([c.persists for c in attn_calls], [True, False])
+        self.assertTrue(attn_calls[0].keeps_a_window)
+        self.assertEqual(len(attn_calls[1].borrowed_tensors), 1)
+
+        # Unbounded kv_store with config sliding_window=4 -> catches BOTH
+        # swa_cache_unbounded AND windowing_declared_but_unmodelled.
+        cfg_bad = {**_BASE_CFG, "model_type": "_test_axioms_param_swa_False", "sliding_window": 4}
+        r_bad = _load_yaml_spec(_spec(False), cfg_bad)
+        kinds = _kinds(run_axiom_checks("param_bad", r_bad))
+        self.assertIn("swa_cache_unbounded", kinds)
+        self.assertIn("windowing_declared_but_unmodelled", kinds)
+
+
 if __name__ == "__main__":
     unittest.main()

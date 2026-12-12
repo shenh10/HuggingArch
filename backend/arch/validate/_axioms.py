@@ -19,7 +19,12 @@ from typing import Any, List, Mapping, Optional, Tuple
 
 import backend.arch.cache_families as cache_families
 import backend.arch.roles as roles
-from backend.arch.eval.cache import CachedTensor, borrowed_by_call, by_call
+from backend.arch.eval.cache import (
+    CachedTensor,
+    borrowed_by_call,
+    by_call,
+    owned_by_call,
+)
 from backend.arch.eval.values import CACHE_LEN
 from backend.arch.eval.dim import algebra, as_extent, eval_dim_expr
 from backend.arch.eval.program import BlockStage, Program
@@ -75,6 +80,17 @@ def _expr_depends_on_s_kv(expr) -> bool:
     return CACHE_LEN in algebra(expr).free_symbols
 
 
+def _subtree_uids(node) -> frozenset:
+    out = set()
+    stack = [node]
+    while stack:
+        cur = stack.pop()
+        out.add(cur.uid)
+        if cur.children:
+            stack.extend(cur.children)
+    return frozenset(out)
+
+
 @dataclass(frozen=True)
 class _Call:
     """One call of a component, as the model's analysis grew it: the cache
@@ -114,6 +130,7 @@ class _Call:
         forms = forms or {}
         spec = analysis.program.spec
         caches = by_call(analysis)
+        subtree_owned = owned_by_call(analysis)
         borrowed = borrowed_by_call(analysis)
         out: List[_Call] = []
         for node in analysis.program.language_nodes():
@@ -123,6 +140,15 @@ class _Call:
                 continue
             bg = spec.get_block(node.op)
             cache = caches.get(node)
+            own_direct = cache.tensors if cache is not None else ()
+            sub_map = subtree_owned.get(node)
+            extra_owned: Tuple[CachedTensor, ...] = ()
+            if sub_map:
+                subtree = _subtree_uids(node)
+                extra_owned = tuple(
+                    tensor for ref, tensor in sub_map.items()
+                    if ref.component != node.uid and ref.component in subtree
+                )
             borrowed_map = borrowed.get(node)
             out.append(cls(
                 template=(forms.get(node.op) or bg.synth_template
@@ -131,12 +157,15 @@ class _Call:
                 role=bg.role,
                 label=node.kv_label,
                 axioms=bg.axioms,
-                tensors=cache.tensors if cache is not None else (),
+                tensors=own_direct + extra_owned,
                 borrowed_tensors=(
                     tuple(borrowed_map.values()) if borrowed_map else ()
                 ),
                 dims=analysis.node_dims.get(node) or {},
-                persists=cache.persists if cache is not None else False,
+                persists=(
+                    (cache.persists if cache is not None else False)
+                    or bool(extra_owned)
+                ),
             ))
         if only_forms:
             return out
@@ -207,13 +236,14 @@ class _Call:
         """A sliding-window cache family keeps windows: every tensor that
         grows with the sequence caps, and at least one does.
 
-        When a call owns no persistent tensors of its own and borrows external
-        persisting tensors, judge the borrowed tensors' boundedness — so a
-        legitimate borrowed SWA layer passes while an SWA-labeled call
-        borrowing unbounded full KV still fails `swa_cache_unbounded`."""
+        Judges the union of subtree-owned persistent tensors and externally
+        borrowed persistent tensors: a mixed-ownership SWA call that owns a
+        windowed key and borrows an unbounded full value still fails
+        `swa_cache_unbounded`, while one that owns a constant recurrent state
+        and borrows windowed SWA KV passes."""
         if self.label not in cache_families.of_kind("windowed"):
             return []
-        subject = self.tensors if self.tensors else self.borrowed_tensors
+        subject = self.tensors + self.borrowed_tensors
         growing = [t for t in subject if t.is_growing]
         if growing and all(_is_window(t) for t in growing):
             return []

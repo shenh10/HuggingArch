@@ -1302,3 +1302,120 @@ model:
                 ffn_topo = kv_cache_topology(resolved, "plain_ffn")
                 self.assertIsNone(ffn_topo.label)
                 self.assertFalse(ffn_topo.supported)
+
+    def test_owned_in_subtree_and_borrowed_reads_form_orthogonal_partition(self):
+        """`owned_in_subtree` / `owned_by_call` and `borrowed_reads` /
+        `borrowed_by_call` partition every component call's persisting cache
+        lineage cleanly (disjoint even on absorbed sub-components like
+        `dsv4_indexer` and parameterized slots like `kv_store`/`kv_borrowed`)."""
+        from backend.arch.eval.cache import (
+            borrowed_by_call,
+            borrowed_reads,
+            owned_by_call,
+            owned_in_subtree,
+        )
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+        from tests.snapshots import resolve_snapshot, shared_loader
+
+        r_v4 = resolve_snapshot("deepseek-ai/DeepSeek-V4-Pro", shared_loader())
+        analysis = Deployment(Program.of(r_v4)).at(batch=1, input_tokens=16).analyze()
+        owned_layer = owned_by_call(analysis)
+        borrowed_layer = borrowed_by_call(analysis)
+        for node in analysis.program.language_nodes():
+            if not node.children:
+                continue
+            own = owned_layer.get(node) or {}
+            brw = borrowed_layer.get(node) or {}
+            self.assertEqual(set(own) & set(brw), set(), node.display_path)
+            if node.op == "dsv4_indexer":
+                # Absorbed sub-component owns its own tensors in subtree and
+                # must not falsely report borrowing them from its parent.
+                self.assertTrue(own)
+                self.assertEqual(brw, {})
+                self.assertEqual(owned_in_subtree(analysis, node), own)
+                self.assertEqual(borrowed_reads(analysis, node), {})
+
+    def test_context_sources_materializes_step_kv_live_branch_when_seeds_empty(self):
+        """Removing the `not seeds` short-circuit in `context_sources()` allows
+        a pure live-only model (0 persistent seeds) to materialize `step_kv`
+        `ContextBranch(seeds=frozenset(), ...)` and pass `live_covered`."""
+        from backend.arch.eval.cache import (
+            Edges,
+            cached_node_uids,
+            context_sources,
+            context_span_gaps,
+            live_covered,
+            live_covered_by_call,
+        )
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.transforms import Deployment
+
+        spec = """
+match: { model_type: [_test_pure_live_eval_cache] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }
+blocks:
+  live_attn:
+    role: attention
+    cache: { family: GQA }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_live: { op: step_kv, in: k_raw, dims: { s_live: s_ctx } }
+      v_live: { op: step_kv, in: v_raw, dims: { s_live: s_ctx } }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k_live, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: v_live, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  blk: { graph: { a: { op: live_attn, in: x } }, outputs: [a] }
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    template: blk
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        resolved = self._load(
+            spec,
+            {
+                "model_type": "_test_pure_live_eval_cache",
+                "hidden_size": 16,
+                "num_hidden_layers": 1,
+                "vocab_size": 64,
+                "torch_dtype": "bfloat16",
+            },
+        )
+        dec = (
+            Deployment(Program.of(resolved))
+            .at(batch=1, input_tokens=32)
+            .during("decode", cache_len=32)
+            .analyze()
+        )
+        self.assertEqual(cached_node_uids(dec.program), frozenset())
+        cov = context_sources(Edges(dec))
+        self.assertTrue(cov)
+        live_markers = [
+            n for n in dec.program.nodes() if n.op == "step_kv"
+        ]
+        self.assertEqual(len(live_markers), 2)
+        for m in live_markers:
+            self.assertIn(m.uid, cov)
+            self.assertEqual(cov[m.uid].seeds, frozenset())
+        self.assertEqual(context_span_gaps(dec), ())
+        attn_call = next(
+            n for n in dec.program.language_nodes() if n.op == "live_attn"
+        )
+        self.assertTrue(live_covered(dec, attn_call))
+        self.assertIn(attn_call.uid, live_covered_by_call(dec))

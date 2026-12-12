@@ -1107,8 +1107,6 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
     program = edges.program
     if seeds is None:
         seeds = cached_node_uids(program)
-    if not seeds:
-        return {}
     pedigree: Dict[int, ContextCoverage] = {
         uid: ContextCoverage((
             ContextBranch(seeds=frozenset((uid,)),
@@ -1797,8 +1795,10 @@ def borrowed_reads(
     First-class cross-layer borrow lineage materialized from the single walk's
     `kv_access(analysis)` and `resident(analysis)`. A `CacheRef` is borrowed by
     `call` iff a leaf inside `call`'s subtree reads it, it belongs to a
-    persisting `resident` cache, and its owning component (`ref.component`) is
-    outside `call`'s own subtree. Both validators and views read this one fact
+    persisting `resident` cache, and both its owning component (`ref.component`)
+    and its producing/carrier node (`tensor.node`) lie outside `call`'s own
+    subtree — forming an exact orthogonal partition with `owned_in_subtree`.
+    Both validators and views read this one fact
     instead of rescanning graph syntax.
     """
     if not call.children:
@@ -1815,7 +1815,7 @@ def borrowed_reads(
             if ref.component in subtree:
                 continue
             item = res.get(ref)
-            if item is not None:
+            if item is not None and item[2].node not in subtree:
                 found[ref] = item[2]
     return {
         ref: found[ref]
@@ -1840,6 +1840,135 @@ def borrowed_by_call(analysis: Any) -> Layer[Dict[CacheRef, CachedTensor]]:
         if reads:
             values[node.uid] = reads
     return Layer(analysis.program, values)
+
+
+def owned_in_subtree(
+    analysis: Any,
+    call: Identified,
+    *,
+    held: Optional[Mapping[CacheRef, Tuple[Any, Cache, CachedTensor]]] = None,
+) -> Dict[CacheRef, CachedTensor]:
+    """Persisting `{CacheRef: CachedTensor}` owned within `call`'s IR subtree.
+
+    Orthogonal complement to `borrowed_reads`: materializes every persisting
+    `resident` cached tensor whose owning component (`ref.component`) or
+    producing/carrier node (`tensor.node`) lies inside `call`'s subtree —
+    covering direct ownership on `call`, unabsorbed parameterized child slots
+    such as `kv_store`, and absorbed sub-components' own tensors. Disjoint from
+    `borrowed_reads` by construction.
+    """
+    if not call.children:
+        return {}
+    res = resident(analysis) if held is None else held
+    subtree, _leaves = _subtree_nodes(call)
+    found: Dict[CacheRef, CachedTensor] = {}
+    for ref, (_holder, _entry, tensor) in res.items():
+        if ref.component in subtree or tensor.node in subtree:
+            found[ref] = tensor
+    return {
+        ref: found[ref]
+        for ref in sorted(found, key=lambda r: (r.component, r.tensor))
+    }
+
+
+def owned_by_call(analysis: Any) -> Layer[Dict[CacheRef, CachedTensor]]:
+    """Every language-model component call's persisting subtree-owned cached
+    tensors (`owned_in_subtree`), keyed by call uid.
+
+    Computes `resident(analysis)` once for the whole walk. Component calls with
+    no persisting owned cache in their subtree are absent. Together with
+    `borrowed_by_call`, this partitions every call's persisting cache lineage
+    into subtree-owned vs external-borrowed tensors.
+    """
+    held = resident(analysis)
+    by_uid: Dict[int, List[Tuple[CacheRef, CachedTensor]]] = {}
+    for ref, (_holder, _entry, tensor) in held.items():
+        by_uid.setdefault(ref.component, []).append((ref, tensor))
+        if tensor.node != ref.component:
+            by_uid.setdefault(tensor.node, []).append((ref, tensor))
+    values: Dict[int, Dict[CacheRef, CachedTensor]] = {}
+    for node in analysis.program.language_nodes():
+        if not node.children:
+            continue
+        subtree, _leaves = _subtree_nodes(node)
+        found = {
+            ref: tensor
+            for uid in subtree
+            for ref, tensor in by_uid.get(uid, ())
+        }
+        if found:
+            values[node.uid] = {
+                ref: found[ref]
+                for ref in sorted(found, key=lambda r: (r.component, r.tensor))
+            }
+    return Layer(analysis.program, values)
+
+
+def _is_live_marker(analysis: Any, law_uid: Optional[int]) -> bool:
+    """Whether `law_uid` is a zero-storage live KV marker (`step_kv`), rather
+    than a cached stream marker (`kv_cache_view`, `sliding_window_kv`,
+    `token_pool_compressor`)."""
+    if law_uid is None:
+        return False
+    law = analysis.cache_positions.values.get(law_uid)
+    return law is not None and law.stored is not None and same_law(law.stored, 0)
+
+
+def live_covered(
+    analysis: Any,
+    call: Identified,
+    *,
+    edges: Optional[Edges] = None,
+    coverage: Optional[Mapping[int, ContextCoverage]] = None,
+) -> bool:
+    """True when `call`'s subtree contains at least one K/V reader leaf and
+    every K/V operand of every such leaf is explicitly covered by zero-storage
+    live context branch(es) (`step_kv`) materialized by `context_sources`."""
+    if not call.children:
+        return False
+    e = Edges(analysis) if edges is None else edges
+    cov = context_sources(e) if coverage is None else coverage
+    _subtree, leaves = _subtree_nodes(call)
+    kv_inputs = 0
+    for leaf in leaves:
+        if not e.covers(leaf):
+            continue
+        input_roles = _roles(leaf)
+        if not input_roles:
+            continue
+        for index, role in enumerate(input_roles):
+            if role not in ("k", "v"):
+                continue
+            kv_inputs += 1
+            sources = e.sources(leaf, index)
+            if not sources:
+                return False
+            for source in sources:
+                covered = covered_context_source(source, cov, e)
+                found = cov.get(covered.uid) if covered is not None else None
+                if found is None or not found.branches:
+                    return False
+                if not all(
+                    not branch.seeds
+                    and _is_live_marker(analysis, branch.law_node)
+                    for branch in found.branches
+                ):
+                    return False
+    return kv_inputs > 0
+
+
+def live_covered_by_call(analysis: Any) -> FrozenSet[int]:
+    """Uids of language-model component calls whose K/V readers are all
+    explicitly covered by zero-storage live (`step_kv`) branches."""
+    edges = Edges(analysis)
+    coverage = context_sources(edges)
+    if not coverage:
+        return frozenset()
+    return frozenset(
+        node.uid for node in analysis.program.language_nodes()
+        if node.children
+        and live_covered(analysis, node, edges=edges, coverage=coverage)
+    )
 
 
 @dataclass(frozen=True)

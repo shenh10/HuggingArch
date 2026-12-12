@@ -39,14 +39,18 @@ from __future__ import annotations
 
 from typing import Dict, List, Optional, Set, Tuple
 
+import sympy as sp
+
 import backend.arch.roles as roles
 from backend.arch.block_synthesis import binding_of
 from backend.arch.eval.cache import (
     borrowed_by_call,
     context_span_gaps,
     derive,
+    live_covered_by_call,
+    owned_by_call,
 )
-from backend.arch.eval.dim import value_of
+from backend.arch.eval.dim import value_of, varies
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import (
     Deployment,
@@ -76,50 +80,108 @@ def _subtree_uids(node) -> frozenset:
 
 
 class _LineageView:
-    """Single-walk cache ownership and cross-layer borrow lineage from
-    `eval.cache`, computed once per phase when any decode-path attention
-    component omits own `cache.entries`."""
+    """Single-walk cache ownership, cross-layer borrow, and explicit live-only
+    lineage from `eval.cache`, computed once per phase when any decode-path
+    attention component omits own `cache.entries`."""
 
     def __init__(self, analysis) -> None:
         self.analysis = analysis
         self.program = analysis.program
-        self.owned = derive(analysis)
+        self.direct_owned = derive(analysis)
+        self.subtree_owned = owned_by_call(analysis)
         self.borrowed = borrowed_by_call(analysis)
+        self.live_only = live_covered_by_call(analysis)
         self.gap_readers = frozenset(
             gap.reader for gap in context_span_gaps(analysis)
         )
 
-    def call_backed(self, call, *, allow_owned: bool = True) -> bool:
-        """True when `call` either owns persistent cache tensors or borrows
-        at least one external persistent `CacheRef` with zero context-span
-        gaps in its subtree."""
-        if allow_owned:
-            entry = self.owned.get(call)
-            if entry is not None and entry.tensors:
-                return True
-        if not self.borrowed.get(call):
-            return False
-        return not (self.gap_readers and (self.gap_readers & _subtree_uids(call)))
-
-    def all_calls_backed(self, name: str, *, allow_owned: bool = True) -> bool:
-        """Universal check across every decode-path invocation of `name`."""
-        calls = [
+    def calls_of(self, name: str) -> List:
+        return [
             node for node in self.program.language_nodes()
             if node.children and binding_of(self.program.spec, node.op, name)
         ]
+
+    def call_backed(
+        self,
+        call,
+        *,
+        allow_direct_owned: bool = True,
+        allow_slot_owned: bool = True,
+    ) -> bool:
+        """True iff `call` has zero context-span gaps in its subtree AND is
+        backed by at least one of:
+          1. Subtree-owned persisting cache (direct on `call` when
+             `allow_direct_owned`, or in a parameterized child/descendant slot
+             when `allow_slot_owned`);
+          2. External persisting `CacheRef` borrowed from outside `call`'s
+             subtree (`borrowed_by_call`);
+          3. Explicit live-only coverage (`step_kv` live branches covering
+             every K/V reader input in `call`'s subtree).
+        """
+        subtree = _subtree_uids(call)
+        if self.gap_readers and (self.gap_readers & subtree):
+            return False
+        if allow_direct_owned:
+            entry = self.direct_owned.get(call)
+            if entry is not None and entry.persists and entry.tensors:
+                return True
+        if allow_slot_owned:
+            sub_owned = self.subtree_owned.get(call)
+            if sub_owned and any(
+                ref.component != call.uid and ref.component in subtree
+                for ref in sub_owned
+            ):
+                return True
+        if self.borrowed.get(call):
+            return True
+        return call.uid in self.live_only
+
+    def all_calls_backed(
+        self,
+        name: str,
+        *,
+        allow_direct_owned: bool = True,
+        allow_slot_owned: bool = True,
+    ) -> bool:
+        """Universal check across every decode-path invocation of `name`."""
+        calls = self.calls_of(name)
         if not calls:
             return False
         return all(
-            self.call_backed(call, allow_owned=allow_owned) for call in calls
+            self.call_backed(
+                call,
+                allow_direct_owned=allow_direct_owned,
+                allow_slot_owned=allow_slot_owned,
+            )
+            for call in calls
         )
+
+    def owned_by_path(self, name: str) -> Dict[str, bool]:
+        """Per call-site `display_path` flag of whether `call`'s subtree owns
+        any persisting cache tensor."""
+        return {
+            call.display_path: bool(self.subtree_owned.get(call))
+            for call in self.calls_of(name)
+        }
 
 
 def _can_reuse_analysis(analysis, phase: str) -> bool:
-    if analysis is None or analysis.phase.kind != phase:
+    if analysis is None:
+        return False
+    rule = analysis.rule
+    if rule is None or rule.phase is None or rule.phase != phase:
+        return False
+    if analysis.binding is None:
+        return False
+    s_kv = value_of(analysis.binding.get("s_kv"))
+    if s_kv is None or varies(s_kv) or isinstance(s_kv, bool):
         return False
     if phase == "decode":
-        s_kv = value_of(analysis.binding.get("s_kv"))
-        return s_kv is not None and int(s_kv) > 1
+        if isinstance(s_kv, (int, float)):
+            return s_kv > 1
+        if isinstance(s_kv, sp.Basic) and s_kv.is_number:
+            return bool(s_kv > 1)
+        return False
     return True
 
 
@@ -160,6 +222,30 @@ def _missing_cache_finding(name: str) -> Finding:
     )
 
 
+def _decode_variant_drift_finding(
+    template: str, base_name: str, twin_name: str, *, reverse: bool,
+) -> Finding:
+    if reverse:
+        detail = (
+            f"decode_variant {twin_name!r} of {base_name!r} omits "
+            f"`{_CACHE_ENTRIES}` while prefill form {base_name!r} declares "
+            "own cached entries — prefill and decode cache ownership must "
+            "match (do not drop own entries in `decode_variant` to borrow "
+            "an external stream)."
+        )
+    else:
+        detail = (
+            f"attention component {base_name!r} omits `{_CACHE_ENTRIES}` "
+            f"while its `decode_variant` {twin_name!r} declares own cached "
+            "entries — prefill and decode cache ownership must match."
+        )
+    return Finding(
+        kind="attention_missing_kv_cached",
+        template=template,
+        detail=detail,
+    )
+
+
 def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
     """The robust, FP-free declaration-consistency contracts.
 
@@ -184,13 +270,13 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
         if phase in views:
             return views[phase]
         view: Optional[_LineageView] = None
-        if _can_reuse_analysis(analysis, phase):
-            try:
+        try:
+            if _can_reuse_analysis(analysis, phase):
                 view = _LineageView(analysis)
-            except _INFRASTRUCTURE:
-                raise
-            except Exception:
-                view = None
+        except _INFRASTRUCTURE:
+            raise
+        except Exception:
+            view = None
         if view is None:
             try:
                 dep = Deployment(program).at(
@@ -209,6 +295,12 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
                 view = None
         views[phase] = view
         return view
+
+    rebound = (
+        rebind_decode_variants(resolved, "decode")
+        if any(bg.decode_variant for _, bg in reachable)
+        else None
+    )
 
     for name, bg in reachable:
         role = bg.role
@@ -230,22 +322,47 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
         # nodes (per-token growing streams) or a `state:` entry under
         # cache.entries (constant-size recurrent state — linear attention /
         # SSM) — OR, when own entries are empty, every decode-path invocation
-        # must read at least one external persisted `CacheRef` with zero
+        # must be backed (subtree-owned slot cache, external persisted
+        # `CacheRef`, or explicit `step_kv` live-only coverage) with zero
         # uncovered `context_span_gaps` (verified via `eval.cache`).
         # Asked of decode-path attention only: an encoder's attention caches
         # nothing by construction.
         if name in decode_path and not kv_cached and not bg.kv_states:
+            twin_name = bg.decode_variant
+            twin = (
+                rebound.spec.get_block(name)
+                if twin_name and rebound is not None
+                else None
+            )
+            twin_is_attn = (
+                twin is not None
+                and roles.kind_of(twin.role) == "attention"
+                and not _is_attention_alias(rebound.spec, twin)
+            )
+            if twin_is_attn and (twin.kv_cached or twin.kv_states):
+                out.append(_decode_variant_drift_finding(
+                    name, name, twin_name, reverse=False,
+                ))
+                continue
             prefill_sub = phase_form(bg, "prefill") is not None
             decode_sub = phase_form(bg, "decode") is not None
             pv = _view("prefill")
             dv = _view("decode")
             prefill_ok = (
                 pv is not None
-                and pv.all_calls_backed(name, allow_owned=not prefill_sub)
+                and pv.all_calls_backed(
+                    name,
+                    allow_direct_owned=not prefill_sub,
+                    allow_slot_owned=True,
+                )
             )
             decode_ok = (
                 dv is not None
-                and dv.all_calls_backed(name, allow_owned=not decode_sub)
+                and dv.all_calls_backed(
+                    name,
+                    allow_direct_owned=not decode_sub,
+                    allow_slot_owned=True,
+                )
             )
             if not (prefill_ok and decode_ok):
                 out.append(_missing_cache_finding(name))
@@ -253,35 +370,52 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
     # Check `decode_variant` forms as well: `iter_reachable_components` walks
     # the prefill graph and does not follow `decode_variant`, so a decode form
     # that drops `cache.family` or `cache.entries` without borrowing external
-    # persisted KV must be caught here too.
-    if any(bg.decode_variant for _, bg in reachable):
-        rebound = rebind_decode_variants(resolved, "decode")
-        if rebound is not None:
-            seen_twin_labels: Set[str] = set()
-            seen_twin_caches: Set[Tuple[str, str]] = set()
-            for name, bg in reachable:
-                twin_name = bg.decode_variant
-                if not twin_name:
-                    continue
-                twin = rebound.spec.get_block(name)
-                if roles.kind_of(twin.role) != "attention":
-                    continue
-                if _is_attention_alias(rebound.spec, twin):
-                    continue
-                if not twin.kv_label and twin_name not in seen_twin_labels:
-                    seen_twin_labels.add(twin_name)
-                    out.append(_missing_label_finding(twin_name))
-                if (
-                    name in decode_path
-                    and not twin.kv_cached
-                    and not twin.kv_states
-                ):
+    # persisted KV — or drops own `entries` declared by the prefill form
+    # (reverse ownership drift) — must be caught here too.
+    if rebound is not None:
+        seen_twin_labels: Set[str] = set()
+        seen_twin_caches: Set[Tuple[str, str]] = set()
+        for name, bg in reachable:
+            twin_name = bg.decode_variant
+            if not twin_name:
+                continue
+            twin = rebound.spec.get_block(name)
+            if roles.kind_of(twin.role) != "attention":
+                continue
+            if _is_attention_alias(rebound.spec, twin):
+                continue
+            if not twin.kv_label and twin_name not in seen_twin_labels:
+                seen_twin_labels.add(twin_name)
+                out.append(_missing_label_finding(twin_name))
+            if (
+                name in decode_path
+                and not twin.kv_cached
+                and not twin.kv_states
+            ):
+                key = (twin_name, name)
+                base_has_own = bool((bg.kv_cached or []) or bg.kv_states)
+                if base_has_own:
+                    if key not in seen_twin_caches:
+                        seen_twin_caches.add(key)
+                        out.append(_decode_variant_drift_finding(
+                            twin_name, name, twin_name, reverse=True,
+                        ))
+                else:
                     dv = _view("decode")
                     twin_ok = (
                         dv is not None
-                        and dv.all_calls_backed(name, allow_owned=False)
+                        and dv.all_calls_backed(
+                            name,
+                            allow_direct_owned=False,
+                            allow_slot_owned=True,
+                        )
                     )
-                    key = (twin_name, name)
+                    if twin_ok and phase_form(bg, "prefill") is None:
+                        pv = _view("prefill")
+                        if pv is None or (
+                            pv.owned_by_path(name) != dv.owned_by_path(name)
+                        ):
+                            twin_ok = False
                     if not twin_ok and key not in seen_twin_caches:
                         seen_twin_caches.add(key)
                         out.append(_missing_cache_finding(twin_name))

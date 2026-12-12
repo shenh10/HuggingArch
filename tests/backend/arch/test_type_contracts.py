@@ -990,6 +990,581 @@ model:
             [(f.kind, f.template) for f in check_field_contracts(broken)],
         )
 
+    def test_real_analysis_main_path_and_checks_no_crash(self):
+        """End-to-end validate() main path: pass real `project_model(...,
+        checkpoint=True).analysis` to `run_type_contract_checks` and `_Checks`
+        for GQA, SWA, and Hy4-style MLA+DSA (`variant_phases: [prefill,
+        decode]`) borrowed models — asserting zero crashes and zero warnings."""
+        from backend.arch.eval.projection.result import project_model
+        from backend.arch.validate._axioms import run_axiom_checks
+        from backend.arch.validate._orchestrator import _Checks
+        from backend.arch.validate._type_contracts import (
+            run_type_contract_checks,
+        )
+
+        for family, windowed, cfg_extra in (
+            ("GQA", False, {}),
+            ("SWA", True, {"sliding_window": 4}),
+        ):
+            with self.subTest(family=family):
+                cfg = {**_BASE_CFG, **cfg_extra}
+                resolved = _load_yaml_spec(
+                    _cross_layer_kv_spec(family=family, windowed=windowed), cfg,
+                )
+                mr = project_model(resolved, checkpoint=True)
+                self.assertEqual(
+                    run_type_contract_checks("demo", resolved, analysis=mr.analysis),
+                    [],
+                )
+                checks = _Checks("demo", resolved, cfg, mr, None)
+                self.assertEqual(checks.crashed, [])
+                self.assertEqual(checks.type_contract_warnings, [])
+                self.assertEqual(run_axiom_checks("demo", resolved), [])
+
+        hy4_borrowed_spec = """
+match: { model_type: [_test_hy4_borrowed_main_path] }
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "2"
+  d_head: "8"
+  d_kv_lora: "8"
+  d_qk_rope: "4"
+  n_topk_keys: "4"
+blocks:
+  mla_owner_abs:
+    role: attention
+    attn_variant: DSA
+    cache:
+      family: MLA
+      entries:
+        - { node: kv_latent, kind: latent }
+        - { node: k_pe_rope, kind: rope_key }
+    stream_out: { shared_latent: kv_latent, shared_kpe: k_pe_rope }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kv_latent: { op: linear, in: x, dims: { in: d_model, out: d_kv_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_pe_rope: { op: linear, in: x, dims: { in: d_model, out: d_qk_rope }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv_view: { op: kv_cache_view, in: kv_latent, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kpe_view: { op: kv_cache_view, in: k_pe_rope, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kv_b: { op: head_broadcast, in: kv_view, dims: { n_heads: n_heads, d_head: d_kv_lora } }
+      kpe_b: { op: head_broadcast, in: kpe_view, dims: { n_heads: n_heads, d_head: d_qk_rope } }
+      score: { op: attention_score, in: [qh, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  mla_owner:
+    role: attention
+    attn_variant: DSA
+    decode_variant: mla_owner_abs
+    variant_phases: [prefill, decode]
+    cache:
+      family: MLA
+      entries:
+        - { node: kv_latent, kind: latent }
+        - { node: k_pe_rope, kind: rope_key }
+    stream_out: { shared_latent: kv_latent, shared_kpe: k_pe_rope }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kv_latent: { op: linear, in: x, dims: { in: d_model, out: d_kv_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_pe_rope: { op: linear, in: x, dims: { in: d_model, out: d_qk_rope }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv_view: { op: kv_cache_view, in: kv_latent, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kpe_view: { op: kv_cache_view, in: k_pe_rope, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kv_b: { op: head_broadcast, in: kv_view, dims: { n_heads: n_heads, d_head: d_kv_lora } }
+      kpe_b: { op: head_broadcast, in: kpe_view, dims: { n_heads: n_heads, d_head: d_qk_rope } }
+      score: { op: attention_score, in: [qh, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  mla_borrow_abs:
+    role: attention
+    attn_variant: DSA
+    cache: { family: MLA }
+    reads: [shared_latent, shared_kpe]
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kv_view: { op: kv_cache_view, in: shared_latent, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kpe_view: { op: kv_cache_view, in: shared_kpe, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kv_b: { op: head_broadcast, in: kv_view, dims: { n_heads: n_heads, d_head: d_kv_lora } }
+      kpe_b: { op: head_broadcast, in: kpe_view, dims: { n_heads: n_heads, d_head: d_qk_rope } }
+      score: { op: attention_score, in: [qh, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  mla_borrow:
+    role: attention
+    attn_variant: DSA
+    decode_variant: mla_borrow_abs
+    variant_phases: [prefill, decode]
+    cache: { family: MLA }
+    reads: [shared_latent, shared_kpe]
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kv_view: { op: kv_cache_view, in: shared_latent, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kpe_view: { op: kv_cache_view, in: shared_kpe, dims: { compress_ratio: "1", read_topk: n_topk_keys } }
+      kv_b: { op: head_broadcast, in: kv_view, dims: { n_heads: n_heads, d_head: d_kv_lora } }
+      kpe_b: { op: head_broadcast, in: kpe_view, dims: { n_heads: n_heads, d_head: d_qk_rope } }
+      score: { op: attention_score, in: [qh, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kv_b], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0: { graph: { a: { op: mla_owner, in: x } }, outputs: [a] }
+  b1: { graph: { a: { op: mla_borrow, in: x } }, outputs: [a] }
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_latent: {}, shared_kpe: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_latent: "0", shared_kpe: "0" } }
+      map: { p: { template: b0 }, c: { template: b1 } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        cfg_hy4 = {**_BASE_CFG, "model_type": "_test_hy4_borrowed_main_path"}
+        r_hy4 = _load_yaml_spec(hy4_borrowed_spec, cfg_hy4)
+        mr_hy4 = project_model(r_hy4, checkpoint=True)
+        self.assertEqual(
+            run_type_contract_checks("hy4", r_hy4, analysis=mr_hy4.analysis), [],
+        )
+        checks_hy4 = _Checks("hy4", r_hy4, cfg_hy4, mr_hy4, None)
+        self.assertEqual(checks_hy4.crashed, [])
+        self.assertEqual(checks_hy4.type_contract_warnings, [])
+        self.assertEqual(run_axiom_checks("hy4", r_hy4), [])
+
+    def test_can_reuse_analysis_handles_symbolic_and_unphased_without_crash(self):
+        import sympy as sp
+        from types import SimpleNamespace
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.projection.result import project_model
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.validate._type_contracts import (
+            _can_reuse_analysis,
+            run_type_contract_checks,
+        )
+
+        resolved = _load_yaml_spec(_cross_layer_kv_spec(family="GQA"), _BASE_CFG)
+        mr = project_model(resolved, checkpoint=True)
+        self.assertTrue(_can_reuse_analysis(mr.analysis, "prefill"))
+        self.assertFalse(_can_reuse_analysis(mr.analysis, "decode"))
+
+        # Missing / unphased rule or missing binding must safely return False.
+        self.assertFalse(_can_reuse_analysis(None, "prefill"))
+        self.assertFalse(
+            _can_reuse_analysis(SimpleNamespace(rule=None, binding=None), "prefill")
+        )
+        self.assertFalse(
+            _can_reuse_analysis(
+                SimpleNamespace(rule=SimpleNamespace(phase=None), binding=None),
+                "prefill",
+            )
+        )
+
+        # Symbolic Analysis (s_kv is a SymPy symbol) must not call bare int().
+        B = sp.Symbol("B", integer=True, positive=True)
+        S = sp.Symbol("S", integer=True, positive=True)
+        sym_p = (
+            Deployment(Program.of(resolved))
+            .at(batch=B, input_tokens=S)
+            .during("prefill")
+            .analyze()
+        )
+        sym_d = (
+            Deployment(Program.of(resolved))
+            .at(batch=B, input_tokens=S)
+            .during("decode", cache_len=S)
+            .analyze()
+        )
+        self.assertFalse(_can_reuse_analysis(sym_p, "prefill"))
+        self.assertFalse(_can_reuse_analysis(sym_d, "decode"))
+        self.assertEqual(
+            run_type_contract_checks("demo", resolved, analysis=sym_p), [],
+        )
+        self.assertEqual(
+            run_type_contract_checks("demo", resolved, analysis=sym_d), [],
+        )
+
+        # Concrete decode with s_kv == 1 is rejected; s_kv > 1 is reusable.
+        dec1 = (
+            Deployment(Program.of(resolved))
+            .at(batch=1, input_tokens=1)
+            .during("decode", cache_len=1)
+            .analyze()
+        )
+        dec32 = (
+            Deployment(Program.of(resolved))
+            .at(batch=1, input_tokens=32)
+            .during("decode", cache_len=32)
+            .analyze()
+        )
+        self.assertFalse(_can_reuse_analysis(dec1, "decode"))
+        self.assertTrue(_can_reuse_analysis(dec32, "decode"))
+
+    def test_parameterized_component_reuse_gqa_and_swa(self):
+        """One `param_attn` template with 0 direct `entries:` and
+        `params: { kv_source: { kind: component } }` bound to `kv_store` on
+        layer 0 and `kv_borrowed` on layer 1 passes contracts, axioms, and
+        context_span_gaps for both GQA and SWA with 0 persistent bytes on
+        layer 1."""
+        from backend.arch.eval import cache as cache_mod
+        from backend.arch.eval.cache_view import cache_view_from_analysis
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.projection.result import project_model
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.validate._axioms import run_axiom_checks
+        from backend.arch.validate._orchestrator import _Checks
+
+        def _param_spec(family: str, windowed: bool) -> str:
+            sw_dim = '  s_window: config.sliding_window\n' if windowed else ''
+            kv_nodes = (
+                '      kv_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }\n'
+                '      kv: { op: sliding_window_kv, in: kv_raw, dims: { s_window: s_window } }\n'
+                if windowed else
+                '      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }\n'
+            )
+            return f"""
+match: {{ model_type: [_test_param_reuse_{family}_{windowed}] }}
+dims:
+  d_model: config.hidden_size
+  n_layers: config.num_hidden_layers
+  n_vocab: config.vocab_size
+  n_heads: "2"
+  d_head: "8"
+{sw_dim}blocks:
+  kv_store:
+    cache: {{ entries: [{{ node: kv, kind: kv }}] }}
+    stream_out: {{ shared_kv: kv }}
+    graph:
+{kv_nodes}    outputs: [kv]
+  kv_borrowed:
+    reads: [shared_kv]
+    graph:
+      kv: {{ op: identity, in: shared_kv }}
+    outputs: [kv]
+  param_attn:
+    role: attention
+    cache: {{ family: {family} }}
+    params: {{ kv_source: {{ kind: component }} }}
+    graph:
+      q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      kv: {{ op: <kv_source>, in: x }}
+      qh: {{ op: head_split, in: q, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+  layer_blk:
+    params: {{ attn: {{ kind: component }} }}
+    graph: {{ a: {{ op: <attn>, in: x }} }}
+    outputs: [a]
+model_inputs: {{ input_ids: {{ kind: tokens }} }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: {{ hidden: {{ carries: true }}, shared_kv: {{}} }}
+    per_layer:
+      assign:
+        - {{ type: p, range: ["0", "0"] }}
+        - {{ type: c, rest: true, reads_from: {{ shared_kv: "0" }} }}
+      map:
+        p:
+          template: layer_blk
+          params:
+            attn: {{ template: param_attn, params: {{ kv_source: kv_store }} }}
+        c:
+          template: layer_blk
+          params:
+            attn: {{ template: param_attn, params: {{ kv_source: kv_borrowed }} }}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+        for family, windowed, cfg_extra, expected_pos in (
+            ("GQA", False, {}, 16),
+            ("SWA", True, {"sliding_window": 4}, 4),
+        ):
+            with self.subTest(family=family):
+                cfg = {
+                    **_BASE_CFG,
+                    "model_type": f"_test_param_reuse_{family}_{windowed}",
+                    **cfg_extra,
+                }
+                resolved = _load_yaml_spec(_param_spec(family, windowed), cfg)
+                mr = project_model(resolved, checkpoint=True)
+                self.assertEqual(
+                    check_field_contracts(resolved, analysis=mr.analysis), [],
+                )
+                checks = _Checks("param", resolved, cfg, mr, None)
+                self.assertEqual(checks.crashed, [])
+                self.assertEqual(checks.type_contract_warnings, [])
+                self.assertEqual(run_axiom_checks("param", resolved), [])
+
+                dec = (
+                    Deployment(Program.of(resolved))
+                    .at(batch=1, input_tokens=32)
+                    .during("decode", cache_len=32)
+                    .analyze()
+                )
+                self.assertEqual(cache_mod.context_span_gaps(dec), ())
+                calls = [
+                    n for n in dec.program.language_nodes()
+                    if n.op.startswith("param_attn")
+                ]
+                self.assertEqual(len(calls), 2)
+                src_call, brw_call = calls
+                self.assertTrue(cache_mod.owned_in_subtree(dec, src_call))
+                self.assertEqual(cache_mod.borrowed_reads(dec, src_call), {})
+                self.assertEqual(cache_mod.owned_in_subtree(dec, brw_call), {})
+                self.assertTrue(cache_mod.borrowed_reads(dec, brw_call))
+                # Layer 1 adds 0 persistent bytes: total storage equals layer 0's cache.
+                view = cache_view_from_analysis(dec)
+                self.assertEqual(view.storage_bytes_at(16), expected_pos * 16 * 2)
+
+    def test_live_only_step_kv_single_and_hybrid_pass_and_negatives_rejected(self):
+        """Decode-path attention with 0 `entries:` explicitly covered by
+        `step_kv(s_live: s_ctx)` passes in both a single-layer pure live-only
+        model (0 persistent seeds) and a hybrid model; bare projections,
+        half-live coverage, and expanding `step_kv` are all rejected."""
+        from backend.arch.eval import cache as cache_mod
+        from backend.arch.eval.program import Program
+        from backend.arch.eval.projection.result import project_model
+        from backend.arch.eval.transforms import Deployment
+        from backend.arch.validate._orchestrator import _Checks
+
+        def _live_spec(single_layer: bool, mode: str) -> str:
+            k_src = "k_live" if mode in ("both", "k_only", "expand") else "k_raw"
+            v_src = "v_live" if mode in ("both", "expand") else "v_raw"
+            s_live_expr = '"200"' if mode == "expand" else "s_ctx"
+            live_nodes = ""
+            if mode in ("both", "k_only", "expand"):
+                live_nodes += f'      k_live: {{ op: step_kv, in: k_raw, dims: {{ s_live: {s_live_expr} }} }}\n'
+            if mode in ("both", "expand"):
+                live_nodes += f'      v_live: {{ op: step_kv, in: v_raw, dims: {{ s_live: {s_live_expr} }} }}\n'
+            if single_layer:
+                layers_yaml = """  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    template: b_live"""
+                extra_blocks = ""
+            else:
+                layers_yaml = """  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true }
+      map: { p: { template: b_own }, c: { template: b_live } }"""
+                extra_blocks = """  own_attn:
+    role: attention
+    cache: { family: GQA, entries: [{ node: k, kind: kv }, { node: v, kind: kv }] }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: k, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: v, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b_own: { graph: { a: { op: own_attn, in: x } }, outputs: [a] }
+"""
+            return f"""
+match: {{ model_type: [_test_live_{single_layer}_{mode}] }}
+dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers, n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }}
+blocks:
+{extra_blocks}  live_attn:
+    role: attention
+    cache: {{ family: GQA }}
+    graph:
+      q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      k_raw: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+      v_raw: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+{live_nodes}      qh: {{ op: head_split, in: q, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      kh: {{ op: head_split, in: {k_src}, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      vh: {{ op: head_split, in: {v_src}, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      score: {{ op: attention_score, in: [qh, kh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      probs: {{ op: softmax, in: score, dims: {{ n_heads: n_heads }} }}
+      ctx: {{ op: attention_apply, in: [probs, vh], dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
+      out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    outputs: [out]
+  b_live: {{ graph: {{ a: {{ op: live_attn, in: x }} }}, outputs: [a] }}
+model_inputs: {{ input_ids: {{ kind: tokens }} }}
+model:
+  - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: {{ n_vocab: n_vocab, d_model: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+{layers_yaml}
+  - {{ name: head, op: linear, boundary_role: output_head,
+      dims: {{ in: d_model, out: n_vocab }}, inputs: [layers], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+        for single_layer, n_layers in ((True, 1), (False, 2)):
+            with self.subTest(single_layer=single_layer):
+                cfg = {
+                    **_BASE_CFG,
+                    "num_hidden_layers": n_layers,
+                    "model_type": f"_test_live_{single_layer}_both",
+                }
+                resolved = _load_yaml_spec(_live_spec(single_layer, "both"), cfg)
+                dec = (
+                    Deployment(Program.of(resolved))
+                    .at(batch=1, input_tokens=32)
+                    .during("decode", cache_len=32)
+                    .analyze()
+                )
+                cov = cache_mod.context_sources(cache_mod.Edges(dec))
+                self.assertTrue(cov)
+                self.assertTrue(
+                    any(not b.seeds for c in cov.values() for b in c.branches)
+                )
+                self.assertEqual(cache_mod.context_span_gaps(dec), ())
+                mr = project_model(resolved, checkpoint=True)
+                self.assertEqual(
+                    check_field_contracts(resolved, analysis=mr.analysis), [],
+                )
+                checks = _Checks("live", resolved, cfg, mr, None)
+                self.assertEqual(checks.crashed, [])
+                self.assertEqual(checks.type_contract_warnings, [])
+
+        for bad_mode in ("none", "k_only", "expand"):
+            with self.subTest(bad_mode=bad_mode):
+                cfg = {
+                    **_BASE_CFG,
+                    "num_hidden_layers": 1,
+                    "model_type": f"_test_live_True_{bad_mode}",
+                }
+                resolved = _load_yaml_spec(_live_spec(True, bad_mode), cfg)
+                findings = check_field_contracts(resolved)
+                self.assertEqual(
+                    [(f.kind, f.template) for f in findings],
+                    [("attention_missing_kv_cached", "live_attn")],
+                )
+
+    def test_decode_variant_reverse_ownership_drift_rejected(self):
+        """Prefill declares own `cache.entries`, while `decode_variant` clears
+        `entries` and switches to borrowing an external stream — must be
+        intercepted so prefill cannot bill storage while decode bills zero."""
+        from backend.arch.eval.projection.result import project_model
+        from backend.arch.validate._orchestrator import _Checks
+
+        spec = """
+match: { model_type: [_test_reverse_ownership_drift] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+        n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }
+blocks:
+  owned_attn:
+    role: attention
+    cache: { family: GQA, entries: [{ node: kv, kind: kv }] }
+    stream_out: { shared_kv: kv }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  drift_attn_decode:
+    role: attention
+    cache: { family: GQA }
+    inputs: [x, ext_kv]
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: ext_kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  drift_attn:
+    role: attention
+    decode_variant: drift_attn_decode
+    cache: { family: GQA, entries: [{ node: kv, kind: kv }] }
+    inputs: [x, ext_kv]
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      kv: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      kh: { op: head_split, in: kv, dims: { n_heads: n_heads, d_head: d_head } }
+      vh: { op: head_split, in: ext_kv, dims: { n_heads: n_heads, d_head: d_head } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  b0: { graph: { a: { op: owned_attn, in: x } }, outputs: [a] }
+  b1:
+    reads: [shared_kv]
+    graph: { a: { op: drift_attn, in: [x, shared_kv] } }
+    outputs: [a]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, shared_kv: {} }
+    per_layer:
+      assign:
+        - { type: p, range: ["0", "0"] }
+        - { type: c, rest: true, reads_from: { shared_kv: "0" } }
+      map: { p: { template: b0 }, c: { template: b1 } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+        cfg = {**_BASE_CFG, "model_type": "_test_reverse_ownership_drift"}
+        resolved = _load_yaml_spec(spec, cfg)
+        mr = project_model(resolved, checkpoint=True)
+        findings = check_field_contracts(resolved, analysis=mr.analysis)
+        self.assertEqual(
+            [(f.kind, f.template) for f in findings],
+            [("attention_missing_kv_cached", "drift_attn_decode")],
+        )
+        checks = _Checks("rev_drift", resolved, cfg, mr, None)
+        self.assertEqual(checks.crashed, [])
+        self.assertEqual(
+            [(f.kind, f.template) for f in checks.type_contract_warnings],
+            [("attention_missing_kv_cached", "drift_attn_decode")],
+        )
+
 
 class TestSwaWindowGates(unittest.TestCase):
     """End-to-end: KV/attention type contracts gate `valid`.
