@@ -4,18 +4,17 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Iterable, Optional, Sequence
+from typing import Any, Iterable, Optional, Protocol, Sequence
 
 import numpy as np
 
-from backend.measure.auto_sweep import (
+from backend.measure.measured import (
     AMBIGUOUS,
     DECLINED,
     MEASURED,
     MISSING,
     MeasuredFormula,
     MeasuredTrack,
-    PointMeasure,
     STATES,
     UNPLACED,
     UNPLACED_REASONS,
@@ -23,6 +22,19 @@ from backend.measure.auto_sweep import (
     partial_of,
 )
 from backend.measure.lookup import Key
+
+
+class _PointMeasureLike(Protocol):
+    keys: tuple[Optional[Key], ...]
+    launches: tuple[float, ...]
+    unkeyed: tuple[Optional[str], ...]
+    labels: tuple[str, ...]
+    reasons: tuple[str, ...]
+    formula: MeasuredFormula
+    context: Any
+    inputs: tuple[Any, ...]
+    contexts: tuple[Any, ...]
+    aggregation_ids: tuple[str, ...]
 
 
 _STATE_CODES = {MEASURED: 0, MISSING: 1, AMBIGUOUS: 2, UNPLACED: 3, DECLINED: 4}
@@ -115,7 +127,7 @@ class MeasureMatrix:
             np.empty(0, dtype=np.int32), {})
 
     @classmethod
-    def of_measures(cls, measures: Sequence[PointMeasure]) -> "MeasureMatrix":
+    def of_measures(cls, measures: Sequence[_PointMeasureLike]) -> "MeasureMatrix":
         width = max((len(measure.formula.zero_cost) for measure in measures),
                     default=0)
         rows = len(measures)
