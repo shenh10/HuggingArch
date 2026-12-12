@@ -355,41 +355,51 @@ def test_a_model_pays_for_result_version_once_per_config(monkeypatch):
     """A model's model-level and direct row requests share one
     `result_version`.
 
-    Deriving it walks the model's program; doing that once per POST made the
-    response layer the warm's dominant cost. The config key beside the loader
-    generation keeps the memo honest when a config edit does not move the
-    generation.
+    Memoisation belongs to `backend.fingerprint` (not to a raw-config read in
+    `sweep_runtime`): repeated `sweep_cache_key` calls for the same loaded
+    spec and config hit `_FOOTPRINTS` without re-serializing the spec or
+    re-walking its program, while a config edit misses and recomputes.
     """
-    from types import SimpleNamespace
+    import backend.fingerprint as fp
     import backend.api.sweep_runtime as sweep_rt
     from backend.api._models import InferenceEstimateSweepRequest
+    from tests.snapshots import shared_loader, snapshot_config
 
-    sweep_rt._model_result_version.cache_clear()
-    calls = []
+    model = "Qwen/Qwen3-8B"
+    loader = shared_loader()
+    base_cfg = snapshot_config(model)
+    edited_cfg = {**base_cfg, "num_hidden_layers": base_cfg["num_hidden_layers"] + 1}
+    fp._FOOTPRINTS.clear()
+    spec_fp_calls = 0
+    real_spec_fp = fp.spec_fingerprint
+
+    def counted_spec_fp(spec):
+        nonlocal spec_fp_calls
+        spec_fp_calls += 1
+        return real_spec_fp(spec)
+
+    monkeypatch.setattr(fp, "spec_fingerprint", counted_spec_fp)
     monkeypatch.setattr(sweep_rt, "resolved_spec_for",
-                        lambda _m: SimpleNamespace(config={"hidden_size": 8}))
-    monkeypatch.setattr(
-        sweep_rt, "result_version",
-        lambda resolved: calls.append(resolved.config)
-        or ("rv" if resolved.config["hidden_size"] == 8 else "rv2"))
+                        lambda _m: loader.match(base_cfg, model_id=model))
     req = InferenceEstimateSweepRequest(
-        model_id="x/y", gpu_sku="H100-SXM", seq_lens=[4096],
+        model_id=model, gpu_sku="H100-SXM", seq_lens=[4096],
         sol_only=True)
 
     try:
         first = sweep_rt.sweep_cache_key("sweep", req)
+        after_first = spec_fp_calls
         second = sweep_rt.sweep_cache_key("sweep", req)
         assert first is not None and first == second
-        assert calls == [{"hidden_size": 8}]
+        assert after_first > 0
+        assert spec_fp_calls == after_first
 
         monkeypatch.setattr(
             sweep_rt, "resolved_spec_for",
-            lambda _m: SimpleNamespace(config={"hidden_size": 16}))
-        changed = sweep_rt.sweep_cache_key("sweep", req)
-        assert changed != first
-        assert calls == [{"hidden_size": 8}, {"hidden_size": 16}]
+            lambda _m: loader.match(edited_cfg, model_id=model))
+        sweep_rt.sweep_cache_key("sweep", req)
+        assert spec_fp_calls > after_first
     finally:
-        sweep_rt._model_result_version.cache_clear()
+        fp._FOOTPRINTS.clear()
 
 
 def test_parallel_key_carries_every_field_a_point_reads(monkeypatch):

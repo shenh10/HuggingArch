@@ -13,7 +13,6 @@ import asyncio
 import logging
 import os
 import dataclasses
-from functools import lru_cache
 from dataclasses import dataclass, field
 from typing import (Any, Callable, Dict, FrozenSet, Iterator, List, Mapping,
                     Optional, Sequence, Tuple, get_args)
@@ -35,7 +34,7 @@ from backend.api._models import (
 )
 from backend.api.estimate_env import resolve_estimate_environment
 from backend.measure.scope import (NONE as NO_MEASUREMENTS, ResultIdentity,
-                                   make_key, of_request, of_sweep_step,
+                                   of_request, of_sweep_step,
                                    theory_of_request)
 from backend.api.offload import (
     call_key,
@@ -152,35 +151,6 @@ def set_sweep_remote(remote: Any) -> None:
 # per request, so it moves every decode batch ceiling.
 
 
-def _resolved_config_key(resolved: Any) -> str:
-    """The resolved config's stable key, beside the loader generation.
-
-    A config edit does not always move the loader's generation, but it does
-    move this key. A test double with no config gets one stable marker; the
-    model id beside it keeps even that from colliding.
-    """
-    config = getattr(resolved, "config", None)
-    if config is None:
-        return "no-config"
-    return make_key("resolved-config", config)
-
-
-@lru_cache(maxsize=4096)
-def _model_result_version(model_id: str, generation: int,
-                          config_key: str) -> Optional[str]:
-    """The model's `result_version`, memoised for one spec generation.
-
-    A Scaling warm asks for the same model once per model-level answer, and a
-    Compare row can ask for it many times. Resolving the spec is cheap, but
-    deriving `result_version` walks the model's whole program; doing that once
-    per row made the response layer the warm's dominant cost. The cache is
-    keyed by the loader's generation, the one existing owner of a spec edit,
-    so a refine still moves every key.
-    """
-    resolved = resolved_spec_for(model_id)
-    return None if resolved is None else result_version(resolved)
-
-
 def _sweep_version(kind: str, req: Any) -> Optional[str]:
     """The engine part of a sweep's identity: the model's own
     `result_version` (an edit to data this model cannot read leaves its
@@ -196,10 +166,7 @@ def _sweep_version(kind: str, req: Any) -> Optional[str]:
     resolved = resolved_spec_for(req.model_id)
     if resolved is None:
         return None
-    config_key = _resolved_config_key(resolved)
-    version = _model_result_version(req.model_id, spec_generation(), config_key)
-    if version is None:
-        return None
+    version = result_version(resolved)
     schema = (_ESTIMATE_SWEEP_PAYLOAD if kind == _ESTIMATE.kind
               else _PARALLEL_SWEEP_PAYLOAD)
     return f"{version}|{schema}"

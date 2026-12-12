@@ -20,9 +20,10 @@ from backend.arch.yaml_load import load_yaml
 import hashlib
 import json
 import pathlib
+import weakref
 from dataclasses import dataclass
 from functools import cached_property, lru_cache
-from typing import Any, ClassVar, Dict, FrozenSet, Tuple
+from typing import Any, ClassVar, Dict, FrozenSet, Optional, Tuple
 
 
 from backend.arch.eval.program import Program
@@ -250,9 +251,12 @@ def _binding_entries(framework: str) -> Dict[str, Any]:
 
 #: A model's footprint digest by what it is a function of: the fingerprints
 #: of its spec and decode twin, and the config and dims its program is built
-#: at. The registries it also reads are fixed for the process. Bounded: a
-#: server resolves a fresh spec object per request.
-_FOOTPRINTS: Dict[str, str] = {}
+#: at — plus a fast path keyed on a loader-owned `ResolvedSpec`'s `(spec,
+#: loader, loader.revision, config, dim_values)` with weakrefs so repeated
+#: `result_version(resolved)` calls skip decode-twin rebinding and Pydantic
+#: spec serialization. Both share this dict so `_FOOTPRINTS.clear()` resets
+#: everything. Bounded: a server resolves a fresh spec object per request.
+_FOOTPRINTS: Dict[str, Any] = {}
 _FOOTPRINTS_MAX = 4096
 
 
@@ -286,9 +290,33 @@ def data_version(resolved: Any) -> str:
     ).hexdigest()[:16]
 
 
+def _fast_footprint_entry(
+    resolved: Any,
+) -> Optional[Tuple[str, weakref.ReferenceType[Any], weakref.ReferenceType[Any]]]:
+    """Cheap lookup key for a loader-owned `ResolvedSpec`: spec identity,
+    loader identity + overlay revision, and the config + dims payload."""
+    if not isinstance(resolved, ResolvedSpec) or resolved.spec is None:
+        return None
+    loader = resolved.declared_by
+    if loader is None:
+        return None
+    payload = hashlib.sha256(json.dumps(
+        [resolved.config, resolved.dim_values],
+        sort_keys=True, default=str).encode()).hexdigest()
+    key = f"resolved:{id(resolved.spec)}:{id(loader)}:{loader.revision}:{payload}"
+    return key, weakref.ref(resolved.spec), weakref.ref(loader)
+
+
 def _footprint_digest(resolved: Any) -> str:
     """`ModelFootprint(resolved).digest`, memoised by what it is a function
     of."""
+    fast = _fast_footprint_entry(resolved)
+    if fast is not None:
+        fast_key, spec_ref, loader_ref = fast
+        cached = _FOOTPRINTS.get(fast_key)
+        if (isinstance(cached, tuple) and cached[1]() is resolved.spec
+                and cached[2]() is resolved.declared_by):
+            return cached[0]
     footprint = ModelFootprint(resolved)
     inputs = hashlib.sha256(json.dumps([
         [spec_fingerprint(spec) for spec in footprint.specs],
@@ -299,4 +327,9 @@ def _footprint_digest(resolved: Any) -> str:
         if len(_FOOTPRINTS) >= _FOOTPRINTS_MAX:
             _FOOTPRINTS.clear()
         digest = _FOOTPRINTS[inputs] = footprint.digest
+    if fast is not None:
+        if len(_FOOTPRINTS) >= _FOOTPRINTS_MAX:
+            _FOOTPRINTS.clear()
+            _FOOTPRINTS[inputs] = digest
+        _FOOTPRINTS[fast_key] = (digest, spec_ref, loader_ref)
     return digest

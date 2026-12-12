@@ -27,7 +27,6 @@ NOT_AN_ESTIMATE = {
     ("backend/api/gallery_overview.py", "_facts_key"): "one model's deployment-free facts",
     ("backend/api/gallery_overview.py", "_model_size_and_date"): "a model's size and date",
     ("backend/api/routes/inference.py", "_default_deployment"): "the default deployment a card opens at",
-    ("backend/api/sweep_runtime.py", "_resolved_config_key"): "one model's resolved config, beside the loader generation",
 }
 
 

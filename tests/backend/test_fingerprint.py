@@ -340,3 +340,46 @@ def test_normalized_source_non_ascii_docstring_keeps_neighbor_code():
     # and the docstring edit still isn't
     docs = normalized_py_source('def f():\n    """héllo!"""\n    x = 1\n    return x\n')
     assert docs == base
+
+
+def test_result_version_fast_memo_skips_reserialization_and_invalidates(monkeypatch):
+    """Repeated `result_version` calls for the same loader-owned spec and
+    config skip decode-twin rebinding and spec serialization, while a config
+    change or a loader overlay revision bump invalidates the memo."""
+    loader = shared_loader()
+    cfg = snapshot_config(DEEPSEEK)
+    fp._FOOTPRINTS.clear()
+    rebind_calls = 0
+    spec_fp_calls = 0
+    real_rebind = fp.rebind_decode_variants
+    real_spec_fp = fp.spec_fingerprint
+
+    def counted_rebind(resolved, *args, **kwargs):
+        nonlocal rebind_calls
+        rebind_calls += 1
+        return real_rebind(resolved, *args, **kwargs)
+
+    def counted_spec_fp(spec):
+        nonlocal spec_fp_calls
+        spec_fp_calls += 1
+        return real_spec_fp(spec)
+
+    monkeypatch.setattr(fp, "rebind_decode_variants", counted_rebind)
+    monkeypatch.setattr(fp, "spec_fingerprint", counted_spec_fp)
+
+    try:
+        v1 = fp.result_version(loader.match(cfg, model_id=DEEPSEEK))
+        after_first = (rebind_calls, spec_fp_calls)
+        assert after_first[0] > 0 and after_first[1] > 0
+
+        v2 = fp.result_version(loader.match(cfg, model_id=DEEPSEEK))
+        assert v2 == v1
+        assert (rebind_calls, spec_fp_calls) == after_first
+
+        # A loader overlay revision bump invalidates the fast memo.
+        monkeypatch.setattr(loader, "revision", loader.revision + 1)
+        v3 = fp.result_version(loader.match(cfg, model_id=DEEPSEEK))
+        assert v3 == v1
+        assert rebind_calls > after_first[0] and spec_fp_calls > after_first[1]
+    finally:
+        fp._FOOTPRINTS.clear()

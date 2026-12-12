@@ -952,6 +952,10 @@ class SpecLoader:
         #: (a spec-miss can attach from two request threads at once) and the
         #: token swaps of the specs it loads.
         self._mutation_lock = threading.RLock()
+        #: Monotonic count of committed in-place mutations (`attach_overlay`)
+        #: on this loader instance, read by `fingerprint` to keep its per-spec
+        #: memo honest when an overlay attaches without replacing the loader.
+        self.revision: int = 0
         self._load_all()
         # Strict only for a pure shared tree — two shared specs claiming one id
         # is a spec-set error CI must catch (contract D). When constructed with
@@ -2125,4 +2129,5 @@ class SpecLoader:
         # Runtime add: overlay ids that collide with shared keep shared
         # (contract E); never raises, so the overlay stays consistently mounted.
         self._build_id_index(strict=False)
+        self.revision += 1
         return True
