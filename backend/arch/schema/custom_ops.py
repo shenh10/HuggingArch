@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from typing import Annotated, Any, Dict, List, Mapping, Optional, Tuple
 
-from pydantic import (AfterValidator, BaseModel, Field, TypeAdapter,
-                      model_validator)
+from pydantic import (AfterValidator, BaseModel, Field,
+                      SerializerFunctionWrapHandler, TypeAdapter,
+                      model_serializer, model_validator)
 
 # Authoritative op lookup lives with the op registry (`backend.arch.ops`) so
 # `eval` consumers resolve ops without importing `schema`. Re-exported here
@@ -149,11 +150,21 @@ class CustomOpSpec(BaseModel):
     # Whether `signature:` states exact binding operand ranks and shared-axis
     # identities (see `ops.OpSpec.input_rank_is_exact`), rather than an
     # illustrative template. Only the op's author can say which; defaults to
-    # False (left out of the dump when False so existing specs' serialized form
-    # stays unchanged). Incompatible with `shape_kind: broadcast` or an empty
-    # operand template.
-    input_rank_is_exact: bool = Field(
-        default=False, exclude_if=lambda exact: not exact)
+    # False (left out of the dump when False via
+    # `_omit_default_input_rank_is_exact` so existing specs' serialized form
+    # stays unchanged across Pydantic 2.5+). Incompatible with
+    # `shape_kind: broadcast` or an empty operand template.
+    input_rank_is_exact: bool = False
+
+    @model_serializer(mode="wrap")
+    def _omit_default_input_rank_is_exact(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> Dict[str, Any]:
+        """Omit default `input_rank_is_exact=False` from dumps (Pydantic 2.5+)."""
+        data = handler(self)
+        if not self.input_rank_is_exact and isinstance(data, dict):
+            data.pop("input_rank_is_exact", None)
+        return data
 
     # --- OpView totalisation -------------------------------------------------
     # A custom op is a YAML-declared compute kernel: no Python lambdas, no

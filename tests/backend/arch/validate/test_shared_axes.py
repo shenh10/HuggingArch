@@ -202,6 +202,14 @@ def test_custom_op_input_rank_is_exact_defaults_false_and_rejects_invalid_combos
     assert poly.input_rank_is_exact is False
     assert build_custom_op_spec("poly_lin", poly).input_rank_is_exact is False
     assert "input_rank_is_exact" not in poly.model_dump()
+    assert "input_rank_is_exact" not in poly.model_dump(mode="json")
+
+    exact = poly.model_copy(update={"input_rank_is_exact": True})
+    assert build_custom_op_spec("exact_lin", exact).input_rank_is_exact is True
+    assert exact.model_dump()["input_rank_is_exact"] is True
+    assert exact.model_dump(mode="json")["input_rank_is_exact"] is True
+    assert "input_rank_is_exact" not in exact.model_dump(
+        exclude={"input_rank_is_exact"})
 
     empty_bias = CustomOpSpec(
         signature={"x": ["B", "s_ctx", "In"], "bias": []},
