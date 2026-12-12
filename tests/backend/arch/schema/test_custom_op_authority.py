@@ -15,13 +15,14 @@ Covers:
      (`resolve_op_declaration`, `OpRef.resolve`, `SpecTreeWalker`,
      `ArchSpec._op_declaration` / `_check_model_op_arity` /
      `_check_custom_op_callsites` / `_streams_recurrent_state`,
-     `parse_input_ref`, `validate._shapes._shape_kind_of`,
-     `spec_migrate._thread_omitted_inputs`).
+     `parse_input_ref`, `validate._shapes` via materialized
+     `NodeReport.declaration`, `spec_migrate._thread_omitted_inputs`).
   6. End-to-end passing path for legal novel `custom_ops` across standalone
      components, model documents, `SpecLoader`, `iter_tree`, and `Program`.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -34,6 +35,8 @@ from backend.arch.component_signature import component_structure_signature
 from backend.arch.document import SpecDocument
 from backend.arch.eval.op_ref import OpRef
 from backend.arch.eval.program import Program
+from backend.arch.eval.projection import project_model
+from backend.arch.eval.projection.result import NodeReport
 from backend.arch.loader import SpecLoader, SpecLoadError
 from backend.arch.ops import OP_REGISTRY, ShapeKind
 from backend.arch.schema import (
@@ -59,7 +62,10 @@ from backend.arch.spec_parsing import (
 )
 from backend.arch.spec_tree import iter_tree
 from backend.arch.spec_tree.build import SpecTreeWalker
-from backend.arch.validate._shapes import _shape_kind_of
+from backend.arch.validate._shapes import (
+    _run_shape_consistency_check,
+    run_dim_map_consistency_check,
+)
 
 
 # ---------------------------------------------------------------------------
@@ -751,18 +757,25 @@ def test_all_op_resolvers_give_op_registry_sole_authority(prim_name):
     assert ref_prim is not None
     assert ref_prim._custom is False
     assert ref_prim._spec is OP_REGISTRY[prim_name]
+    assert ShapeKind(ref_prim.shape_kind) is OP_REGISTRY[prim_name].shape_kind
 
     ref_novel = OpRef.resolve("novel_op", fake_program)
     assert ref_novel is not None
     assert ref_novel._custom is True
     assert ref_novel._spec is novel
+    assert ShapeKind(ref_novel.shape_kind) is ShapeKind.AXIS_REPLACE
     assert OpRef.resolve("nonexistent_op", fake_program) is None
 
-    # 5c. SpecTreeWalker._declaration_for
+    # 5c. SpecTreeWalker._declaration_for (also the single declaration source
+    # materialized onto NodeReport.declaration for validate._shapes)
     walker = SpecTreeWalker.__new__(SpecTreeWalker)
     walker.custom_ops = custom_ops
-    assert walker._declaration_for(prim_name) is OP_REGISTRY[prim_name]
-    assert walker._declaration_for("novel_op") is novel
+    prim_decl = walker._declaration_for(prim_name)
+    novel_decl = walker._declaration_for("novel_op")
+    assert prim_decl is OP_REGISTRY[prim_name]
+    assert ShapeKind(prim_decl.shape_kind) is OP_REGISTRY[prim_name].shape_kind
+    assert novel_decl is novel
+    assert ShapeKind(novel_decl.shape_kind) is ShapeKind.AXIS_REPLACE
     assert walker._declaration_for("nonexistent_op") is None
 
     # 5d. parse_input_ref: NO fallthrough to custom_ops for shadowed primitive
@@ -775,13 +788,7 @@ def test_all_op_resolvers_give_op_registry_sole_authority(prim_name):
     )
     assert parse_input_ref("n.aux", graph, custom_ops=custom_ops) == ("n", "aux")
 
-    # 5e. validate._shapes._shape_kind_of
-    fake_resolved = SimpleNamespace(spec=SimpleNamespace(custom_ops=custom_ops))
-    assert _shape_kind_of(fake_resolved, prim_name) == OP_REGISTRY[prim_name].shape_kind
-    assert _shape_kind_of(fake_resolved, "novel_op") is ShapeKind.AXIS_REPLACE
-    assert _shape_kind_of(fake_resolved, "nonexistent_op") is None
-
-    # 5f. _streams_recurrent_state
+    # 5e. _streams_recurrent_state
     assert _streams_recurrent_state(prim_name, custom_ops) is OP_REGISTRY[prim_name].carries_recurrent_state
 
 
@@ -867,6 +874,153 @@ def test_spec_tree_walker_from_custom_op_ignores_shadow_entry():
     for leaf in block_leaves:
         assert leaf.declaration is OP_REGISTRY["linear"]
         assert leaf.from_custom_op is False
+
+
+def test_validate_shapes_prefers_op_registry_over_shadow_custom_op():
+    """`validate._shapes` consumes the materialized `NodeReport.declaration`
+    (populated from `SpecTreeWalker` / `resolve_op_declaration` through
+    `project_model`). Injecting shadowing `custom_ops` entries for built-in
+    `concat`, `add`, and `linear` must not alter shape-consistency or
+    dim-map checks, while a genuine novel `custom_op` still flows through."""
+    novel_pair = CustomOpSpec(**_custom_op_raw(
+        flops="B * s_ctx * d_model",
+        signature={
+            "a": ["B", "s_ctx", "d_model"],
+            "b": ["B", "s_ctx", "d_model"],
+        },
+        shape_kind="preserve",
+        input_rank_is_exact=True,
+        formula="y = novel_pair(a, b)",
+    ))
+    shadow_concat = CustomOpSpec(**_custom_op_raw(
+        signature={
+            "a": ["B", "s_ctx", "d_model"],
+            "b": ["B", "s_ctx", "d_model"],
+        },
+        shape_kind="broadcast",
+    ))
+    shadow_add = CustomOpSpec(**_custom_op_raw(
+        signature={
+            "a": ["B", "s_ctx", "d_model"],
+            "b": ["B", "s_ctx", "d_model"],
+        },
+        shape_kind="preserve",
+        input_rank_is_exact=True,
+    ))
+    shadow_linear = CustomOpSpec(**_custom_op_raw(
+        signature={"x": ["B", "s_ctx", "d_model"]},
+        shape_kind="preserve",
+    ))
+
+    base_spec = ArchSpec(
+        name="validate_shapes_shadow_test",
+        model_inputs={"input_ids": {"kind": "tokens"}},
+        dims={
+            "d_model": "config.hidden_size",
+            "d_head": "d_model // 2",
+            "n_vocab": "config.vocab_size",
+        },
+        custom_ops={"novel_pair": novel_pair},
+        blocks={
+            "block": BlockGraph(
+                graph={
+                    "half_a": GraphNode(
+                        op="linear", inputs=["x"], dims={"in": "d_model", "out": "d_head"}
+                    ),
+                    "half_b": GraphNode(
+                        op="linear", inputs=["x"], dims={"in": "d_model", "out": "d_head"}
+                    ),
+                    "joined": GraphNode(op="concat", inputs=["half_a", "half_b"], axis=-1),
+                    "bias": GraphNode(
+                        op="parameter_vector", inputs=[], dims={"dim": "d_model"}
+                    ),
+                    "biased": GraphNode(
+                        op="add", inputs=["joined", "bias"], dims={"dim": "d_model"}
+                    ),
+                    "out": GraphNode(op="novel_pair", inputs=["biased", "x"]),
+                },
+                outputs=["out"],
+            ),
+        },
+        model=[ModelLayer.model_validate(layer) for layer in _valid_model_layers(False)],
+    )
+    # Inject shadowing custom_ops bypassing load-time collision rejection.
+    spec = base_spec.model_copy(
+        update={
+            "custom_ops": {
+                "concat": shadow_concat,
+                "add": shadow_add,
+                "linear": shadow_linear,
+                "novel_pair": novel_pair,
+            }
+        }
+    )
+    resolved = SpecLoader().resolve(
+        spec, {"hidden_size": 16, "vocab_size": 32, "torch_dtype": "bfloat16"}
+    )
+    report = project_model(resolved, batch=1, input_tokens=8)
+    leaves = {nr.name: nr for _t, _c, br in report.block_results for nr in br.nodes}
+
+    assert leaves["half_a"].declaration is OP_REGISTRY["linear"]
+    assert leaves["joined"].declaration is OP_REGISTRY["concat"]
+    assert leaves["biased"].declaration is OP_REGISTRY["add"]
+    assert leaves["out"].declaration is novel_pair
+    assert _run_shape_consistency_check(resolved, report.block_results) == []
+    assert run_dim_map_consistency_check(resolved, report.block_results) == []
+
+    # Built-in `concat` keeps AXIS_CONCAT (shadowing `broadcast` must not silence mismatch).
+    bad_concat = replace(leaves["joined"], shape_in=[[1, 8, 8], [1, 4, 8]])
+    (concat_finding,) = _run_shape_consistency_check(
+        resolved, [("block", 1, SimpleNamespace(nodes=[bad_concat]))]
+    )
+    assert concat_finding.kind == "concat_dim_mismatch"
+    assert _run_shape_consistency_check(
+        resolved,
+        [("block", 1, SimpleNamespace(nodes=[replace(bad_concat, declaration=shadow_concat)]))],
+    ) == []
+
+    # Built-in `add` keeps BROADCAST (shadowing exact `preserve` must not falsely reject).
+    unit_add = replace(leaves["biased"], shape_in=[[1, 8, 16], [1, 1, 16]], shape_out=[1, 8, 16])
+    assert _run_shape_consistency_check(
+        resolved, [("block", 1, SimpleNamespace(nodes=[unit_add]))]
+    ) == []
+    (shadow_add_finding,) = _run_shape_consistency_check(
+        resolved,
+        [("block", 1, SimpleNamespace(nodes=[replace(unit_add, declaration=shadow_add)]))],
+    )
+    assert shadow_add_finding.kind == "axis_extent_mismatch"
+
+    # Built-in `linear` keeps AXIS_REPLACE (shadowing `preserve` would fail dim-map check).
+    (shadow_linear_finding,) = run_dim_map_consistency_check(
+        resolved,
+        [("block", 1, SimpleNamespace(nodes=[replace(leaves["half_a"], declaration=shadow_linear)]))],
+    )
+    assert shadow_linear_finding.kind == "dim_map_mismatch"
+
+    # Genuine novel `custom_op` still routes through NodeReport.declaration.
+    bad_novel = replace(leaves["out"], shape_in=[[1, 8, 16], [1, 2, 16]])
+    (novel_finding,) = _run_shape_consistency_check(
+        resolved, [("block", 1, SimpleNamespace(nodes=[bad_novel]))]
+    )
+    assert novel_finding.kind == "axis_extent_mismatch"
+    assert "s_ctx" in novel_finding.detail
+
+    # Undeclared / unknown op (`declaration=None`) is skipped cleanly.
+    unknown_nr = NodeReport(
+        name="u",
+        op="nonexistent_op",
+        flops=0,
+        params=0,
+        declaration=None,
+        shape_in=[[1, 8, 16], [1, 2, 16]],
+        shape_out=[1, 8, 16],
+    )
+    assert _run_shape_consistency_check(
+        resolved, [("block", 1, SimpleNamespace(nodes=[unknown_nr]))]
+    ) == []
+    assert run_dim_map_consistency_check(
+        resolved, [("block", 1, SimpleNamespace(nodes=[unknown_nr]))]
+    ) == []
 
 
 def test_spec_migrate_thread_omitted_inputs_prefers_op_registry():
