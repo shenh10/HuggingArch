@@ -347,7 +347,7 @@ def test_cached_producer_still_cut_on_resident_cp_stays_loud_value_error():
     cp = rule.resident_sequence_family
     assert cp is not None
     rep = Replicated(rule.universe)
-    cut_state = EdgeState((rep, sharded(cp), rep))
+    cut_state = EdgeState((rep, sharded(cp), rep), cached=True)
     with pytest.raises(ValueError, match="did not publish whole rows") as caught:
         sequence_window(rule, win, [cut_state], [[1, 16, 8]])
     assert type(caught.value) is ValueError
@@ -486,7 +486,7 @@ def test_uncached_kv_cache_view_in_main_attention_is_spec_refusal_under_ulysses_
     cp = rule.resident_sequence_family
     assert cp is not None
     rep = Replicated(rule.universe)
-    cut_state = EdgeState((rep, sharded(cp), rep))
+    cut_state = EdgeState((rep, sharded(cp), rep), cached=True)
     with pytest.raises(ValueError, match="did not publish whole rows") as caught:
         sequence_window(rule, kv_view_cached, [cut_state], [[1, 16, 16]])
     assert type(caught.value) is ValueError
@@ -554,10 +554,101 @@ model:
 
 
 def test_borrowed_cross_layer_cached_stream_is_not_mistaken_for_uncached():
-    """A cross-layer borrowed cached stream (`csa2_indexer_shared_keys`'s
-    `index_k`, `src=None, grafted=False`) resolves via
-    `Program.block_stream_reads` to its cached producer, so SP raises
-    `EngineGap` rather than `SpecRefusal` and leaked CP stays `ValueError`."""
+    """End-to-end two-layer walk: a cross-layer borrowed cached stream
+    (`reads: [index_k]`, `src=None, grafted=False`) carries `EdgeState.cached`
+    along the forward walk so prefill CP passes and `sequence_parallel=True`
+    raises `EngineGap` (never `SpecRefusal`). Also verifies DeepSeek-V4.1-Flash's
+    `index_k` node shape (full-model SP on DeepSeek-V4.1-Flash currently stops
+    earlier at `UniformFiberError`)."""
+    prod_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: prod, kind: latent }
+graph:
+  prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [prod]
+"""
+    read_comp = """\
+reads: [index_k]
+graph:
+  kv_view: { op: kv_cache_view, in: index_k, dims: { compress_ratio: "1" } }
+outputs: [kv_view]
+"""
+    model_yaml = """\
+match: { model_type: [borrowed_stream], model_id: [borrowed_stream] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "2"
+blocks:
+  blk0:
+    stream_out: { index_k: p }
+    graph:
+      p: { op: prod_comp, in: x }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+  blk1:
+    graph:
+      u: { op: read_comp, in: x }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    inputs: [embed]
+    streams: { hidden: { carries: true }, index_k: {} }
+    per_layer:
+      assign:
+        - { type: blk0, layers: ["0"] }
+        - { type: blk1, rest: true, reads_from: { index_k: "0" } }
+      map:
+        blk0: { template: blk0 }
+        blk1: { template: blk1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    program = _inline_program(
+        "borrowed_stream",
+        model_yaml,
+        components={"prod_comp": prod_comp, "read_comp": read_comp},
+    )
+    low_inline = program.lowered()
+    kv_node = next(n for n in low_inline.nodes() if n.op == "kv_cache_view")
+    assert kv_node.inputs_obj[0].src is None
+    assert kv_node.inputs_obj[0].grafted is False
+    assert kv_node.inputs_obj[0].external_sid == "index_k"
+
+    # Prefill CP passes cleanly and marks the borrowed edge cached.
+    cp_analysis = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    assert cp_analysis.states.values[kv_node.uid].cached is True
+
+    # Sequence parallelism raises EngineGap at the borrowed kv_cache_view.
+    sp_dep = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    )
+    with pytest.raises(EngineGap) as sp_caught:
+        sp_dep.analyze()
+    assert type(sp_caught.value) is EngineGap
+    assert sp_caught.value.capability == "kv_cache_view under sequence parallelism"
+    assert refusal_node(sp_caught.value) == "u.kv_view__read_comp"
+    assert Refusal.of(
+        sp_caught.value, deployment="tp2-sp", stage="prefill"
+    ).kind == ENGINE_KIND
+
+    # DeepSeek-V4.1-Flash's `index_k` borrowed stream node shape check
+    # (full-model SP currently stops at an earlier UniformFiberError).
     low = shared_program("deepseek-ai__DeepSeek-V4.1-Flash").lowered()
     k_cand = next(
         n for n in low.nodes()
@@ -571,24 +662,6 @@ def test_borrowed_cross_layer_cached_stream_is_not_mistaken_for_uncached():
         if low.by_uid(uid) is not None and low.by_uid(uid).children else uid
         for uid in cached_node_uids(low)
     )
-
-    sp_rule = LayoutPropagation.of(
-        ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
-        "prefill",
-        cached_producers=producers,
-        program=low,
-    )
-    sp_family = sp_rule.residual_sequence_family
-    assert sp_family is not None
-    rep = Replicated(sp_rule.universe)
-    with pytest.raises(EngineGap) as sp_caught:
-        sequence_window(
-            sp_rule, k_cand, [EdgeState((rep, sharded(sp_family), rep))],
-            [[1, 16, 64]],
-        )
-    assert type(sp_caught.value) is EngineGap
-    assert sp_caught.value.capability == "kv_cache_view under sequence parallelism"
-
     cp_rule = LayoutPropagation.of(
         ParallelConfig(cp=2, cp_scheme="pcp"),
         "prefill",
@@ -600,8 +673,509 @@ def test_borrowed_cross_layer_cached_stream_is_not_mistaken_for_uncached():
     rep_cp = Replicated(cp_rule.universe)
     with pytest.raises(ValueError, match="did not publish whole rows") as cp_caught:
         sequence_window(
-            cp_rule, k_cand, [EdgeState((rep_cp, sharded(cp_family), rep_cp))],
+            cp_rule, k_cand,
+            [EdgeState((rep_cp, sharded(cp_family), rep_cp), cached=True)],
             [[1, 16, 64]],
         )
     assert type(cp_caught.value) is ValueError
     assert not isinstance(cp_caught.value, LayoutRefusal)
+
+
+def test_component_formal_shadowing_cached_stream_is_spec_refusal():
+    """End-to-end regression (G1): a block formal `s` (bound to uncached
+    residual `y__blk0`) shadows a cached cross-layer stream `s` that another
+    node in the same block reads. Passing formal `s` into a callee's
+    `kv_cache_view` (`grafted=True`) must raise `SpecRefusal(declaration='cache.entries')`
+    under both CP (PCP & Ulysses) and SP — never `ValueError` or `EngineGap`."""
+    prod_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: prod, kind: latent }
+graph:
+  prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [prod]
+"""
+    stream_reader = """\
+reads: [s]
+graph:
+  r: { op: rmsnorm, in: s, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [r]
+"""
+    view_comp = """\
+inputs: [inp]
+graph:
+  v: { op: kv_cache_view, in: inp, dims: { compress_ratio: "1" } }
+outputs: [v]
+"""
+    model_yaml = """\
+match: { model_type: [formal_shadows_stream], model_id: [formal_shadows_stream] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "2"
+blocks:
+  blk0:
+    stream_out: { s: p }
+    graph:
+      p: { op: prod_comp, in: x }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+  blk1:
+    inputs: [s]
+    graph:
+      other: { op: stream_reader, in: s }
+      u: { op: view_comp, in: s }
+      y: { op: rmsnorm, in: s, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    inputs: [embed]
+    streams: { hidden: { carries: true }, s: {} }
+    per_layer:
+      assign:
+        - { type: blk0, layers: ["0"] }
+        - { type: blk1, rest: true, reads_from: { s: "0" } }
+      map:
+        blk0: { template: blk0 }
+        blk1: { template: blk1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    program = _inline_program(
+        "formal_shadows_stream",
+        model_yaml,
+        components={
+            "prod_comp": prod_comp,
+            "stream_reader": stream_reader,
+            "view_comp": view_comp,
+        },
+    )
+    low = program.lowered()
+    v_node = next(n for n in low.nodes() if n.op == "kv_cache_view")
+    assert v_node.inputs_obj[0].src is None
+    assert v_node.inputs_obj[0].grafted is True
+    assert v_node.inputs_obj[0].external_sid == "s"
+
+    configs = (
+        ("cp2-pcp", ParallelConfig(cp=2, cp_scheme="pcp")),
+        ("cp2-ulysses", ParallelConfig(cp=2, cp_scheme="ulysses")),
+        ("tp2-sp", ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True)),
+    )
+    for label, cfg in configs:
+        dep = replace(Deployment(program).at(batch=1, input_tokens=16), config=cfg)
+        with pytest.raises(SpecRefusal) as caught:
+            dep.analyze()
+        exc = caught.value
+        assert type(exc) is SpecRefusal
+        assert exc.declaration == "cache.entries"
+        assert refusal_node(exc) == "u.v__view_comp"
+        refusal = Refusal.of(exc, deployment=label, stage="prefill")
+        assert refusal.kind == SPEC_KIND
+        assert refusal.declaration == "cache.entries"
+
+
+def test_component_formal_rewritten_to_cached_stream_name_is_spec_refusal():
+    """End-to-end regression: `comp_pair2(inputs: [a, k_shared])` called with
+    `in: [k_shared, x]` rewrites `win(in: a)` to `external_sid='k_shared',
+    grafted=True`, but `Evaluator` actually binds `a` to the uncached residual
+    `h_out`. CP and SP must both raise `SpecRefusal(declaration='cache.entries')`,
+    never `ValueError`."""
+    prod_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: prod, kind: latent }
+graph:
+  prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [prod]
+"""
+    comp_pair2 = """\
+inputs: [a, k_shared]
+graph:
+  win: { op: sliding_window_kv, in: a, dims: { s_window: s_window } }
+outputs: [win]
+"""
+    model_yaml = """\
+match: { model_type: [formal_alias_stream], model_id: [formal_alias_stream] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "2"
+  s_window: "4"
+blocks:
+  blk0:
+    stream_out: { k_shared: p }
+    graph:
+      p: { op: prod_comp, in: x }
+      h_out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [h_out]
+  blk1:
+    reads: [k_shared]
+    graph:
+      u: { op: comp_pair2, in: [k_shared, x] }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    inputs: [embed]
+    streams: { hidden: { carries: true }, k_shared: {} }
+    per_layer:
+      assign:
+        - { type: blk0, layers: ["0"] }
+        - { type: blk1, rest: true, reads_from: { k_shared: "0" } }
+      map:
+        blk0: { template: blk0 }
+        blk1: { template: blk1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    program = _inline_program(
+        "formal_alias_stream",
+        model_yaml,
+        components={"prod_comp": prod_comp, "comp_pair2": comp_pair2},
+    )
+    low = program.lowered()
+    win = next(n for n in low.nodes() if n.op == "sliding_window_kv")
+    assert win.inputs_obj[0].src is None
+    assert win.inputs_obj[0].grafted is True
+    assert win.inputs_obj[0].external_sid == "k_shared"
+    for cfg in (
+        ParallelConfig(cp=2, cp_scheme="pcp"),
+        ParallelConfig(cp=2, cp_scheme="ulysses"),
+        ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    ):
+        dep = replace(Deployment(program).at(batch=1, input_tokens=16), config=cfg)
+        with pytest.raises(SpecRefusal) as caught:
+            dep.analyze()
+        assert type(caught.value) is SpecRefusal
+        assert caught.value.declaration == "cache.entries"
+        assert refusal_node(caught.value) == "u.win__comp_pair2"
+
+
+def test_component_multi_input_positional_override_preserves_cached_lineage():
+    """End-to-end regression: `comp_swap(inputs: [k_shared, x])` called with
+    `in: [x, k_shared]` binds formal `x` (position 1) to cached `k_shared`,
+    overriding position 0's `external_sid='x'`. `win(in: k_shared)` (rewritten
+    to `external_sid='x', grafted=True`) receives cached `k_shared`: CP passes
+    and SP raises `EngineGap`, never `SpecRefusal`."""
+    prod_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: prod, kind: latent }
+graph:
+  prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [prod]
+"""
+    comp_swap = """\
+inputs: [k_shared, x]
+graph:
+  win: { op: sliding_window_kv, in: k_shared, dims: { s_window: s_window } }
+outputs: [win]
+"""
+    model_yaml = """\
+match: { model_type: [swap_inputs], model_id: [swap_inputs] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "2"
+  s_window: "4"
+blocks:
+  blk0:
+    stream_out: { k_shared: p }
+    graph:
+      p: { op: prod_comp, in: x }
+      h_out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [h_out]
+  blk1:
+    reads: [k_shared]
+    graph:
+      u: { op: comp_swap, in: [x, k_shared] }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    inputs: [embed]
+    streams: { hidden: { carries: true }, k_shared: {} }
+    per_layer:
+      assign:
+        - { type: blk0, layers: ["0"] }
+        - { type: blk1, rest: true, reads_from: { k_shared: "0" } }
+      map:
+        blk0: { template: blk0 }
+        blk1: { template: blk1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    program = _inline_program(
+        "swap_inputs",
+        model_yaml,
+        components={"prod_comp": prod_comp, "comp_swap": comp_swap},
+    )
+    low = program.lowered()
+    win = next(n for n in low.nodes() if n.op == "sliding_window_kv")
+    assert win.inputs_obj[0].src is None
+    assert win.inputs_obj[0].grafted is True
+    assert win.inputs_obj[0].external_sid == "x"
+
+    # Prefill CP passes because `Evaluator` binds `win` to cached `k_shared`.
+    cp_analysis = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    assert cp_analysis.states.values[win.uid].cached is True
+
+    # SP raises EngineGap, never SpecRefusal.
+    sp_dep = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    )
+    with pytest.raises(EngineGap) as caught:
+        sp_dep.analyze()
+    assert type(caught.value) is EngineGap
+    assert caught.value.capability == "sliding_window_kv under sequence parallelism"
+    assert refusal_node(caught.value) == "u.win__comp_swap"
+    assert Refusal.of(
+        caught.value, deployment="tp2-sp", stage="prefill"
+    ).kind == ENGINE_KIND
+
+
+def test_cached_concat_and_kv_stream_concat_preserve_cached_lineage():
+    """End-to-end regressions (G2 & G4):
+    - G2: two cached producers joined via `concat` into `sliding_window_kv`
+      pass prefill CP and raise `EngineGap` under SP (never `SpecRefusal`).
+    - G4: two cached `sliding_window_kv` joined via `kv_stream_concat` into
+      `kv_cache_view` pass prefill CP and raise `EngineGap` under SP (never
+      `SpecRefusal`)."""
+    # G2: concat([k1, k2]) -> sliding_window_kv
+    concat_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: k1, kind: latent }
+    - { node: k2, kind: rope_key }
+graph:
+  k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  joined: { op: concat, in: [k1, k2], axis: -1,
+            dims: { in_a: d_model, in_b: d_model, out: "d_model * 2" } }
+  win: { op: sliding_window_kv, in: joined, dims: { s_window: s_window } }
+  out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [out]
+"""
+    g2_yaml = """\
+match: { model_type: [g2_concat], model_id: [g2_concat] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "1"
+  s_window: "4"
+blocks:
+  blk:
+    graph:
+      sub: { op: concat_comp, in: x }
+    outputs: [sub]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
+      streams: { hidden: { carries: true } } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    g2_prog = _inline_program(
+        "g2_concat", g2_yaml, components={"concat_comp": concat_comp}
+    )
+    replace(
+        Deployment(g2_prog).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    g2_sp = replace(
+        Deployment(g2_prog).at(batch=1, input_tokens=16),
+        config=ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    )
+    with pytest.raises(EngineGap) as caught:
+        g2_sp.analyze()
+    assert type(caught.value) is EngineGap
+    assert caught.value.capability == "sliding_window_kv under sequence parallelism"
+    assert refusal_node(caught.value) == "sub.win__concat_comp"
+    assert Refusal.of(
+        caught.value, deployment="tp2-sp", stage="prefill"
+    ).kind == ENGINE_KIND
+
+    # G4: kv_stream_concat([w1, w2]) -> kv_cache_view
+    union_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: k1, kind: latent }
+    - { node: k2, kind: rope_key }
+graph:
+  k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  w1: { op: sliding_window_kv, in: k1, dims: { s_window: s_window } }
+  w2: { op: sliding_window_kv, in: k2, dims: { s_window: s_window } }
+  u: { op: kv_stream_concat, in: [w1, w2] }
+  v: { op: kv_cache_view, in: u, dims: { compress_ratio: "1" } }
+  out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [out]
+"""
+    g4_yaml = g2_yaml.replace("g2_concat", "g4_union").replace(
+        "concat_comp", "union_comp"
+    )
+    g4_prog = _inline_program(
+        "g4_union", g4_yaml, components={"union_comp": union_comp}
+    )
+    g4_cp = replace(
+        Deployment(g4_prog).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    v_node = next(n for n in g4_prog.lowered().nodes() if n.op == "kv_cache_view")
+    assert g4_cp.states.values[v_node.uid].cached is True
+
+    # Also verify direct kv_stream_concat([k1, k2]) -> kv_cache_view under SP
+    # so the kv_stream_concat output itself reaches kv_cache_view with cached=True.
+    direct_union_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: k1, kind: latent }
+    - { node: k2, kind: rope_key }
+graph:
+  k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+  c1: { op: token_pool_compressor, in: k1, dims: { compress_ratio: "1" } }
+  c2: { op: token_pool_compressor, in: k2, dims: { compress_ratio: "1" } }
+  u: { op: kv_stream_concat, in: [c1, c2] }
+  v: { op: kv_cache_view, in: u, dims: { compress_ratio: "1" } }
+  out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [out]
+"""
+    g4_direct_yaml = g2_yaml.replace("g2_concat", "g4_direct").replace(
+        "concat_comp", "direct_union_comp"
+    )
+    g4_direct_prog = _inline_program(
+        "g4_direct", g4_direct_yaml, components={"direct_union_comp": direct_union_comp}
+    )
+    replace(
+        Deployment(g4_direct_prog).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    g4_sp = replace(
+        Deployment(g4_direct_prog).at(batch=1, input_tokens=16),
+        config=ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    )
+    with pytest.raises(EngineGap) as caught:
+        g4_sp.analyze()
+    assert type(caught.value) is EngineGap
+    assert caught.value.capability == "kv_cache_view under sequence parallelism"
+    assert refusal_node(caught.value) == "sub.v__direct_union_comp"
+    assert Refusal.of(
+        caught.value, deployment="tp2-sp", stage="prefill"
+    ).kind == ENGINE_KIND
+
+
+def test_carried_cross_layer_cached_edge_preserves_cached_lineage():
+    """End-to-end regression (G5): `blk0` outputs a cached producer into the
+    carried stream and `blk1` passes `x` into `sliding_window_kv`. Prefill CP
+    passes and `sequence_parallel=True` raises `EngineGap`, never `SpecRefusal`."""
+    prod_comp = """\
+cache:
+  family: MLA
+  entries:
+    - { node: prod, kind: latent }
+graph:
+  prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [prod]
+"""
+    model_yaml = """\
+match: { model_type: [g5_carried], model_id: [g5_carried] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "2"
+  s_window: "4"
+blocks:
+  blk0:
+    graph:
+      p: { op: prod_comp, in: x }
+    outputs: [p]
+  blk1:
+    graph:
+      win: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
+      y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+    outputs: [y]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids],
+      boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model },
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    inputs: [embed]
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: blk0, layers: ["0"] }
+        - { type: blk1, rest: true }
+      map:
+        blk0: { template: blk0 }
+        blk1: { template: blk1 }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers],
+      weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    program = _inline_program(
+        "g5_carried", model_yaml, components={"prod_comp": prod_comp}
+    )
+    cp_analysis = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(cp=2, cp_scheme="pcp"),
+    ).analyze()
+    win = next(n for n in program.lowered().nodes() if n.op == "sliding_window_kv")
+    assert cp_analysis.states.values[win.uid].cached is True
+
+    sp_dep = replace(
+        Deployment(program).at(batch=1, input_tokens=16),
+        config=ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    )
+    with pytest.raises(EngineGap) as caught:
+        sp_dep.analyze()
+    assert type(caught.value) is EngineGap
+    assert caught.value.capability == "sliding_window_kv under sequence parallelism"
+    assert refusal_node(caught.value) == "win__blk1"
+    assert Refusal.of(
+        caught.value, deployment="tp2-sp", stage="prefill"
+    ).kind == ENGINE_KIND

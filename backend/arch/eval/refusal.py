@@ -35,7 +35,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 from contextvars import ContextVar
-from typing import Iterator, Optional, Tuple
+from typing import Any, Iterator, Optional, Tuple
 
 NODE_ATTR = "analysis_node"
 STAGE_ATTR = "analysis_stage"
@@ -91,6 +91,36 @@ class DeploymentRefusal(LayoutRefusal):
         super().__init__(message)
         self.knobs = tuple(knobs)
         self.phase = phase
+
+
+class IndivisibleSplitFactor(DeploymentRefusal):
+    """A sharded axis's shard degree on `world` does not divide the outermost
+    remaining output factor of a split index map (for example, a tensor-parallel
+    degree that does not divide a layer's group count).
+
+    The model and spec are valid; the deployment's shard degree on `world` is
+    incompatible with `factor`. `reason` is the stable code; `world` /
+    `degree` / `factor` carry the structured facts.
+    """
+
+    reason = "split_factor_not_divisible"
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        world: str,
+        degree: int,
+        factor: Any,
+        where: Optional[str] = None,
+        what: Optional[str] = None,
+    ) -> None:
+        self.where = where
+        self.what = what
+        self.world = world
+        self.degree = degree
+        self.factor = factor
+        super().__init__(message, knobs=(world,))
 
 
 @contextmanager
@@ -166,6 +196,15 @@ def engine_gap(exc: Optional[BaseException]) -> Optional[EngineGap]:
     """The `EngineGap` in a refusal's cause chain, if any."""
     while exc is not None:
         if isinstance(exc, EngineGap):
+            return exc
+        exc = exc.__cause__ or exc.__context__
+    return None
+
+
+def deployment_refusal(exc: Optional[BaseException]) -> Optional[DeploymentRefusal]:
+    """The `DeploymentRefusal` in a refusal's cause chain, if any."""
+    while exc is not None:
+        if isinstance(exc, DeploymentRefusal):
             return exc
         exc = exc.__cause__ or exc.__context__
     return None

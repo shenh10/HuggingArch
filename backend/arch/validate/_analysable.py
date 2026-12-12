@@ -32,12 +32,14 @@ from __future__ import annotations
 import os
 import traceback
 from dataclasses import asdict, dataclass, fields
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 
 from backend.arch.eval.op_ref import OpRef
 from backend.arch.eval.program import Program
-from backend.arch.eval.refusal import (SpecRefusal, engine_gap, refusal_node,
-                                       spec_refusal)
+from backend.arch.eval.refusal import (
+    SpecRefusal, deployment_refusal, engine_gap, refusal_node,
+    spec_refusal,
+)
 from backend.arch.eval.transforms import Deployment
 from backend.arch.layout.persistent import physical_weight_leaves
 from backend.arch.layout.propagation import layout_gap
@@ -53,6 +55,10 @@ SPEC_KIND = "analysis_refusal"
 #: worker leaves it out of the repair loop, and a run whose every error is
 #: one ends `blocked_by_engine`.
 ENGINE_KIND = "analysis_engine_refusal"
+#: The deployment resolves it: the raise site named the parallel knobs
+#: (`DeploymentRefusal`) whose combination or degree does not deploy this
+#: model/phase. The spec is valid; the deployment configuration is not.
+DEPLOYMENT_KIND = "analysis_deployment_refusal"
 #: The raise site declared no owner. The finding names the node, the raise
 #: site and the deployment, and goes back to the spec writer with the one
 #: question that settles it: does the refusing node compute what the source
@@ -63,9 +69,10 @@ OPEN_KIND = "analysis_refusal_unattributed"
 @dataclass(frozen=True)
 class Refusal:
     """One refusal of one deployment, as plain data: it crosses process
-    boundaries and is memoised. `kind` is SPEC_KIND, ENGINE_KIND or
-    OPEN_KIND; a spec refusal also names the declaration and the fix, an
-    engine one the capability it lacks."""
+    boundaries and is memoised. `kind` is SPEC_KIND, ENGINE_KIND,
+    DEPLOYMENT_KIND or OPEN_KIND; a spec refusal also names the declaration
+    and the fix, an engine one the capability it lacks, and a deployment one
+    the parallel knobs at fault."""
     kind: str
     node: Optional[str]
     site: str
@@ -77,6 +84,11 @@ class Refusal:
     declaration: Optional[str] = None
     fix: Optional[str] = None
     capability: Optional[str] = None
+    knobs: Optional[Tuple[str, ...]] = None
+
+    def __post_init__(self) -> None:
+        if self.knobs is not None and not isinstance(self.knobs, tuple):
+            object.__setattr__(self, "knobs", tuple(self.knobs))
 
     @classmethod
     def of(cls, exc: BaseException, *, deployment: str,
@@ -85,14 +97,18 @@ class Refusal:
         inner = frames[-1] if frames else None
         spec = spec_refusal(exc)
         gap = engine_gap(exc) if spec is None else None
+        deploy = (deployment_refusal(exc)
+                  if spec is None and gap is None else None)
         # `NotImplementedError` is Python's own statement that a capability
         # is missing: its message names it.
         capability = (gap.capability if gap is not None
-                      else str(exc) if spec is None
+                      else str(exc) if spec is None and deploy is None
                       and isinstance(exc, NotImplementedError) else None)
         return cls(
             kind=(SPEC_KIND if spec is not None
-                  else ENGINE_KIND if capability is not None else OPEN_KIND),
+                  else ENGINE_KIND if capability is not None
+                  else DEPLOYMENT_KIND if deploy is not None
+                  else OPEN_KIND),
             node=refusal_node(exc),
             site=(f"{os.path.basename(inner.filename)}:{inner.lineno}"
                   if inner is not None else ""),
@@ -104,6 +120,7 @@ class Refusal:
             declaration=spec.declaration if spec is not None else None,
             fix=spec.fix if spec is not None else None,
             capability=capability,
+            knobs=deploy.knobs if deploy is not None else None,
         )
 
     @property
@@ -130,6 +147,13 @@ def refusal_finding(refusals: Sequence[Refusal]) -> Finding:
                   f"{first.message}. The engine does not yet support "
                   f"{first.capability}; the spec states it correctly, and "
                   "is blocked until the engine does.")
+    elif first.kind == DEPLOYMENT_KIND:
+        knobs = ", ".join(f"`{k}`" for k in (first.knobs or ()))
+        knob_note = f" ({knobs})" if knobs else ""
+        detail = (f"analysis deployment refusal at {where}, raised at "
+                  f"{first.site} ({first.function}) on {at}: "
+                  f"{first.message}. The spec is valid; adjust the "
+                  f"deployment parallel configuration{knob_note}.")
     else:
         detail = (f"analysis refuses {where}, raised at {first.site} "
                   f"({first.function}) on {at}: {first.message}. Check that "
@@ -142,6 +166,8 @@ def refusal_finding(refusals: Sequence[Refusal]) -> Finding:
         extra.update(declaration=first.declaration, fix=first.fix)
     elif first.kind == ENGINE_KIND:
         extra.update(capability=first.capability)
+    elif first.kind == DEPLOYMENT_KIND:
+        extra.update(knobs=list(first.knobs or ()))
     return Finding(kind=first.kind, detail=detail, node=first.node,
                    extra=extra)
 
@@ -241,4 +267,3 @@ def run_analysable_check(resolved: Any, prefill_analysis: Any, *,
             refusals.append(Refusal.of(exc, deployment="single",
                                        stage="weight identity"))
     return grouped_findings(refusals)
-

@@ -15,11 +15,14 @@ from __future__ import annotations
 
 import pytest
 
-from backend.arch.eval.refusal import EngineGap, SpecRefusal
+from backend.arch.eval.refusal import (
+    DeploymentRefusal, EngineGap, IndivisibleSplitFactor, SpecRefusal,
+)
 from backend.arch.loader import ResolvedSpec
 from backend.arch.schema import ArchSpec, BlockGraph, GraphNode, ModelLayer
 from backend.arch.validate._analysable import (
-    ENGINE_KIND, OPEN_KIND, SPEC_KIND, Refusal, refusal_finding)
+    DEPLOYMENT_KIND, ENGINE_KIND, OPEN_KIND, SPEC_KIND, Refusal,
+    refusal_finding)
 
 
 def _refusal(exc: BaseException) -> Refusal:
@@ -54,6 +57,25 @@ def test_a_refusal_raised_as_neither_claims_no_owner():
     detail = refusal_finding([r]).detail
     assert "forward source" in detail
     assert "engine" not in detail.split(":", 1)[0]
+
+
+def test_a_deployment_refusal_names_its_knobs_and_is_not_open_kind():
+    exc = IndivisibleSplitFactor(
+        "attn.split: split: 16 shards do not divide 8",
+        world="tp_attention",
+        degree=16,
+        factor=8,
+        where="attn.split",
+        what="split",
+    )
+    assert isinstance(exc, DeploymentRefusal)
+    r = _refusal(exc)
+    assert r.kind == DEPLOYMENT_KIND
+    assert r.knobs == ("tp_attention",)
+    detail = refusal_finding([r]).detail
+    assert "deployment parallel configuration" in detail
+    assert "`tp_attention`" in detail
+    assert "forward source" not in detail
 
 
 def test_operands_that_do_not_broadcast_are_the_spec_writers():

@@ -13,15 +13,29 @@ if TYPE_CHECKING:
 
 
 from backend.arch import dims
-from backend.arch.op_names import membership_is, op_keyed
+from backend.arch.op_names import (
+    is_join_name,
+    is_view_name,
+    membership_is,
+    op_keyed,
+)
+from backend.arch.ops_registry import OP_REGISTRY
 from backend.arch.ops_base import LINEAR_FAMILY, RECURRENT_FAMILY
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.eval.analysis import TensorRow
 from backend.arch.eval.dim import (algebra, exact, is_, require_equal,
                                    require_multiple, same_law, value_of)
-from backend.arch.eval.refusal import SpecRefusal
+from backend.arch.eval.refusal import (
+    EngineGap,
+    IndivisibleSplitFactor,
+    SpecRefusal,
+)
 from backend.arch.eval.rule import Rule
-from backend.arch.eval.transition import InputRequirements, KernelGeometry
+from backend.arch.eval.transition import (
+    InputRequirements,
+    KernelGeometry,
+    OutputStates,
+)
 from backend.arch.eval.values import Shape
 
 from .attention_plan import (
@@ -609,8 +623,68 @@ class LayoutPropagation(Rule):
                 self._validate_routed_state(node, state, shape)
         effective = self._settle_arrivals(op_name, node, list(arrived))
         requirements, produced = handler(self, node, effective, in_shapes)
-        return self._finalize_cached_producer(
+        requirements, produced = self._finalize_cached_producer(
             node, requirements, produced, in_shapes, out_shape)
+        return requirements, self._mark_cached(
+            node, op_name, op_spec, arrived, produced)
+
+    def _output_is_cached(
+        self,
+        node: Any,
+        op_name: str,
+        op_spec: Any,
+        arrived: Sequence[Optional[EdgeState]],
+    ) -> bool:
+        """Whether this node's output carries cache-resident lineage along the
+        single forward walk, matching `backend.arch.eval.cache.context_sources`.
+
+        - A declared cached producer (`node.uid in self.cached_producers`)
+          seeds cache lineage.
+        - A join (`is_join_name`, e.g. `concat`, `kv_stream_concat`) or
+          `kv_stream_union` preserves cache lineage iff every arriving operand
+          is cached.
+        - A storing `kv_stream_marker` (non-zero declared storage law) or a
+          read-only view (`is_view_name`) preserves cache lineage from its
+          primary tensor operand (`arrived[0]`).
+        - Zero-storage live markers (e.g. `step_kv`) and non-view compute ops
+          do not inherit cache lineage.
+        """
+        if node.uid in self.cached_producers:
+            return True
+        spec = op_spec if op_spec is not None else OP_REGISTRY.get(op_name)
+        if ((spec is not None and getattr(spec, "kv_stream_union", False))
+                or is_join_name(op_name)):
+            return bool(arrived) and all(
+                state is not None and state.cached for state in arrived
+            )
+        if spec is not None and getattr(spec, "kv_stream_marker", False):
+            if not _is_storing_kv_marker(spec, self.env.get(node.uid) or {}):
+                return False
+            return bool(arrived) and arrived[0] is not None and arrived[0].cached
+        if is_view_name(op_name):
+            return bool(arrived) and arrived[0] is not None and arrived[0].cached
+        return False
+
+    def _mark_cached(
+        self,
+        node: Any,
+        op_name: str,
+        op_spec: Any,
+        arrived: Sequence[Optional[EdgeState]],
+        produced: Any,
+    ) -> Any:
+        cached = self._output_is_cached(node, op_name, op_spec, arrived)
+        if isinstance(produced, EdgeState):
+            return produced.with_cached(cached)
+        if isinstance(produced, OutputStates):
+            out = (produced.out.with_cached(cached)
+                   if isinstance(produced.out, EdgeState) else produced.out)
+            secondary = tuple(
+                (name, st.with_cached(cached) if isinstance(st, EdgeState) else st)
+                for name, st in produced.secondary
+            )
+            return OutputStates(out, secondary)
+        return produced
 
     def _finalize_cached_producer(self, node: Any, requirements: Any,
                                   produced: Any,
@@ -1202,7 +1276,27 @@ class LayoutPropagation(Rule):
         return known[0]
 
     def cell(self, node: Any, what: str, result: CellResult) -> Derived:
-        return result.require(what, node.display_path)
+        if isinstance(result, Derived):
+            return result
+        where = node.display_path
+        message = f"{where}: {what}: {result.reason}"
+        if result.code == "indivisible_split":
+            info = dict(result.details)
+            raise IndivisibleSplitFactor(
+                message,
+                world=info["world"],
+                degree=info["degree"],
+                factor=info["factor"],
+                where=where,
+                what=what,
+            )
+        capability = _TRANSFER_ENGINE_GAPS.get(result.code or "")
+        if capability is not None:
+            raise EngineGap(message, capability=capability)
+        # Any other rejection reaching `cell` (for example inner-cut merge or
+        # proper Block/Product subinterval slice, which geometry handlers
+        # redistribute before calling `cell`) stays a loud engine ValueError.
+        return result.require(what, where)
 
     def contract(self, node: Any, axis: AxisLayout, use: AxisUse,
                  what: str) -> Optional[Partial]:
@@ -1255,7 +1349,8 @@ class LayoutPropagation(Rule):
         fixed = list(state.layout)
         fixed[index] = self.replicated()
         return EdgeState(
-            tuple(fixed), state.value, state.workload, state.provenance)
+            tuple(fixed), state.value, state.workload, state.provenance,
+            state.cached)
 
     def align(self, node: Any, left: AxisLayout, right: AxisLayout,
               what: str) -> None:
@@ -1302,6 +1397,42 @@ def _require_supported_axis(node: Any, slot: str, layout: AxisLayout) -> None:
         f"{node.display_path} weight axis {slot!r}: "
         f"{type(layout).__name__} weight layouts (nested cuts) are outside "
         "scope")
+
+
+#: Algebraic transfer-table rejections for which `LayoutPropagation` does not
+#: yet implement redistribution. Propagator-handled cases (inner merge cuts,
+#: proper Block/Product subinterval slices) are deliberately absent so a missed
+#: redistribution stays a loud plain `ValueError`.
+_TRANSFER_ENGINE_GAPS: Mapping[str, str] = {
+    "contract_heterogeneous_segmented": (
+        "contraction over heterogeneous Segmented layout"
+    ),
+    "split_padded_block": "split across a padded Block layout",
+    "split_segmented": "split across a Segmented layout",
+    "merge_padded_outer_block": "merge across a padded Block layout",
+    "merge_padded_block_into_product": (
+        "merge of a padded Block into a Product layout"
+    ),
+    "merge_segmented": "merge across a Segmented layout",
+    "slice_unaligned_segmented": "unaligned slice of a Segmented layout",
+    "repeat_segmented": "repeat over a Segmented layout",
+    "repeat_product": "repeat over a Product layout",
+}
+
+
+def _is_storing_kv_marker(spec: Any, node_dims: Mapping[str, Any]) -> bool:
+    """Whether `spec` is a `kv_stream_marker` whose declared storage law is
+    non-zero, excluding live uncached markers whose storage is identically 0."""
+    if spec is None or not getattr(spec, "kv_stream_marker", False):
+        return False
+    stored_fn = getattr(spec, "kv_storage_positions_per_query_fn", None)
+    if stored_fn is None:
+        return False
+    try:
+        stored = stored_fn(node_dims)
+    except KeyError:
+        return True
+    return not same_law(stored, 0)
 
 
 from . import attention as _attention

@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -14,8 +15,21 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch import layout
 from backend.arch.layout import transfer_table as tt
 from backend.arch.layout.groups import ProcessGroupFamily
-from backend.arch.eval.refusal import EngineGap, LayoutRefusal, refusal_node
-from backend.arch.validate._analysable import ENGINE_KIND, Refusal
+from backend.arch.layout.parallel_config import ParallelConfig
+from backend.arch.layout.propagation import LayoutPropagation
+from backend.arch.eval.refusal import (
+    DeploymentRefusal,
+    EngineGap,
+    IndivisibleSplitFactor,
+    LayoutRefusal,
+    refusal_node,
+)
+from backend.arch.validate._analysable import (
+    DEPLOYMENT_KIND,
+    ENGINE_KIND,
+    OPEN_KIND,
+    Refusal,
+)
 
 
 def fam(name, *groups):
@@ -59,10 +73,15 @@ class TestVocabularyAndContracts(unittest.TestCase):
     def test_result_primitives_refuse_unknown_cases(self):
         with self.assertRaisesRegex(ValueError, "useful reason"):
             tt.Rejected("")
-        with self.assertRaisesRegex(TypeError, "explicit owner"):
-            tt.Rejected("ownerless rejection")
-        with self.assertRaisesRegex(ValueError, "useful capability"):
-            tt.Rejected.engine_gap("missing redistribution", capability="")
+        with self.assertRaisesRegex(ValueError, "useful reason"):
+            tt.Rejected("   ")
+        # Direct `.require(...)` on a pure algebraic `Rejected` raises a plain
+        # `ValueError` carrying `self.reason` (never a bare `LayoutRefusal`).
+        with self.assertRaises(ValueError) as ctx:
+            tt.Rejected("MY CUSTOM REASON").require("split", "my_node")
+        self.assertIs(type(ctx.exception), ValueError)
+        self.assertNotIsInstance(ctx.exception, LayoutRefusal)
+        self.assertIn("MY CUSTOM REASON", str(ctx.exception))
         with self.assertRaisesRegex(ValueError, "derive Unknown"):
             tt.Derived((layout.Unknown("bottom"),))
         with self.assertRaisesRegex(TypeError, "not an AxisLayout"):
@@ -71,43 +90,65 @@ class TestVocabularyAndContracts(unittest.TestCase):
             tt.Derived((REP8,), object())
 
     def test_internal_invariants_stay_loud_value_errors(self):
-        """Mixed rank universes and illegal routed-row consumption are engine
-        bugs: `.require(...)` must raise plain `ValueError`, never a
-        `LayoutRefusal` that sweep/gallery/analysable or gates swallow."""
+        """Mixed rank universes (all 16 MERGE pairs + CONCAT), illegal
+        routed-row consumption, and axiom-violating same-group / non-orthogonal
+        merges are engine bugs: `transfer(...)` raises plain `ValueError`
+        directly rather than returning `Rejected` or raising `LayoutRefusal`."""
         small = fam("small", (0, 1), (2, 3))
+        small_y = fam("small_y", (0, 2), (1, 3))
         rep_small = layout.replicated(frozenset(range(4)))
         b_small = layout.sharded(small)
-        invariants = (
-            ("merge", tt.transfer(tt.MERGE, (REP8, rep_small))),
-            ("merge", tt.transfer(tt.MERGE, (BX, rep_small))),
-            ("merge", tt.transfer(tt.MERGE, (BX, b_small))),
-            ("concat", tt.transfer(tt.CONCAT, (REP8, b_small), extents=(4, 4))),
-            ("contract", tt.transfer(tt.CONTRACT, (REP8,), reducer=layout.SUM, routed=True)),
-            ("split", tt.transfer(tt.SPLIT, (REP8,), extent=4, output_extents=(2, 2), routed=True)),
-            ("merge", tt.transfer(tt.MERGE, (REP8, REP8), routed=True)),
-            ("concat", tt.transfer(tt.CONCAT, (REP8,), extents=(4,), routed=True)),
-            ("slice", tt.transfer(tt.SLICE, (REP8,), start=0, stop=4, extent=4, routed=True)),
-            ("repeat", tt.transfer(tt.REPEAT, (REP8,), factor=2, routed=True)),
+        b_small_y = layout.sharded(small_y)
+        p_small = layout.product((b_small, b_small_y))
+        seg_small = layout.segmented(((0, 2, b_small), (2, 2, b_small_y)))
+
+        # All 16 MERGE pairs across 8-rank x 4-rank universes.
+        eight = (REP8, BX, SEG_XY, PXY)
+        four = (rep_small, b_small, seg_small, p_small)
+        for i, left in enumerate(eight):
+            for j, right in enumerate(four):
+                with self.subTest(merge_cross_universe=(i, j)):
+                    with self.assertRaises(ValueError) as ctx:
+                        tt.transfer(tt.MERGE, (left, right))
+                    self.assertIs(type(ctx.exception), ValueError)
+                    self.assertNotIsInstance(ctx.exception, LayoutRefusal)
+
+        overlap_group = fam("ov", (0, 2, 4, 6), (1, 3, 5, 7))
+        b_overlap = layout.sharded(overlap_group)
+        calls = (
+            lambda: tt.transfer(tt.CONCAT, (REP8, b_small), extents=(4, 4)),
+            lambda: tt.transfer(tt.CONTRACT, (REP8,), reducer=layout.SUM, routed=True),
+            lambda: tt.transfer(tt.SPLIT, (REP8,), extent=4, output_extents=(2, 2), routed=True),
+            lambda: tt.transfer(tt.MERGE, (REP8, REP8), routed=True),
+            lambda: tt.transfer(tt.CONCAT, (REP8,), extents=(4,), routed=True),
+            lambda: tt.transfer(tt.SLICE, (REP8,), start=0, stop=4, extent=4, routed=True),
+            lambda: tt.transfer(tt.REPEAT, (REP8,), factor=2, routed=True),
+            lambda: tt.transfer(tt.MERGE, (BX, BX)),
+            lambda: tt.transfer(tt.MERGE, (BY, b_overlap)),
         )
-        for i, (what, result) in enumerate(invariants):
-            with self.subTest(case=i, what=what):
-                self.assertIsInstance(result, tt.InvariantRejected)
+        for i, call in enumerate(calls):
+            with self.subTest(invariant=i):
                 with self.assertRaises(ValueError) as ctx:
-                    result.require(what, "node")
-                exc = ctx.exception
-                self.assertIs(type(exc), ValueError)
-                self.assertNotIsInstance(exc, LayoutRefusal)
+                    call()
+                self.assertIs(type(ctx.exception), ValueError)
+                self.assertNotIsInstance(ctx.exception, LayoutRefusal)
 
     def test_indivisible_split_raises_named_deployment_refusal(self):
         """An indivisible shard degree on split raises `IndivisibleSplitFactor`
-        naming `world`, `degree`, and `factor` (both in unit lookup and over a
-        real corpus `Deployment`)."""
+        (a `DeploymentRefusal`) naming `world`, `degree`, `factor`, and `knobs`,
+        never drops `reason`, and classifies as `DEPLOYMENT_KIND` (never
+        `OPEN_KIND`) via `Refusal.of`."""
+        rule = LayoutPropagation.of(ParallelConfig(tp_attention=2), "prefill")
+        fake_node = SimpleNamespace(display_path="node")
+
         unit = tt.transfer(tt.SPLIT, (BX,), extent=6, output_extents=(3, 2))
-        self.assertIsInstance(unit, tt.IndivisibleSplitRejected)
-        with self.assertRaises(tt.IndivisibleSplitFactor) as ctx:
-            unit.require("split", "node")
+        self.assertIsInstance(unit, tt.Rejected)
+        self.assertEqual(unit.code, "indivisible_split")
+        with self.assertRaises(IndivisibleSplitFactor) as ctx:
+            rule.cell(fake_node, "split", unit)
         exc = ctx.exception
-        self.assertIs(type(exc), tt.IndivisibleSplitFactor)
+        self.assertIs(type(exc), IndivisibleSplitFactor)
+        self.assertIsInstance(exc, DeploymentRefusal)
         self.assertIsInstance(exc, LayoutRefusal)
         self.assertEqual(exc.reason, "split_factor_not_divisible")
         self.assertEqual(exc.where, "node")
@@ -115,6 +156,22 @@ class TestVocabularyAndContracts(unittest.TestCase):
         self.assertEqual(exc.world, "x")
         self.assertEqual(exc.degree, 2)
         self.assertEqual(exc.factor, 3)
+        self.assertEqual(exc.knobs, ("x",))
+        self.assertIn(unit.reason, str(exc))
+        unit_refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
+        self.assertEqual(unit_refusal.kind, DEPLOYMENT_KIND)
+        self.assertNotEqual(unit_refusal.kind, OPEN_KIND)
+        self.assertEqual(unit_refusal.knobs, ("x",))
+
+        # Custom `reason` is preserved verbatim (never silently dropped).
+        custom = tt.Rejected(
+            "MY CUSTOM REASON",
+            code="indivisible_split",
+            details=(("world", "x"), ("degree", 2), ("factor", 3)),
+        )
+        with self.assertRaises(IndivisibleSplitFactor) as ctx:
+            rule.cell(fake_node, "split", custom)
+        self.assertIn("MY CUSTOM REASON", str(ctx.exception))
 
         from backend.arch.eval.transforms import Deployment
         from backend.inference.parallel_sweep import config_for_degree
@@ -125,53 +182,84 @@ class TestVocabularyAndContracts(unittest.TestCase):
             Deployment(program).at(batch=1, input_tokens=1024),
             config=config_for_degree("tp_ep", 16),
         )
-        with self.assertRaises(tt.IndivisibleSplitFactor) as ctx:
+        with self.assertRaises(IndivisibleSplitFactor) as ctx:
             deployment.analyze()
         exc = ctx.exception
-        self.assertIs(type(exc), tt.IndivisibleSplitFactor)
+        self.assertIs(type(exc), IndivisibleSplitFactor)
+        self.assertIsInstance(exc, DeploymentRefusal)
         self.assertIsNot(type(exc), LayoutRefusal)
         self.assertEqual(exc.reason, "split_factor_not_divisible")
         self.assertEqual(exc.what, "split")
         self.assertEqual(exc.world, "tp_attention")
         self.assertEqual(exc.degree, 16)
         self.assertEqual(exc.factor, 8)
+        self.assertEqual(exc.knobs, ("tp_attention",))
         self.assertEqual(
             refusal_node(exc),
             "attn.o_group_split.unflatten__head_split",
         )
+        refusal = Refusal.of(exc, deployment="tp_ep=16", stage="prefill")
+        self.assertEqual(refusal.kind, DEPLOYMENT_KIND)
+        self.assertNotEqual(refusal.kind, OPEN_KIND)
+        self.assertEqual(refusal.knobs, ("tp_attention",))
+        self.assertEqual(
+            refusal.node,
+            "attn.o_group_split.unflatten__head_split",
+        )
+
+    def test_propagator_handled_redistributions_stay_value_error_if_missed(self):
+        """Cells that geometry handlers already redistribute around
+        (inner-cut merge, proper Block/Product subinterval slice) return plain
+        algebraic `Rejected` without an `EngineGap` code: if a handler ever
+        forgets to call `whole_axis` and hands them to `rule.cell(...)`, they
+        stay loud plain `ValueError` rather than being misattributed as
+        `EngineGap`."""
+        rule = LayoutPropagation.of(ParallelConfig(tp_attention=2), "prefill")
+        fake_node = SimpleNamespace(display_path="node")
+        handled = (
+            ("merge", tt.transfer(tt.MERGE, (REP8, BX))),
+            ("merge", tt.transfer(tt.MERGE, (REP8, PXY))),
+            ("slice", tt.transfer(tt.SLICE, (BX,), start=0, stop=2, extent=4)),
+            ("slice", tt.transfer(tt.SLICE, (PXY,), start=0, stop=2, extent=4)),
+        )
+        for i, (what, result) in enumerate(handled):
+            with self.subTest(case=i, what=what):
+                self.assertIsInstance(result, tt.Rejected)
+                self.assertIsNone(result.code)
+                with self.assertRaises(ValueError) as ctx:
+                    rule.cell(fake_node, what, result)
+                self.assertIs(type(ctx.exception), ValueError)
+                self.assertNotIsInstance(ctx.exception, LayoutRefusal)
 
     def test_unredistributed_geometry_rejections_raise_engine_gap(self):
-        """Rejected cells that need propagator redistribution raise `EngineGap`
-        with a named capability and classify as `ENGINE_KIND` via `Refusal.of`,
-        never `OPEN_KIND`."""
+        """Rejected cells for which `LayoutPropagation` lacks redistribution
+        raise `EngineGap` via `rule.cell(...)` with a named capability and
+        classify as `ENGINE_KIND` via `Refusal.of`, never `OPEN_KIND`."""
+        rule = LayoutPropagation.of(ParallelConfig(tp_attention=2), "prefill")
+        fake_node = SimpleNamespace(display_path="node")
         padded = layout.sharded(X2, pad_to=1)
-        overlap_group = fam("ov", (0, 2, 4, 6), (1, 3, 5, 7))
-        b_overlap = layout.sharded(overlap_group)
         cases = (
             ("contract", tt.transfer(tt.CONTRACT, (SEG_XY,), reducer=layout.SUM)),
             ("split", tt.transfer(tt.SPLIT, (padded,), extent=4, output_extents=(2, 2))),
             ("split", tt.transfer(tt.SPLIT, (SEG_XY,), extent=8, output_extents=(2, 4))),
             ("merge", tt.transfer(tt.MERGE, (padded, REP8))),
-            ("merge", tt.transfer(tt.MERGE, (REP8, BX))),
             ("merge", tt.transfer(tt.MERGE, (padded, BY))),
-            ("merge", tt.transfer(tt.MERGE, (BX, BX))),
-            ("merge", tt.transfer(tt.MERGE, (BY, b_overlap))),
             ("merge", tt.transfer(tt.MERGE, (SEG_XY, REP8))),
-            ("slice", tt.transfer(tt.SLICE, (BX,), start=0, stop=2, extent=4)),
             ("slice", tt.transfer(tt.SLICE, (SEG_XY,), start=2, stop=6, extent=8)),
-            ("slice", tt.transfer(tt.SLICE, (PXY,), start=0, stop=2, extent=4)),
             ("repeat", tt.transfer(tt.REPEAT, (SEG_XY,), factor=2)),
             ("repeat", tt.transfer(tt.REPEAT, (PXY,), factor=2)),
         )
         for i, (what, result) in enumerate(cases):
             with self.subTest(case=i, what=what):
-                self.assertIsInstance(result, tt.EngineGapRejected)
+                self.assertIsInstance(result, tt.Rejected)
+                self.assertIsNotNone(result.code)
                 with self.assertRaises(EngineGap) as ctx:
-                    result.require(what, "node")
+                    rule.cell(fake_node, what, result)
                 exc = ctx.exception
                 self.assertIs(type(exc), EngineGap)
                 self.assertIsInstance(exc, LayoutRefusal)
                 self.assertTrue(exc.capability)
+                self.assertIn(result.reason, str(exc))
                 refusal = Refusal.of(exc, deployment="tp2", stage="prefill")
                 self.assertEqual(refusal.kind, ENGINE_KIND)
                 self.assertEqual(refusal.capability, exc.capability)
@@ -463,7 +551,8 @@ class TestMerge(unittest.TestCase):
     def test_block_pair_is_product_only_when_orthogonal(self):
         result = tt.transfer(tt.MERGE, (BX, BY))
         self.assertEqual(result, tt.Derived((layout.product((BX, BY)),)))
-        self.assertIsInstance(tt.transfer(tt.MERGE, (BX, BX)), tt.Rejected)
+        with self.assertRaisesRegex(ValueError, "same group"):
+            tt.transfer(tt.MERGE, (BX, BX))
 
     def test_product_combinations_keep_outer_to_inner_order(self):
         self.assertEqual(
@@ -524,8 +613,8 @@ class TestConcatSliceBroadcast(unittest.TestCase):
 
     def test_concat_rejects_different_rank_universes(self):
         small = fam("small", (0, 1), (2, 3))
-        result = tt.transfer(tt.CONCAT, (REP8, layout.sharded(small)), extents=(4, 4))
-        self.assertIsInstance(result, tt.Rejected)
+        with self.assertRaisesRegex(ValueError, "different rank universes"):
+            tt.transfer(tt.CONCAT, (REP8, layout.sharded(small)), extents=(4, 4))
 
     def test_slice_rules_are_table_cells(self):
         self.assertEqual(
@@ -590,18 +679,18 @@ class TestEntryRulesAndOracles(unittest.TestCase):
         self.assertIsInstance(
             tt.transfer(tt.BROADCAST, (REP8,), routed=True), tt.Derived
         )
-        rejected = (
-            tt.transfer(tt.CONTRACT, (REP8,), reducer=layout.SUM, routed=True),
-            tt.transfer(
+        illegal = (
+            lambda: tt.transfer(tt.CONTRACT, (REP8,), reducer=layout.SUM, routed=True),
+            lambda: tt.transfer(
                 tt.SPLIT,
                 (REP8,),
                 extent=4,
                 output_extents=(2, 2),
                 routed=True,
             ),
-            tt.transfer(tt.MERGE, (REP8, REP8), routed=True),
-            tt.transfer(tt.CONCAT, (REP8,), extents=(4,), routed=True),
-            tt.transfer(
+            lambda: tt.transfer(tt.MERGE, (REP8, REP8), routed=True),
+            lambda: tt.transfer(tt.CONCAT, (REP8,), extents=(4,), routed=True),
+            lambda: tt.transfer(
                 tt.SLICE,
                 (REP8,),
                 start=0,
@@ -609,9 +698,11 @@ class TestEntryRulesAndOracles(unittest.TestCase):
                 extent=4,
                 routed=True,
             ),
-            tt.transfer(tt.REPEAT, (REP8,), factor=2, routed=True),
+            lambda: tt.transfer(tt.REPEAT, (REP8,), factor=2, routed=True),
         )
-        self.assertTrue(all(isinstance(result, tt.Rejected) for result in rejected))
+        for i, call in enumerate(illegal):
+            with self.subTest(call=i), self.assertRaisesRegex(ValueError, "routed rows"):
+                call()
 
     def test_split_owner_map_matches_flat_input(self):
         out_axes = tt.transfer(

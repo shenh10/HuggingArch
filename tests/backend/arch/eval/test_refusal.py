@@ -10,7 +10,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.refusal import (
-    SpecRefusal, node_context, refusal_node, refusal_stage, spec_refusal,
+    DeploymentRefusal, IndivisibleSplitFactor, SpecRefusal,
+    deployment_refusal, node_context, refusal_node, refusal_stage, spec_refusal,
     stage_context,
 )
 
@@ -84,6 +85,22 @@ class TestSpecRefusal(unittest.TestCase):
         self.assertEqual(refusal_node(exc), "layer.input_layernorm")
         self.assertIs(spec_refusal(exc), exc)
         self.assertIsNone(spec_refusal(ValueError("engine")))
+
+    def test_indivisible_split_factor_is_a_deployment_refusal(self):
+        exc = IndivisibleSplitFactor(
+            "node: split: custom reason",
+            world="tp_attention",
+            degree=16,
+            factor=8,
+            where="node",
+            what="split",
+        )
+        self.assertIsInstance(exc, DeploymentRefusal)
+        self.assertEqual(exc.knobs, ("tp_attention",))
+        self.assertEqual(exc.reason, "split_factor_not_divisible")
+        self.assertIn("custom reason", str(exc))
+        self.assertIs(deployment_refusal(exc), exc)
+        self.assertIsNone(deployment_refusal(ValueError("engine")))
 
 
 if __name__ == "__main__":
