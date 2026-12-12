@@ -744,6 +744,12 @@ class CapacityField:
       `"decode"` (taken from the decode cluster, or popped if absent there),
       `"prefill"` (stays from the base prefill cluster), or `"shared"` (a
       model/workload invariant or explicitly merged across both clusters).
+    * `disagg_merged`: True for `"shared"` fields that `_stitch_disagg`
+      explicitly merges across both clusters (`phases`, `infeasibility_reason`,
+      `parallel_warnings`, `assumptions`, `vs_naive_delta`); False for
+      workload/model invariants passed through unchanged from prefill
+      (`disagg_owner="shared", disagg_merged=False`) and for single-cluster
+      owned fields (`"prefill"` / `"decode"`).
     * `row_list_phase`: `"prefill"` or `"decode"` for per-op timing row lists
       (`per_op_timing`, `per_op_timing_decode`, `per_op_timing_draft`); `None`
       for all other fields. Companion keys prefixed `<row_list>_` (such as
@@ -758,17 +764,39 @@ class CapacityField:
     name: str
     step_only: bool = False
     disagg_owner: DisaggOwner = "prefill"
+    disagg_merged: bool = False
     row_list_phase: Optional[RowListPhase] = None
     optional: bool = False
 
     def __post_init__(self) -> None:
         if not self.name:
             raise ValueError("CapacityField.name must be non-empty")
+        for flag_name, flag_val in (
+            ("step_only", self.step_only),
+            ("disagg_merged", self.disagg_merged),
+            ("optional", self.optional),
+        ):
+            if not isinstance(flag_val, bool):
+                raise ValueError(
+                    f"CapacityField({self.name!r}): {flag_name} must be bool, "
+                    f"got {flag_val!r}"
+                )
         if self.disagg_owner not in get_args(DisaggOwner):
             raise ValueError(
                 f"CapacityField({self.name!r}): disagg_owner must be one of "
                 f"{get_args(DisaggOwner)}, got {self.disagg_owner!r}"
             )
+        if self.disagg_merged:
+            if self.disagg_owner != "shared":
+                raise ValueError(
+                    f"CapacityField({self.name!r}): disagg_merged=True "
+                    f"requires disagg_owner='shared', got {self.disagg_owner!r}"
+                )
+            if self.row_list_phase is not None:
+                raise ValueError(
+                    f"CapacityField({self.name!r}): row-list fields cannot "
+                    "set disagg_merged=True"
+                )
         if self.row_list_phase is not None:
             if self.row_list_phase not in get_args(RowListPhase):
                 raise ValueError(
@@ -797,7 +825,7 @@ class CapacityField:
 #: to `estimate_capacity` without declaring its partition here fails the
 #: exhaustive partition gate in `tests/backend/inference/test_without_step.py`.
 CAPACITY_FIELDS: Tuple[CapacityField, ...] = (
-    # --- Shared: workload/model invariants and explicitly stitched fields ---
+    # --- Shared invariants: workload/model invariants passed through unchanged ---
     CapacityField("avg_input_tokens", disagg_owner="shared"),
     CapacityField("avg_output_tokens", disagg_owner="shared"),
     CapacityField("gpu_memory_fraction", disagg_owner="shared"),
@@ -808,11 +836,15 @@ CAPACITY_FIELDS: Tuple[CapacityField, ...] = (
     CapacityField("shape_warnings", disagg_owner="shared"),
     CapacityField("max_context_tokens", disagg_owner="shared"),
     CapacityField("beyond_max_context", disagg_owner="shared"),
-    CapacityField("phases", disagg_owner="shared"),
-    CapacityField("infeasibility_reason", disagg_owner="shared"),
-    CapacityField("parallel_warnings", disagg_owner="shared"),
-    CapacityField("assumptions", disagg_owner="shared"),
-    CapacityField("vs_naive_delta", step_only=True, disagg_owner="shared"),
+    # --- Shared merged: explicitly combined across both clusters in _stitch_disagg ---
+    CapacityField("phases", disagg_owner="shared", disagg_merged=True),
+    CapacityField("infeasibility_reason", disagg_owner="shared",
+                  disagg_merged=True),
+    CapacityField("parallel_warnings", disagg_owner="shared",
+                  disagg_merged=True),
+    CapacityField("assumptions", disagg_owner="shared", disagg_merged=True),
+    CapacityField("vs_naive_delta", step_only=True, disagg_owner="shared",
+                  disagg_merged=True),
     # --- Prefill-owned: base deployment hardware/mesh, prefill ceilings, rows & encode ---
     CapacityField("gpu", disagg_owner="prefill"),
     CapacityField("num_gpus", disagg_owner="prefill"),
@@ -866,6 +898,7 @@ def capacity_fields(
     *,
     step_only: Optional[bool] = None,
     disagg_owner: Optional[DisaggOwner] = None,
+    disagg_merged: Optional[bool] = None,
     row_list_phase: Optional[Union[RowListPhase, bool]] = None,
     optional: Optional[bool] = None,
 ) -> Tuple[CapacityField, ...]:
@@ -875,6 +908,15 @@ def capacity_fields(
     matches row lists of that phase; `True` matches any row list; `False`
     matches non-row-list fields.
     """
+    for flag_name, flag_val in (
+        ("step_only", step_only),
+        ("disagg_merged", disagg_merged),
+        ("optional", optional),
+    ):
+        if flag_val is not None and not isinstance(flag_val, bool):
+            raise ValueError(
+                f"{flag_name} must be bool or None, got {flag_val!r}"
+            )
     if disagg_owner is not None and disagg_owner not in get_args(DisaggOwner):
         raise ValueError(
             f"unknown disagg_owner {disagg_owner!r}; expected one of "
@@ -892,6 +934,8 @@ def capacity_fields(
         if step_only is not None and spec.step_only is not step_only:
             continue
         if disagg_owner is not None and spec.disagg_owner != disagg_owner:
+            continue
+        if disagg_merged is not None and spec.disagg_merged is not disagg_merged:
             continue
         if optional is not None and spec.optional is not optional:
             continue

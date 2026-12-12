@@ -11,7 +11,9 @@ import pytest
 from pydantic import TypeAdapter
 
 import tests.corpus_row as _corpus
+from backend.arch.eval.analysis import Point
 from backend.arch.layout.parallel_config import ParallelConfig
+from backend.inference.batch_sweep import phase_at
 from backend.inference.capacity import (
     CAPACITY_FIELDS,
     CapacityField,
@@ -25,6 +27,12 @@ from backend.inference.capacity import (
     withheld_phase,
     without_step,
 )
+from backend.inference.comm_cost import Fabric
+from backend.inference.defaults import (
+    COMM_LATENCY_US_DEFAULT,
+    LAUNCH_FLOOR_US_DEFAULT,
+)
+from backend.inference.gpu_specs import get_gpu
 from backend.inference.phases import (
     WITHHELD_PIPELINE,
     WITHHELD_TIMES,
@@ -33,6 +41,12 @@ from backend.inference.phases import (
     PipelineStructureFields,
 )
 from tests.snapshots import resolve_snapshot, snapshot_config
+from tests.sweep_parity import (
+    Deployment,
+    FixtureBench,
+    rescale_rows,
+    response_cell,
+)
 
 ROWS = ("per_op_timing", "per_op_timing_decode", "per_op_timing_draft")
 
@@ -83,14 +97,37 @@ def test_a_card_that_serves_is_published_whole():
     assert without_step(result, ROWS) is result
 
 
+def _assert_bidirectional_partition(
+    observed: set[str],
+    part_a: frozenset[str] | set[str],
+    part_b: frozenset[str] | set[str],
+    *,
+    label: str,
+) -> None:
+    """Assert `(part_a, part_b)` is a disjoint, bidirectional exhaustive
+    partition of `observed`: no overlap, no undeclared new key, and no stale
+    declaration."""
+    overlap = set(part_a) & set(part_b)
+    assert not overlap, f"{label}: partition overlap={sorted(overlap)}"
+    declared = set(part_a) | set(part_b)
+    extra = sorted(observed - declared)
+    missing = sorted(declared - observed)
+    assert not extra and not missing, (
+        f"{label}: partition mismatch extra={extra} missing={missing}"
+    )
+
+
 def test_phases_withheld_tuples_derive_from_typeddict_annotations():
     """`WITHHELD_TIMES` and `WITHHELD_PIPELINE` derive directly from their
-    `TypedDict` annotations in exact order, reconcile with `PhaseMetrics`, and
-    validate against real served and withheld pp=2 phase outputs."""
+    `TypedDict` annotations in exact order, exhaustively partition
+    `PhaseMetrics` and `pipeline_time` with type parity, seal
+    `batch_sweep.phase_at` against partial-timing leaks on withheld steps, and
+    validate non-None measured/partial values on real pp=1 and pp=2 outputs."""
     assert tuple(PhaseTimingFields.__annotations__) == WITHHELD_TIMES
     assert WITHHELD_TIMES == (
         "t_compute_s", "t_memory_s", "t_comm_s", "t_sol_s",
         "t_sol_by_bound", "t_sol_by_bound_share", "t_measured_s",
+        "t_partial_s", "partial_measured_share",
     )
     assert tuple(PipelineStructureFields.__annotations__) == WITHHELD_PIPELINE
     assert WITHHELD_PIPELINE == ("stages", "stage", "stage_laws")
@@ -104,16 +141,52 @@ def test_phases_withheld_tuples_derive_from_typeddict_annotations():
         assert typed_dict.__required_keys__ == frozenset(fields)
         assert typed_dict.__optional_keys__ == frozenset()
 
+    # Bidirectional exhaustive partition of all 29 PhaseMetrics fields:
+    # adding a new timing (or non-timing) field to PhaseMetrics without
+    # classifying it here MUST fail.
     phase_metric_fields = {f.name for f in dataclasses.fields(PhaseMetrics)}
-    assert set(WITHHELD_TIMES) <= phase_metric_fields, (
-        f"PhaseTimingFields declares keys absent from PhaseMetrics: "
-        f"{sorted(set(WITHHELD_TIMES) - phase_metric_fields)}"
+    non_timing_phase_fields = frozenset({
+        "phase", "batch", "seq_effective", "kv_cache_length",
+        "active_params_per_rank", "flops_per_step", "mem_read_bytes",
+        "mem_write_bytes", "total_bytes", "arithmetic_intensity", "note",
+        "formulas", "flops_by_module", "binding", "measured_rows",
+        "total_rows", "coverage", "time_unpublished_reason", "pipeline_time",
+        "note_detail",
+    })
+    _assert_bidirectional_partition(
+        phase_metric_fields, set(WITHHELD_TIMES), non_timing_phase_fields,
+        label="PhaseMetrics",
     )
+    with pytest.raises(AssertionError, match="t_bubble_s"):
+        _assert_bidirectional_partition(
+            phase_metric_fields | {"t_bubble_s"},
+            set(WITHHELD_TIMES), non_timing_phase_fields,
+            label="counterfactual_phase_metrics_extra",
+        )
+    with pytest.raises(AssertionError, match="missing=\\['t_partial_s'\\]"):
+        _assert_bidirectional_partition(
+            phase_metric_fields - {"t_partial_s"},
+            set(WITHHELD_TIMES), non_timing_phase_fields,
+            label="counterfactual_phase_metrics_missing",
+        )
+
+    # Per-field type annotation parity between PhaseTimingFields and PhaseMetrics.
+    phase_metric_hints = get_type_hints(PhaseMetrics)
+    timing_hints = get_type_hints(PhaseTimingFields)
+    for key in WITHHELD_TIMES:
+        assert timing_hints[key] == phase_metric_hints[key], (
+            f"PhaseTimingFields[{key!r}]={timing_hints[key]!r} != "
+            f"PhaseMetrics[{key!r}]={phase_metric_hints[key]!r}"
+        )
 
     model_id = "meta-llama/Llama-3.2-1B"
     cfg, res = snapshot_config(model_id), resolve_snapshot(model_id)
     timing_adapter = TypeAdapter(PhaseTimingFields)
     pipeline_adapter = TypeAdapter(PipelineStructureFields)
+    stripped_pipeline_timing_keys = frozenset({
+        "t_compute", "t_memory", "t_comm", "t_sol", "t_sol_by_bound",
+        "per_stage",
+    })
 
     served_pp2 = estimate_capacity(
         config=cfg, resolved=res, gpu_sku="H100-SXM", num_gpus=2,
@@ -127,9 +200,27 @@ def test_phases_withheld_tuples_derive_from_typeddict_annotations():
         timing_adapter.validate_python(timing_subset, strict=True)
         assert timing_subset["t_sol_s"] is not None, phase_name
         pt = phase["pipeline_time"]
-        assert set(WITHHELD_PIPELINE) <= set(pt), phase_name
+        _assert_bidirectional_partition(
+            set(pt), set(WITHHELD_PIPELINE), stripped_pipeline_timing_keys,
+            label=f"served_pp2.{phase_name}.pipeline_time",
+        )
         pipeline_adapter.validate_python(
             {k: pt[k] for k in WITHHELD_PIPELINE}, strict=True,
+        )
+    # Counterfactual self-check on pipeline_time partition: an unclassified key
+    # added by calibration_overlay / batch_sweep MUST fail.
+    served_decode_pt = set(served_pp2["phases"]["decode"]["pipeline_time"])
+    with pytest.raises(AssertionError, match="t_bubble"):
+        _assert_bidirectional_partition(
+            served_decode_pt | {"t_bubble"},
+            set(WITHHELD_PIPELINE), stripped_pipeline_timing_keys,
+            label="counterfactual_pipeline_time_extra",
+        )
+    with pytest.raises(AssertionError, match="missing=\\['per_stage'\\]"):
+        _assert_bidirectional_partition(
+            served_decode_pt - {"per_stage"},
+            set(WITHHELD_PIPELINE), stripped_pipeline_timing_keys,
+            label="counterfactual_pipeline_time_missing",
         )
 
     withheld_pp2 = estimate_pending(
@@ -138,7 +229,13 @@ def test_phases_withheld_tuples_derive_from_typeddict_annotations():
         avg_output_tokens=128, selection_mode="theoretical_only",
     ).finish()
     assert withheld_pp2["infeasibility_reason"]
-    for phase_name in ("prefill", "decode"):
+    fabric = Fabric.of(get_gpu("H100-SXM"), COMM_LATENCY_US_DEFAULT * 1e-6)
+    launch_s = LAUNCH_FLOOR_US_DEFAULT * 1e-6
+    cell = response_cell()
+    for phase_name, row_key in (
+        ("prefill", "per_op_timing"),
+        ("decode", "per_op_timing_decode"),
+    ):
         phase = withheld_pp2["phases"][phase_name]
         timing_subset = {k: phase[k] for k in WITHHELD_TIMES}
         timing_adapter.validate_python(timing_subset, strict=True)
@@ -146,7 +243,84 @@ def test_phases_withheld_tuples_derive_from_typeddict_annotations():
             assert timing_subset[key] is None, (phase_name, key)
         pt = phase["pipeline_time"]
         assert set(pt) == set(WITHHELD_PIPELINE), (phase_name, sorted(pt))
+        assert not (set(pt) & stripped_pipeline_timing_keys), (
+            phase_name, sorted(set(pt) & stripped_pipeline_timing_keys)
+        )
         pipeline_adapter.validate_python(pt, strict=True)
+
+        # Runtime consumer gate (`batch_sweep.phase_at`): even if an upstream
+        # withheld phase carries stale partial timing fields, re-pricing MUST
+        # clear all 9 `WITHHELD_TIMES` keys to None and publish no
+        # `throughput.partial` (nor `sol`/`measured`).
+        polluted = {
+            **phase,
+            "t_partial_s": 0.0123,
+            "partial_measured_share": 0.65,
+        }
+        counts = {"B": 2}
+        point_rows = rescale_rows(
+            withheld_pp2[row_key], counts,
+            withheld_pp2["peak_flops_per_sec"],
+            withheld_pp2["peak_hbm_bw_bytes_per_sec"],
+            fabric, cell, breakdown=True, launch_s=launch_s,
+        )
+        repriced = phase_at(
+            polluted, point_rows, Point(counts),
+            withheld_pp2["peak_flops_per_sec"],
+            withheld_pp2["peak_hbm_bw_bytes_per_sec"],
+            fabric, cell=cell, breakdown=True, launch_s=launch_s,
+        )
+        assert repriced["time_unpublished_reason"], phase_name
+        repriced_timing = {k: repriced[k] for k in WITHHELD_TIMES}
+        timing_adapter.validate_python(repriced_timing, strict=True)
+        for key in WITHHELD_TIMES:
+            assert repriced_timing[key] is None, (
+                f"phase_at leaked {key!r} on withheld {phase_name}: "
+                f"{repriced_timing[key]!r}"
+            )
+        assert repriced["throughput"]["sol"] is None, phase_name
+        assert repriced["throughput"]["measured"] is None, phase_name
+        assert repriced["throughput"]["partial"] is None, phase_name
+        assert set(repriced["pipeline_time"]) == set(WITHHELD_PIPELINE), (
+            phase_name, sorted(repriced["pipeline_time"])
+        )
+        pipeline_adapter.validate_python(repriced["pipeline_time"], strict=True)
+
+    # pp=1 real measured + partial-measured outputs: exercise strict TypeAdapter
+    # validation with genuine non-None numeric values for `t_measured_s`,
+    # `t_partial_s`, and `partial_measured_share` (which remain None at pp=2
+    # theoretical_only).
+    with FixtureBench() as bench:
+        full_measured_pp1 = Deployment(
+            model_id, selection_mode="envelope", measurement_scope=bench.scope,
+        ).direct(avg_input_tokens=512, prefill_batch=1, decode_batch=4)
+    for phase_name in ("prefill", "decode"):
+        phase = full_measured_pp1["phases"][phase_name]
+        timing_subset = {k: phase[k] for k in WITHHELD_TIMES}
+        timing_adapter.validate_python(timing_subset, strict=True)
+        for key in WITHHELD_TIMES:
+            assert timing_subset[key] is not None, (
+                f"full measured pp=1 {phase_name} expected non-None {key!r}"
+            )
+        assert timing_subset["t_measured_s"] > 0, phase_name
+        assert timing_subset["t_partial_s"] > 0, phase_name
+        assert timing_subset["partial_measured_share"] == pytest.approx(1.0)
+
+    with FixtureBench(
+        lambda key: "missing" if key.signature == "gemm" else "measured"
+    ) as bench:
+        partial_measured_pp1 = Deployment(
+            model_id, selection_mode="envelope", measurement_scope=bench.scope,
+        ).direct(avg_input_tokens=512, prefill_batch=1, decode_batch=4)
+    for phase_name in ("prefill", "decode"):
+        phase = partial_measured_pp1["phases"][phase_name]
+        timing_subset = {k: phase[k] for k in WITHHELD_TIMES}
+        timing_adapter.validate_python(timing_subset, strict=True)
+        assert timing_subset["t_measured_s"] is None, phase_name
+        assert timing_subset["t_partial_s"] is not None
+        assert timing_subset["t_partial_s"] > 0, phase_name
+        assert timing_subset["partial_measured_share"] is not None
+        assert 0.0 < timing_subset["partial_measured_share"] < 1.0, phase_name
 
 
 def test_capacity_field_partition_invariants_and_derivations():
@@ -166,6 +340,22 @@ def test_capacity_field_partition_invariants_and_derivations():
     assert not (prefill & shared)
     assert not (decode & shared)
     assert prefill | decode | shared == set(all_names)
+
+    shared_passthrough = set(
+        capacity_field_names(disagg_owner="shared", disagg_merged=False)
+    )
+    shared_merged = set(
+        capacity_field_names(disagg_owner="shared", disagg_merged=True)
+    )
+    assert shared_passthrough and shared_merged
+    assert not (shared_passthrough & shared_merged)
+    assert shared_passthrough | shared_merged == shared
+    assert not capacity_field_names(disagg_owner="prefill", disagg_merged=True)
+    assert not capacity_field_names(disagg_owner="decode", disagg_merged=True)
+    assert capacity_field_names(disagg_merged=True) == (
+        "phases", "infeasibility_reason", "parallel_warnings",
+        "assumptions", "vs_naive_delta",
+    )
 
     row_lists = set(capacity_field_names(row_list_phase=True))
     non_row_lists = set(capacity_field_names(row_list_phase=False))
@@ -211,10 +401,26 @@ def test_capacity_field_partition_invariants_and_derivations():
     with pytest.raises(ValueError, match="must match disagg_owner"):
         CapacityField("x", step_only=True, disagg_owner="prefill",
                       row_list_phase="decode")
+    with pytest.raises(ValueError, match="requires disagg_owner='shared'"):
+        CapacityField("x", disagg_owner="prefill", disagg_merged=True)
+    with pytest.raises(ValueError, match="requires disagg_owner='shared'"):
+        CapacityField("x", disagg_owner="decode", disagg_merged=True)
+    with pytest.raises(ValueError, match="disagg_merged must be bool"):
+        CapacityField("x", disagg_owner="shared", disagg_merged="yes")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="step_only must be bool"):
+        CapacityField("x", step_only=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="optional must be bool"):
+        CapacityField("x", optional=0)  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown disagg_owner"):
         capacity_fields(disagg_owner="bogus")  # type: ignore[arg-type]
     with pytest.raises(ValueError, match="unknown row_list_phase"):
         capacity_fields(row_list_phase="bogus")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="step_only must be bool or None"):
+        capacity_fields(step_only=1)  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="disagg_merged must be bool or None"):
+        capacity_fields(disagg_merged="true")  # type: ignore[arg-type]
+    with pytest.raises(ValueError, match="optional must be bool or None"):
+        capacity_fields(optional=0)  # type: ignore[arg-type]
 
 
 def _assert_capacity_keys_partitioned(

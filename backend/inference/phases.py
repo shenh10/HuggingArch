@@ -80,6 +80,8 @@ class PhaseTimingFields(TypedDict):
     t_sol_by_bound: Optional[Dict[str, float]]
     t_sol_by_bound_share: Optional[Dict[str, float]]
     t_measured_s: Optional[float]
+    t_partial_s: Optional[float]
+    partial_measured_share: Optional[float]
 
 
 class PipelineStructureFields(TypedDict):

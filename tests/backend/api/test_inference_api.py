@@ -623,9 +623,9 @@ class TestDisaggPartitionContract:
 
     def test_disagg_partition_semantics_do_not_drift(self):
         """Every field in `CAPACITY_FIELDS` follows its declared `disagg_owner`
-        (`decode`, `prefill`, or `shared`) across a real prefill/decode pair
-        whose deployments differ on GPU SKU, parallelism, KV replication, and
-        unique-tokens multiplier."""
+        (`decode`, `prefill`, or `shared`) and `disagg_merged` metadata across
+        a real prefill/decode pair whose deployments differ on GPU SKU,
+        parallelism, KV replication, and unique-tokens multiplier."""
         from backend.api.routes.inference import _stitch_disagg
         from backend.arch.layout.parallel_config import ParallelConfig
         from backend.inference.capacity import (
@@ -671,24 +671,108 @@ class TestDisaggPartitionContract:
             )
             assert stitched[key] == prefill_res[key], key
 
-        # Shared fields: 10 workload/model invariants stay identical across both
-        # deployments, while the 5 stitched shared fields merge both clusters.
-        stitched_shared = {
-            "phases", "vs_naive_delta", "infeasibility_reason",
-            "parallel_warnings", "assumptions",
-        }
-        for key in capacity_field_names(disagg_owner="shared"):
-            if key in stitched_shared:
-                continue
+        # Shared passthrough invariants (disagg_merged=False): driven directly
+        # from CAPACITY_FIELDS metadata, no hand-written skip list.
+        for key in capacity_field_names(
+            disagg_owner="shared", disagg_merged=False,
+        ):
             assert stitched[key] == prefill_res[key] == decode_res[key], key
-        assert stitched["phases"] == {
-            "prefill": prefill_res["phases"]["prefill"],
-            "decode": decode_res["phases"]["decode"],
+
+        # Shared merged fields (disagg_merged=True): every declared merged
+        # field must have a non-trivial dual-cluster merge check so deleting
+        # any merge branch in `_stitch_disagg` fails this gate.
+        def _check_phases() -> None:
+            assert prefill_res["phases"]["prefill"] != decode_res["phases"]["prefill"]
+            assert prefill_res["phases"]["decode"] != decode_res["phases"]["decode"]
+            assert stitched["phases"] == {
+                "prefill": prefill_res["phases"]["prefill"],
+                "decode": decode_res["phases"]["decode"],
+            }
+
+        def _check_vs_naive_delta() -> None:
+            assert prefill_res["vs_naive_delta"]["prefill"] != decode_res["vs_naive_delta"]["prefill"]
+            assert prefill_res["vs_naive_delta"]["decode"] != decode_res["vs_naive_delta"]["decode"]
+            assert stitched["vs_naive_delta"] == {
+                "prefill": prefill_res["vs_naive_delta"]["prefill"],
+                "decode": decode_res["vs_naive_delta"]["decode"],
+            }
+            no_dec_delta = _stitch_disagg(
+                prefill_res,
+                {k: v for k, v in decode_res.items() if k != "vs_naive_delta"},
+            )
+            assert no_dec_delta["vs_naive_delta"] == {
+                "prefill": prefill_res["vs_naive_delta"]["prefill"],
+            }
+            neither_delta = _stitch_disagg(
+                {k: v for k, v in prefill_res.items() if k != "vs_naive_delta"},
+                {k: v for k, v in decode_res.items() if k != "vs_naive_delta"},
+            )
+            assert "vs_naive_delta" not in neither_delta
+
+        def _check_infeasibility_reason() -> None:
+            assert stitched["infeasibility_reason"] is None
+            pre_reason = "Prefill KV budget exceeded."
+            dec_reason = "Decode weights exceed HBM."
+            pre_only = _stitch_disagg(
+                {**prefill_res, "infeasibility_reason": pre_reason},
+                {**decode_res, "infeasibility_reason": None},
+            )
+            assert pre_only["infeasibility_reason"] == f"Prefill cluster: {pre_reason}"
+            dec_only = _stitch_disagg(
+                {**prefill_res, "infeasibility_reason": None},
+                {**decode_res, "infeasibility_reason": dec_reason},
+            )
+            assert dec_only["infeasibility_reason"] == f"Decode cluster: {dec_reason}"
+            both_infeasible = _stitch_disagg(
+                {**prefill_res, "infeasibility_reason": pre_reason},
+                {**decode_res, "infeasibility_reason": dec_reason},
+            )
+            assert both_infeasible["infeasibility_reason"] == (
+                f"Prefill cluster: {pre_reason} Decode cluster: {dec_reason}"
+            )
+
+        def _check_parallel_warnings() -> None:
+            pre_warnings = [
+                *prefill_res["parallel_warnings"],
+                "prefill-cluster-warning",
+            ]
+            dec_warnings = ["decode-cluster-warning"]
+            assert pre_warnings and dec_warnings and pre_warnings != dec_warnings
+            merged_warnings = _stitch_disagg(
+                {**prefill_res, "parallel_warnings": pre_warnings},
+                {**decode_res, "parallel_warnings": dec_warnings},
+            )
+            assert merged_warnings["parallel_warnings"] == pre_warnings + dec_warnings
+
+        def _check_assumptions() -> None:
+            shared_a = {"id": "shared_assumption", "text": "both clusters"}
+            pre_only_a = {"id": "prefill_assumption", "text": "prefill only"}
+            dec_only_a = {"id": "decode_assumption", "text": "decode only"}
+            merged_assumptions = _stitch_disagg(
+                {**prefill_res, "assumptions": [shared_a, pre_only_a]},
+                {**decode_res, "assumptions": [shared_a, dec_only_a]},
+            )
+            assert merged_assumptions["assumptions"] == [
+                shared_a, pre_only_a, dec_only_a,
+            ]
+
+        merged_verifiers = {
+            "phases": _check_phases,
+            "vs_naive_delta": _check_vs_naive_delta,
+            "infeasibility_reason": _check_infeasibility_reason,
+            "parallel_warnings": _check_parallel_warnings,
+            "assumptions": _check_assumptions,
         }
-        assert stitched["vs_naive_delta"] == {
-            "prefill": prefill_res["vs_naive_delta"]["prefill"],
-            "decode": decode_res["vs_naive_delta"]["decode"],
-        }
+        declared_merged = capacity_field_names(
+            disagg_owner="shared", disagg_merged=True,
+        )
+        assert set(merged_verifiers) == set(declared_merged), (
+            f"merged_verifiers={sorted(merged_verifiers)} != "
+            f"declared_merged={sorted(declared_merged)}"
+        )
+        for key in declared_merged:
+            merged_verifiers[key]()
+
         assert set(stitched) - set(capacity_field_names()) == {
             "disagg", "prefill_deployment", "decode_deployment",
         }
