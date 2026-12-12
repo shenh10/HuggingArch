@@ -628,6 +628,8 @@ PARAMETERS: Tuple[Parameter, ...] = (
               "the parallel layouts the pinned placements are taken at"),
     Parameter("tests/backend/arch/test_ep_as_count.py", "TOY_CONFIG",
               "a synthetic spec's config fixture, not a model's value"),
+    Parameter("tests/backend/arch/test_type_contracts.py", "_BASE_CFG",
+              "a synthetic spec's config fixture, not a model's value"),
     Parameter("tests/backend/arch/eval/test_one_evaluation_per_step.py", "EXPECTED_WALKS",
               "how many walks one step costs, a property of the engine, not of a model"),
     Parameter("tests/backend/arch/test_spec_tree.py", "TestComponentScopedOverride.SCOPED",

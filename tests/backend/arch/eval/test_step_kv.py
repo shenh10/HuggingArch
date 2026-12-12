@@ -21,7 +21,7 @@ from backend.arch.eval import cache as cache_mod, traffic as traffic_mod
 from backend.arch.ops import get_op
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment
-from tests.snapshots import resolve_snapshot, shared_loader, shared_walk
+from tests.snapshots import own_walk, resolve_snapshot, shared_loader, shared_walk
 
 MODEL = "deepseek-ai/DeepSeek-V4.1-Flash"
 
@@ -370,7 +370,10 @@ def test_pure_live_only_step_kv_traffic_and_publication_gates():
                 if phase == "decode"
                 else dep.during("prefill")
             )
-            analysis = dep.analyze()
+            analysis = own_walk(
+                dep,
+                why="synthetic inline live-only spec of this test's own, not a shared corpus snapshot",
+            )
             tr = traffic_mod.derive(analysis)
 
             live_calls = [
