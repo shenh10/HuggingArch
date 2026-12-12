@@ -51,6 +51,7 @@ import json
 import math
 import statistics
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import Decimal
 from enum import Enum
@@ -451,17 +452,10 @@ class _Browse:
     # --------------------------------------------------------------- answer
 
     def answer(self) -> dict:
-        views = {
-            _BrowseView.ENVELOPE: self.envelope,
-            _BrowseView.ROWS: self.rows,
-            _BrowseView.WORKLOAD: self.workload,
-            _BrowseView.CURVES: self.curves,
-            _BrowseView.COVERAGE: self.coverage,
-        }
         out: dict = {}
         if _VIEW_SPECS[self.view].has_facets:
             out["facets"] = self.facets()
-        out.update(views[self.view]())
+        out.update(_VIEW_HANDLERS[self.view](self))
         return out
 
     def check_request(self) -> None:
@@ -480,19 +474,20 @@ class _Browse:
             if outcome not in OUTCOME_VOCABULARY:
                 raise Refused(f"outcome is one of {', '.join(sorted(OUTCOME_VOCABULARY))}, "
                               f"not {outcome}")
-        if self.view in _LATENCY_VIEWS and outcome != "measured":
+        if spec.reads_latency and outcome != "measured":
             raise Refused(f"the {self.view} view reads latencies, and only a "
                           f"measurement has one; see outcome={outcome} in the rows view")
-        if self.view == _BrowseView.ENVELOPE and self.sort not in sorts[_BrowseView.ENVELOPE]:
-            *head, last = sorts[_BrowseView.ENVELOPE]
-            raise Refused(f"envelopes sort by {', '.join(head)} or {last}, not {self.sort}")
-        if self.view == _BrowseView.ROWS and self.sort not in sorts[_BrowseView.ROWS]:
-            raise Refused(f"rows do not sort by {self.sort}")
-        if self.view == _BrowseView.WORKLOAD:
-            if "model" not in self.f or "phase" not in self.f:
-                raise Refused("pick a model and a phase to see its workloads")
-            if self.sort not in sorts[_BrowseView.WORKLOAD]:
+        if self.view == _BrowseView.WORKLOAD and ("model" not in self.f or "phase" not in self.f):
+            raise Refused("pick a model and a phase to see its workloads")
+        if spec.sortable and self.sort not in sorts[self.view]:
+            if self.view == _BrowseView.ENVELOPE:
+                *head, last = sorts[_BrowseView.ENVELOPE]
+                raise Refused(f"envelopes sort by {', '.join(head)} or {last}, not {self.sort}")
+            if self.view == _BrowseView.ROWS:
+                raise Refused(f"rows do not sort by {self.sort}")
+            if self.view == _BrowseView.WORKLOAD:
                 raise Refused(f"workload rows do not sort by {self.sort}")
+            raise Refused(f"{self.view} does not sort by {self.sort}")
 
     def read(self, s: _Sql) -> list[dict]:
         return self.lake.read(s.text(), s.params)
@@ -573,7 +568,7 @@ class _Browse:
         return s.add(extra_where + ")")
 
     def envelope(self) -> dict:
-        sort_col = _SURFACE.sorts["envelope"][self.sort]
+        sort_col = _SURFACE.sorts[_BrowseView.ENVELOPE][self.sort]
         order = self.order(sort_col, "winner_id")
         s = self.envelopes(_Sql(), winner=(sort_col,) if sort_col in _SURFACE.derived else ())
         s.add(f", p AS MATERIALIZED (SELECT * FROM e ORDER BY {order} LIMIT ? OFFSET ?)", self.size, self.off)
@@ -630,7 +625,7 @@ class _Browse:
         """One page of the scope's rows under the filters (the envelope
         view's scope and filters), or of one envelope's (`key` as the
         envelope view returns it — its rows from every deployment)."""
-        s = _Sql().add(f"WITH f AS (SELECT {_col('id')} AS id, {_SURFACE.sorts['rows'][self.sort]} AS k"
+        s = _Sql().add(f"WITH f AS (SELECT {_col('id')} AS id, {_SURFACE.sorts[_BrowseView.ROWS][self.sort]} AS k"
                        f" {_FROM} WHERE")
         self.scope(s)
         self.one_envelope(s)
@@ -670,7 +665,7 @@ class _Browse:
         # context) — and per (layer, op) the fastest of them.
         s = _Sql().add(f"WITH c AS (SELECT {_col('id')} AS id, {_col('node_spec_id')} AS node_spec_id,"
                        f" {_col('op')} AS op, {_col('latency_us')} AS latency_us,"
-                       f" {_SURFACE.sorts['workload'][self.sort]} AS k {_FROM}"
+                       f" {_SURFACE.sorts[_BrowseView.WORKLOAD][self.sort]} AS k {_FROM}"
                        f" WHERE {_col('model')} = ? AND {_col('phase')} = ? AND {wb} = ?"
                        f" AND {wc} IN (?, 0) AND", model, phase, batch, context)
         self.scope(s)
@@ -761,6 +756,17 @@ class _Browse:
                 f = r["framework"] or ""
                 unclassified[f] = unclassified.get(f, 0) + int(r["n"])
         return {"kernels": kernels, "unclassified": unclassified, "outcomes": outcomes}
+
+
+_VIEW_HANDLERS: dict[_BrowseView, Callable[[_Browse], dict]] = {
+    _BrowseView.ENVELOPE: _Browse.envelope,
+    _BrowseView.ROWS: _Browse.rows,
+    _BrowseView.WORKLOAD: _Browse.workload,
+    _BrowseView.CURVES: _Browse.curves,
+    _BrowseView.COVERAGE: _Browse.coverage,
+}
+if set(_VIEW_HANDLERS) != set(_BrowseView):
+    raise AssertionError("_VIEW_HANDLERS is out of step with _BrowseView")
 
 
 class _Placement:

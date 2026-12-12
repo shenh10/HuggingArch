@@ -1280,20 +1280,22 @@ def test_no_view_reads_the_lakes_files(corpus, view, monkeypatch):
 
 def test_browse_view_spec_table_and_derived_groups():
     """`_BrowseView` + `_VIEW_SPECS` is the sole declaration of browse views;
-    `_LATENCY_VIEWS`, `_WORKLOAD`, `_ENVELOPE`, and `_SURFACE.sorts` all derive
-    from it and `_Surface` refuses non-sortable or untyped view targets."""
+    `_LATENCY_VIEWS`, `_WORKLOAD`, `_ENVELOPE`, `_SURFACE.sorts`, and
+    `_VIEW_HANDLERS` align with it, and `_Surface` refuses non-sortable or
+    untyped view targets."""
     views = browse_mod._BrowseView
     specs = browse_mod._VIEW_SPECS
 
     assert {v.value for v in views} == {"envelope", "rows", "workload", "curves", "coverage"}
     assert set(specs) == set(views)
+    assert set(browse_mod._VIEW_HANDLERS) == set(views)
     for v in views:
         assert isinstance(v, str)
         assert str(v) == v.value
         assert f"{v}" == v.value
 
     expected_latency = tuple(v for v, spec in specs.items() if spec.reads_latency)
-    assert browse_mod._LATENCY_VIEWS == expected_latency
+    assert expected_latency == browse_mod._LATENCY_VIEWS
     assert set(browse_mod._LATENCY_VIEWS) == {"envelope", "workload", "curves"}
     assert all(isinstance(v, views) for v in browse_mod._LATENCY_VIEWS)
 
@@ -1317,10 +1319,11 @@ def test_browse_view_spec_table_and_derived_groups():
         browse_mod._Surface((browse_mod._Field("x", "m.x", sort="x", views=("envelope",)),))
 
 
-def test_every_declared_view_enforces_its_spec_behaviorally(corpus):
+def test_every_declared_view_enforces_its_spec_behaviorally(corpus, monkeypatch):
     """Every `_BrowseView` member is accepted by `check_request`, dispatched by
     `answer`, emits facets iff `has_facets`, refuses non-measured outcomes iff
-    `reads_latency`, and accepts `outcome=all` iff `allows_all_outcomes`."""
+    `reads_latency`, accepts `outcome=all` iff `allows_all_outcomes`, and
+    refuses unknown sort keys iff `sortable`."""
     lk, rows = corpus
     r = next(row for row in rows if row["workload_batch"] is not None)
     workload_filters = {
@@ -1339,7 +1342,7 @@ def test_every_declared_view_enforces_its_spec_behaviorally(corpus):
         assert ("facets" in out) == spec.has_facets
         assert browse_mod._Browse(lk, Query(view=view)).desc() is spec.default_desc
 
-        # Non-measured outcome guard: driven by `reads_latency` / `_LATENCY_VIEWS`.
+        # Non-measured outcome guard: driven directly by `spec.reads_latency`.
         err_q = query("union", view=view, filters={**base_filters, "outcome": "error"})
         if spec.reads_latency:
             with pytest.raises(Refused) as exc:
@@ -1359,5 +1362,52 @@ def test_every_declared_view_enforces_its_spec_behaviorally(corpus):
             with pytest.raises(Refused, match="only the rows view"):
                 browse(lk, all_q)
 
+        # Sort validation guard: driven by `spec.sortable` and `_SURFACE.sorts`.
+        bad_sort = "not_a_real_sort_key"
+        bad_sort_q = query("union", view=view, filters=base_filters, sort=bad_sort)
+        if spec.sortable:
+            for valid_sort in browse_mod._SURFACE.sorts[view]:
+                browse_mod._Browse(
+                    lk, query("union", view=view, filters=base_filters, sort=valid_sort)
+                ).check_request()
+            with pytest.raises(Refused) as exc:
+                browse(lk, bad_sort_q)
+            assert bad_sort in str(exc.value)
+            assert "_BrowseView" not in str(exc.value)
+        else:
+            bad_sort_out = browse(lk, bad_sort_q)
+            assert ("facets" in bad_sort_out) == spec.has_facets
+
     with pytest.raises(Refused, match="unknown view"):
         browse(lk, Query(view="not_a_view"))
+
+    # `check_request` reads live `spec.reads_latency`, not the import-time `_LATENCY_VIEWS` snapshot.
+    monkeypatch.setitem(
+        browse_mod._VIEW_SPECS,
+        browse_mod._BrowseView.COVERAGE,
+        browse_mod._ViewSpec(reads_latency=True),
+    )
+    with pytest.raises(Refused, match="the coverage view reads latencies"):
+        browse_mod._Browse(
+            lk, query("union", view=browse_mod._BrowseView.COVERAGE, filters={"outcome": "error"})
+        ).check_request()
+
+    # Any `spec.sortable` view gets a generic invalid-sort refusal fallback.
+    monkeypatch.setitem(
+        browse_mod._VIEW_SPECS,
+        browse_mod._BrowseView.COVERAGE,
+        browse_mod._ViewSpec(reads_latency=False, sortable=True),
+    )
+    monkeypatch.setitem(
+        browse_mod._SURFACE.sorts,
+        browse_mod._BrowseView.COVERAGE,
+        {"latency": browse_mod._col("latency_us")},
+    )
+    browse_mod._Browse(
+        lk, query("union", view=browse_mod._BrowseView.COVERAGE, sort="latency")
+    ).check_request()
+    with pytest.raises(Refused) as exc:
+        browse_mod._Browse(
+            lk, query("union", view=browse_mod._BrowseView.COVERAGE, sort="bogus_sort")
+        ).check_request()
+    assert str(exc.value) == "coverage does not sort by bogus_sort"
