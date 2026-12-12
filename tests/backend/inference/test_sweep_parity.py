@@ -682,3 +682,99 @@ def test_a_rejected_draft_reads_back_the_tokens_the_phase_published():
                 == step_tokens("decode", 8, 1.0, published)), alpha
     # A binding that states no rate is the unspeculated default, still 1.0.
     assert _speculation_of({"s_verify": 4}).acceptance_rate == 1.0
+
+
+def test_per_point_fields_subset_of_estimate_capacity_and_overridden_per_point():
+    """`parallel_sweep.PER_POINT_FIELDS` names only valid `estimate_capacity`
+    arguments (its explicit parameters plus `CapacityKnobs` fields accepted via
+    `**kwargs`), matches fields on `InferenceParallelSweepRequest` dropped from
+    the sweep cache key, and every one of them is actually stripped/overridden
+    per point by `ParallelSweepPlan.of` and `sweep_theory_identity`."""
+    from dataclasses import fields
+    import inspect
+
+    from backend.api._models import InferenceParallelSweepRequest
+    from backend.api.sweep_runtime import sweep_theory_identity
+    from backend.inference import parallel_sweep as ps
+    from backend.inference.capacity import CapacityKnobs, estimate_capacity
+
+    sig_params = {
+        name
+        for name, param in inspect.signature(estimate_capacity).parameters.items()
+        if param.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        )
+        and name != "knobs"
+    }
+    knob_fields = {f.name for f in fields(CapacityKnobs)}
+    estimate_params = sig_params | knob_fields
+
+    assert ps.PER_POINT_FIELDS
+    assert set(ps.PER_POINT_FIELDS) <= estimate_params
+    assert set(ps.PER_POINT_FIELDS) <= set(InferenceParallelSweepRequest.model_fields)
+    assert "knobs" not in ps.PER_POINT_FIELDS
+    assert "kwargs" not in ps.PER_POINT_FIELDS
+
+    # Behavioral verification: varying every PER_POINT_FIELD in base_env leaves
+    # every planned LayoutCell payload unchanged; varying a non-per-point field
+    # (avg_output_tokens) changes the cell payloads.
+    base = Deployment(LLAMA).env()
+    env_a = {
+        **base,
+        "parallel": ParallelConfig(),
+        "gpu_sku": "H100-SXM",
+        "num_gpus": 1,
+        "avg_input_tokens": 1024,
+    }
+    env_b = {
+        **base,
+        "parallel": TP2,
+        "gpu_sku": "B200",
+        "num_gpus": 8,
+        "avg_input_tokens": 8192,
+    }
+    plan_a = ps.ParallelSweepPlan.of(
+        modes=["tp_tp"], contexts=[CTX], gpu_skus=list(CARDS), base_env=env_a,
+    )
+    plan_b = ps.ParallelSweepPlan.of(
+        modes=["tp_tp"], contexts=[CTX], gpu_skus=list(CARDS), base_env=env_b,
+    )
+    assert plan_a.cells == plan_b.cells
+    for cell in plan_a.cells:
+        assert "gpu_sku" not in cell.payload
+        assert "avg_input_tokens" not in cell.payload
+        assert cell.payload["parallel"] == cell.parallel
+        assert cell.payload["num_gpus"] == cell.parallel.cluster_size
+
+    plan_diff_out = ps.ParallelSweepPlan.of(
+        modes=["tp_tp"],
+        contexts=[CTX],
+        gpu_skus=list(CARDS),
+        base_env={**env_a, "avg_output_tokens": 2048},
+    )
+    assert plan_diff_out.cells != plan_a.cells
+
+    # Cache-key verification: sweep_theory_identity drops PER_POINT_FIELDS and
+    # keeps shared fields like avg_output_tokens.
+    req_a = InferenceParallelSweepRequest(
+        model_id=LLAMA, modes=["tp_tp"], contexts=[CTX], gpu_skus=list(CARDS),
+        gpu_sku="H100-SXM", num_gpus=1, avg_input_tokens=1024,
+        parallel=ParallelConfig().non_default_dict(),
+    )
+    req_b = InferenceParallelSweepRequest(
+        model_id=LLAMA, modes=["tp_tp"], contexts=[CTX], gpu_skus=list(CARDS),
+        gpu_sku="B200", num_gpus=8, avg_input_tokens=8192,
+        parallel=TP2.non_default_dict(),
+    )
+    req_diff_out = InferenceParallelSweepRequest(
+        model_id=LLAMA, modes=["tp_tp"], contexts=[CTX], gpu_skus=list(CARDS),
+        gpu_sku="H100-SXM", num_gpus=1, avg_input_tokens=1024,
+        avg_output_tokens=2048,
+    )
+    id_a = sweep_theory_identity("parallel", req_a)
+    id_b = sweep_theory_identity("parallel", req_b)
+    id_diff = sweep_theory_identity("parallel", req_diff_out)
+    assert id_a is not None and id_b is not None and id_diff is not None
+    assert id_a.key == id_b.key
+    assert id_a.key != id_diff.key

@@ -45,7 +45,7 @@ class TestGpusEndpoint:
         from backend.inference.sweep_grid import AUDIT_PARALLEL
 
         body = TestClient(app).get("/inference/gpus").json()
-        assert body.get("audit_parallel") == AUDIT_PARALLEL
+        assert body.get("audit_parallel") == AUDIT_PARALLEL.non_default_dict()
 
 
 class TestParallelShapeEndpoint:
@@ -88,7 +88,7 @@ class TestDefaultsEndpoint:
         )
 
         body = TestClient(app).get("/inference/defaults").json()
-        assert body["audit_parallel"] == AUDIT_PARALLEL
+        assert body["audit_parallel"] == AUDIT_PARALLEL.non_default_dict()
         assert body["scaling_contexts"] == SCALING_CONTEXTS
         assert body["scaling_degrees"] == SCALING_DEGREES
         assert body["gpu_memory_fraction"] == d.GPU_MEMORY_FRACTION_DEFAULT

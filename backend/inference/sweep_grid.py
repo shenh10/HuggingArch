@@ -37,6 +37,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any, Dict, FrozenSet, List, Optional, Tuple
 
+from .parallel_config import ParallelConfig
+
 # The one context grid. The routine set every op is measured across; curated
 # surfaces name a subset below, never a context outside it.
 CONTEXT_GRID: Tuple[int, ...] = (
@@ -296,7 +298,7 @@ FRONTIER_TRACKS: Tuple[TrackSpec, ...] = (
 #: the gallery route ships it in `/inference/gpus` so no frontend copy can
 #: drift. (The invariants battery's cp=8 config is a DIFFERENT deployment on
 #: purpose — ulysses≠pcp is only observable there.)
-AUDIT_PARALLEL: Dict[str, int] = {"ep_moe": 8, "dp_attention": 8}
+AUDIT_PARALLEL: ParallelConfig = ParallelConfig(ep_moe=8, dp_attention=8)
 
 #: The cards the Gallery publishes a decode frontier for: its GPU picker's
 #: list (`gallery_axes.axes_payload`), what `/gallery/frontier` accepts and
@@ -330,8 +332,8 @@ GALLERY_LANDING_GPU: str = "H100-SXM"
 #: actually asked about. Each is an owner slug, which is what a model's
 #: `family` fact is (`gallery_overview._family_of`).
 GALLERY_LANDING_VENDORS: List[str] = ["deepseek-ai", "moonshotai", "zai-org"]
-GALLERY_PARALLEL_PRESETS: List[Dict[str, int]] = [
-    dict(AUDIT_PARALLEL),
-    {"tp_attention": 8, "tp_dense_ffn": 8, "tp_moe_expert": 8},
-    {},
+GALLERY_PARALLEL_PRESETS: List[Dict[str, Any]] = [
+    AUDIT_PARALLEL.non_default_dict(),
+    ParallelConfig(tp_attention=8, tp_dense_ffn=8, tp_moe_expert=8).non_default_dict(),
+    ParallelConfig().non_default_dict(),
 ]

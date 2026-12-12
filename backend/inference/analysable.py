@@ -176,8 +176,7 @@ def product_deployments(resolved: Any) -> Tuple[ReplayDeployment, ...]:
         if top is not None:
             out.append(ReplayDeployment(f"ep{top[0]}+dp{top[0]}", top[1]))
     else:
-        out.append(ReplayDeployment("audit ep8+dp8",
-                                    ParallelConfig(**AUDIT_PARALLEL)))
+        out.append(ReplayDeployment("audit ep8+dp8", AUDIT_PARALLEL))
 
     layersplit = layersplit_refusal(walked) is None
     for scheme in (s.value for s in CpScheme):

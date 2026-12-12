@@ -131,7 +131,14 @@ def test_react_gallery_axes_json_matches_sweep_grid():
     assert "weight_dtypes" not in data
     assert "weight_dtype_options" not in data
     assert [p["value"] for p in data["parallel_presets"]] == list(GALLERY_PARALLEL_PRESETS)
-    assert data["audit_parallel"] == dict(AUDIT_PARALLEL)
+    from backend.inference.parallel_config import ParallelConfig
+
+    assert isinstance(AUDIT_PARALLEL, ParallelConfig)
+    assert AUDIT_PARALLEL.validate() == []
+    sparse_audit = AUDIT_PARALLEL.non_default_dict()
+    assert sparse_audit == {"ep_moe": 8, "dp_attention": 8}
+    assert ParallelConfig.from_dict(sparse_audit) == AUDIT_PARALLEL
+    assert data["audit_parallel"] == sparse_audit
     assert not (path.parent / "presets.ts").exists()
 
 

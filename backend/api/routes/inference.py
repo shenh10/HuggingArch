@@ -209,7 +209,7 @@ async def inference_gpus():
     plus the canonical reference deployment the pickers default to."""
     return {
         "items": [g.to_json() for g in load_gpu_specs()],
-        "audit_parallel": AUDIT_PARALLEL,
+        "audit_parallel": AUDIT_PARALLEL.non_default_dict(),
     }
 
 
@@ -220,7 +220,7 @@ async def inference_defaults():
     the Scaling panel's context / GPU-count grid), so no frontend copy can
     drift. The speculative axes reach the web through `gallery_axes`."""
     return {
-        "audit_parallel": AUDIT_PARALLEL,
+        "audit_parallel": AUDIT_PARALLEL.non_default_dict(),
         "scaling_contexts": SCALING_CONTEXTS,
         "scaling_degrees": SCALING_DEGREES,
         "gpu_memory_fraction": GPU_MEMORY_FRACTION_DEFAULT,

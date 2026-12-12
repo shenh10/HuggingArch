@@ -67,7 +67,7 @@ def axes_payload() -> Dict[str, Any]:
         "acceptance_rates": list(SPEC_ACCEPTANCE_RATES),
         "acceptance_default": SPEC_ACCEPTANCE_DEFAULT,
         "parallel_presets": presets,
-        "audit_parallel": dict(AUDIT_PARALLEL),
+        "audit_parallel": AUDIT_PARALLEL.non_default_dict(),
     }
 
 

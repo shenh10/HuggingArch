@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
-from typing import Dict, List, Mapping
+from typing import Any, Dict, List, Mapping
 
 from backend.arch import dims
 from backend.arch.eval.refusal import DeploymentRefusal
@@ -409,6 +409,12 @@ class ParallelConfig:
             "cp_scheme": str(self.cp_scheme),
             "world_degrees": dict(self.world_degrees),
         }
+
+    def non_default_dict(self) -> Dict[str, Any]:
+        """Only the fields that differ from single-GPU defaults, for sparse
+        API and preset payloads (round-trips through `from_dict`)."""
+        base = ParallelConfig().to_dict()
+        return {k: v for k, v in self.to_dict().items() if v != base[k]}
 
     def during(self, phase: str) -> "ParallelStep":
         """This deployment, running one phase — see `ParallelStep`."""

@@ -17,19 +17,35 @@ hold less than its weights).
 """
 from __future__ import annotations
 
-from typing import Any, Dict, Mapping
+from dataclasses import fields
+from functools import lru_cache
+import inspect
+from typing import Any, Dict, FrozenSet, Mapping
 
-from .capacity import CapacityKnobs, _capacity_preparation
+from .capacity import CapacityKnobs, _capacity_preparation, estimate_capacity
 from .defaults import moe_dp_ep_degree
 from .parallel_config import ParallelConfig
 from .parallel_sweep import legal_parallel_degrees, sweep_caps
 
-#: The request's own axes `resolve_estimate_environment` carries beside the
-#: capacity knobs; the opening deployment reads none of them but the config
-#: and the card.
-_ENVELOPE = frozenset({"config", "gpu_sku", "avg_output_tokens",
-                       "prefill_batch_size", "decode_batch_size",
-                       "prefill_chunk_size"})
+
+@lru_cache(maxsize=1)
+def _estimate_envelope() -> FrozenSet[str]:
+    """The request's own non-knob axes `resolve_estimate_environment` carries
+    beside `CapacityKnobs` fields, derived as the difference between
+    `estimate_capacity`'s explicit signature parameters and `CapacityKnobs`
+    fields (excluding `*args`/`**kwargs` and the `knobs` container parameter
+    itself)."""
+    knob_fields = {f.name for f in fields(CapacityKnobs)}
+    sig_params = {
+        name
+        for name, param in inspect.signature(estimate_capacity).parameters.items()
+        if param.kind not in (
+            inspect.Parameter.VAR_POSITIONAL,
+            inspect.Parameter.VAR_KEYWORD,
+        )
+        and name != "knobs"
+    }
+    return frozenset(sig_params - knob_fields)
 
 
 def default_deployment(env: Mapping[str, Any], resolved: Any) -> Dict[str, Any]:
@@ -63,7 +79,7 @@ def fit_identity(env: Mapping[str, Any]) -> Dict[str, Any]:
     aux weights, offload … all move what a rank must hold)."""
     knobs = CapacityKnobs.from_kwargs(
         {**env, "parallel": ParallelConfig(), "num_gpus": None},
-        envelope=_ENVELOPE).as_flat()
+        envelope=_estimate_envelope()).as_flat()
     knobs.pop("parallel")
     knobs.pop("num_gpus")
     return {"gpu_sku": env["gpu_sku"], **knobs}
@@ -73,6 +89,7 @@ def _fits(env: Mapping[str, Any], parallel: ParallelConfig) -> bool:
     """Whether a rank of `parallel` holds the model's weights and its cache
     floor on the card — the preparation's answer, as the estimate gives it."""
     knobs = CapacityKnobs.from_kwargs(
-        {**env, "parallel": parallel, "num_gpus": None}, envelope=_ENVELOPE)
+        {**env, "parallel": parallel, "num_gpus": None},
+        envelope=_estimate_envelope())
     return bool(_capacity_preparation(
         config=env["config"], gpu_sku=env["gpu_sku"], knobs=knobs).fits)

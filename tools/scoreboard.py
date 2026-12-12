@@ -315,6 +315,14 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("backend/arch/layout/comm_volume.py", "STAGE_KINDS"): "collective stage-kind vocabulary; CollectiveAlgorithm.__post_init__ rejects unknown kinds at import",
     ("backend/arch/layout/comm_volume.py", "FABRIC_CAPABILITIES"): "fabric capability vocabulary; CollectiveAlgorithm.__post_init__ rejects unknowns and comm_cost.py asserts Fabric.offers() == FABRIC_CAPABILITIES at import",
     ("backend/arch/eval/fusion.py", "CROSSES"): "boundary-crossing vocabulary; fusion.py and framework_bindings/__init__.py reject unknown crosses values at load",
+    # --- F5: Sweep / Frontier / Gallery curated lists & cloud vocabularies ---
+    ("backend/inference/sweep_grid.py", "GALLERY_GPUS"): "curated Gallery GPU series; parallel_sweep._series(*GALLERY_GPUS) rejects unknown SKUs against gpu_specs.csv at import and pinned in tests/backend/inference/test_frontier.py + test_sweep_grid.py",
+    ("backend/inference/sweep_grid.py", "GALLERY_LANDING_VENDORS"): "curated Gallery default vendor slugs; gallery_axes._landing_vendors rejects unshipped owners and pinned <= spec/snapshot vendor slugs in tests/backend/inference/test_frontier.py + test_sweep_grid.py",
+    ("backend/inference/parallel_sweep.py", "PER_POINT_FIELDS"): "fields overridden per point and dropped from parallel-sweep cache keys; pinned <= estimate_capacity/CapacityKnobs + InferenceParallelSweepRequest and behaviorally verified in tests/backend/inference/test_sweep_parity.py",
+    ("backend/inference/frontier.py", "POINT_FIXES"): "sole declaration of cloud coordinate implication (layout -> mode, num_gpus); keys and fixed tuples pinned <= POINT_DIMS and behaviorally verified through point_coordinates/frontier_view in tests/backend/inference/test_frontier.py",
+    ("backend/inference/frontier.py", "AXES"): "sole declaration of phase x track -> (per_user, per_gpu) rate fields; pinned == CloudPhase with all 12 rate fields verified in real measured throughput_cloud points and frontier_view/line_view in tests/backend/inference/test_frontier.py",
+    ("backend/inference/frontier.py", "LINE_AXES"): "sole declaration of line-view X axis -> cloud coordinate; line_view rejects unknown axes at runtime and pinned == LineAxis with values <= POINT_DIMS in tests/backend/inference/test_frontier.py",
+    ("backend/api/sweep_runtime.py", "_COMPARE_VIEWS"): "sole declaration of Compare frontier view groupings; all grouping coordinates pinned <= SweepCloudDim and behaviorally verified through frontier_view in tests/backend/inference/test_frontier.py",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")
