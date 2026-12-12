@@ -20,7 +20,7 @@ model_id return immediately with `status: "duplicate"`.
 from __future__ import annotations
 
 
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, HTTPException
 from fastapi.responses import JSONResponse
@@ -57,17 +57,19 @@ from backend.spec_worker.outcome import RunErrorKind
 # ---------------------------------------------------------------------------
 
 
-_ANON_DISABLED_RESPONSE = {
-    "success": False, "status": "disabled",
-    "message": "Sign in to generate specs on this deployment.",
-}
+def _anon_disabled_response() -> dict[str, Any]:
+    return {
+        "success": False,
+        "status": "disabled",
+        "message": "Sign in to generate specs on this deployment.",
+    }
 
 
 @app.post("/generate-spec")
 async def generate_spec(req: GenerateSpecRequest):
     """Trigger the configured agent CLI to generate a spec for an unknown model."""
     if supabase_env.jwt_verification_available():
-        return _ANON_DISABLED_RESPONSE
+        return _anon_disabled_response()
     refused = preflight.agent_cli_refusal() or preflight.host_credentials_refusal()
     if refused:
         return refused
@@ -153,7 +155,7 @@ async def generate_spec(req: GenerateSpecRequest):
 async def refine_spec(req: RefineSpecRequest):
     """Trigger the configured agent CLI to refine a spec with params discrepancy."""
     if supabase_env.jwt_verification_available():
-        return _ANON_DISABLED_RESPONSE
+        return _anon_disabled_response()
     refused = preflight.agent_cli_refusal() or preflight.host_credentials_refusal()
     if refused:
         return refused

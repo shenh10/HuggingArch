@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 from contextlib import asynccontextmanager
+from dataclasses import asdict, dataclass
 from importlib import metadata
 from pathlib import Path
 
@@ -110,18 +111,24 @@ def _dist_version(name: str) -> str | None:
         return None
 
 
+@dataclass(frozen=True)
+class _BuildInfo:
+    transformers: str | None
+    committed_at: str | None
+
+
 #: What this process was started on: the transformers that builds model
 #: skeletons (bumped nightly by `update-transformers.yml`) and when its code
 #: was committed. Read once — a later `uv sync` under a running server does
 #: not change what it has loaded.
-_BUILD = {
-    "transformers": _dist_version("transformers"),
-    "committed_at": _committed_at(),
-}
+_BUILD = _BuildInfo(
+    transformers=_dist_version("transformers"),
+    committed_at=_committed_at(),
+)
 
 
 def _build_report() -> dict:
-    return dict(_BUILD)
+    return asdict(_BUILD)
 
 
 #: Named reports the service layer adds to `/health`'s `detail` (the Kernel

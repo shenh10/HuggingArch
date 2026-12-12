@@ -292,6 +292,25 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     # --- F7: Sandbox env allowlist and engine hash trees ---
     ("backend/agents/base.py", "_SAFE_ENV_ALLOWLIST"): "sandbox host-env pass-through allowlist (security policy, not a domain roster); test_agent_env.py pins disjointness from AGENT_ENV_VARS and test_lake.py guards against lake-secret leaks",
     ("backend/code_trace/engine_hash.py", "TREES"): "the single declaration of engine source trees hashed into GlobalHash; engine_files() and code_chunks() raise ValueError if any tree is missing or empty, pinned by tests/backend/code_trace/test_provider.py and consumed by tests/backend/test_fingerprint.py",
+    # --- F8: Web/Service route rate limits, auth/media/protocol allowlists & DB column mirrors ---
+    # --- F8: Web/Service route rate limits, auth/media/protocol allowlists & DB column mirrors ---
+    ("backend/service/rate_limit.py", "_LIMITS"): "the route rate-limit table; tests/backend/service/test_rate_limit.py AST-scans all threaded routes and asserts exact equality with set(_LIMITS)",
+    ("backend/measure/cache.py", "_SIZE_UNITS"): "byte-size unit scale vocabulary; env_bytes() rejects any unknown unit suffix (same pattern as hf/model_card.py:UNIT_SCALES)",
+    ("backend/service/routes/account.py", "_AVATAR_MIME_EXT"): "allowed avatar upload MIME -> extension allowlist; upload route rejects any Content-Type outside it",
+    ("backend/service/auth.py", "_ASYMMETRIC_ALGS"): "JWT asymmetric verification algorithm allowlist; decode_jwt rejects any algorithm outside it",
+    ("backend/service/github.py", "_WRITE_PERMISSIONS"): "GitHub REST API collaborator permission enum subset granting write access (external protocol vocabulary)",
+    ("backend/service/spec_generation_logs.py", "_DURABILITY_FIELDS"): "spec_generation_logs durability column subset for old-schema fallback; reconciled against supabase/init.sql in tests/backend/service/test_db_column_mirrors.py",
+    ("backend/service/spec_generation_logs.py", "_RUN_FIELDS"): "spec_generation_logs run-metadata column subset for old-schema fallback; reconciled against supabase/init.sql and disjointness-checked in tests/backend/service/test_db_column_mirrors.py",
+    ("backend/spec_worker/records.py", "_CONTENT"): "local version-snapshot content columns mirroring hosted trigger; reconciled bidirectionally against supabase/migrations/0028_spec_generation_versions.sql in tests/backend/service/test_db_column_mirrors.py",
+    # --- F3a: Benchmark corpus schema, vocabularies & lake browse types ---
+    ("backend/inference/benchmarks.py", "DRIVER_COLUMNS"): "sole declaration of driver provenance columns; expanded via *DRIVER_COLUMNS and locked in tests/backend/inference/test_benchmarks.py",
+    ("backend/inference/benchmarks.py", "TIMING_METHODS"): "closed timing-method vocabulary; validate_row rejects unknown values at load time",
+    ("backend/inference/benchmarks.py", "OUTCOMES"): "closed benchmark outcome vocabulary; validate_row rejects unknown values at load time",
+    ("backend/inference/benchmarks.py", "_COMPARISON_COLUMNS"): "oracle comparison subset of PROVENANCE_COLUMNS; upper-bound gated in tests/backend/inference/test_benchmarks.py",
+    ("backend/inference/benchmark_identity.py", "FORMAT_SLOTS"): "sole declaration of format-slot -> dtype-slot mapping; values upper-bound gated against DTYPE_SLOTS in tests/backend/inference/test_benchmarks.py",
+    ("backend/inference/benchmark_migration.py", "FILL"): "historical CSV migration backfill values; lower-bounded by OPTIONAL_COLUMNS and upper-bounded by PROVENANCE_COLUMNS in tests/backend/inference/test_benchmarks.py",
+    ("kernel_bench/plan.py", "PER_RANK_FIELDS"): "per-rank workload fields; empirically verified bidirectionally in tests/kernel_bench/test_kernel_bench_plan_pp.py and test_kernel_bench_plan_key.py",
+    ("backend/service/bench/browse.py", "PLACEMENT_TYPES"): "closed placement-type vocabulary for lake browse view; validated at query/view boundary",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")

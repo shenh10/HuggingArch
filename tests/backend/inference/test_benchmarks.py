@@ -161,13 +161,25 @@ class TestOptionalColumnsAndTheMigrationToolAgree:
     """
 
     def test_every_optional_column_has_a_declared_migration_fill(self):
-        from backend.inference.benchmarks import OPTIONAL_COLUMNS
+        from backend.inference.benchmarks import OPTIONAL_COLUMNS, PROVENANCE_COLUMNS
         import tools.migrate_schema as migrate
         undeclared = sorted(OPTIONAL_COLUMNS - set(migrate.FILL))
         assert undeclared == [], (
             f"these columns may be absent from an older CSV but the "
             f"migration tool declares no fill, so it refuses every such "
             f"file: {undeclared}")
+        unknown = sorted(set(migrate.FILL) - set(PROVENANCE_COLUMNS))
+        assert unknown == [], (
+            f"migrate.FILL names columns outside PROVENANCE_COLUMNS: {unknown}")
+
+    def test_comparison_columns_are_provenance_columns(self):
+        from backend.inference.benchmarks import PROVENANCE_COLUMNS, _COMPARISON_COLUMNS
+        assert set(_COMPARISON_COLUMNS) <= set(PROVENANCE_COLUMNS)
+
+    def test_format_slots_target_declared_dtype_slots(self):
+        from backend.inference.benchmark_identity import FORMAT_SLOTS
+        from backend.inference.benchmarks import DTYPE_SLOTS
+        assert set(FORMAT_SLOTS.values()) <= set(DTYPE_SLOTS)
 
     def test_no_identity_column_is_optional(self):
         """An identity column may never be omitted: a row missing part of its
