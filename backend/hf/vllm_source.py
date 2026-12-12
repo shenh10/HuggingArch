@@ -72,22 +72,9 @@ NON_SEMANTIC_DIRS: frozenset[str] = frozenset({
     "kernels",
     "third_party",
 })
-#: `current_platform` predicates known to evaluate false on the target
-#: (CUDA/NVIDIA) platform — branches guarded by these are pruned during AST
-#: import closure analysis so XPU/CPU/ROCm/TPU stubs cannot pollute the closure.
-_NON_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
-    "is_rocm",
-    "is_xpu",
-    "is_cpu",
-    "is_tpu",
-    "is_hpu",
-    "is_neuron",
-    "is_out_of_tree",
-})
-_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
-    "is_cuda",
-    "is_cuda_alike",
-})
+#: target platform device name and non-target upstream vLLM `current_platform.device_type`
+#: vocabulary; platform predicate sets below are derived from these two sources.
+_TARGET_DEVICE: str = "cuda"
 _NON_TARGET_DEVICE_TYPES: frozenset[str] = frozenset({
     "rocm",
     "xpu",
@@ -95,6 +82,16 @@ _NON_TARGET_DEVICE_TYPES: frozenset[str] = frozenset({
     "tpu",
     "hpu",
     "neuron",
+})
+#: `current_platform` predicates known to evaluate false on the target
+#: (CUDA/NVIDIA) platform — branches guarded by these are pruned during AST
+#: import closure analysis so XPU/CPU/ROCm/TPU stubs cannot pollute the closure.
+_NON_TARGET_PLATFORM_METHODS: frozenset[str] = (
+    frozenset(f"is_{d}" for d in _NON_TARGET_DEVICE_TYPES) | {"is_out_of_tree"}
+)
+_TARGET_PLATFORM_METHODS: frozenset[str] = frozenset({
+    f"is_{_TARGET_DEVICE}",
+    f"is_{_TARGET_DEVICE}_alike",
 })
 #: transient HTTP status codes retried by `_get`
 _RETRYABLE_STATUSES: frozenset[int] = frozenset({429, 500, 502, 503, 504})
@@ -375,14 +372,14 @@ def _platform_test_truth(test: ast.AST) -> Optional[bool]:
             else:
                 dev = None
             if dev is not None:
-                if dev == "cuda":
+                if dev == _TARGET_DEVICE:
                     return isinstance(op, ast.Eq)
                 if dev in _NON_TARGET_DEVICE_TYPES:
                     return isinstance(op, ast.NotEq)
         elif isinstance(op, (ast.In, ast.NotIn)) and _is_device_type_attr(left):
             devs = _str_collection(right)
             if devs:
-                if "cuda" in devs:
+                if _TARGET_DEVICE in devs:
                     return isinstance(op, ast.In)
                 if devs <= _NON_TARGET_DEVICE_TYPES:
                     return isinstance(op, ast.NotIn)

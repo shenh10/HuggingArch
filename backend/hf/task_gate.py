@@ -47,12 +47,12 @@ logger = logging.getLogger(__name__)
 # resolves a Transformers checkpoint to (``transformers_info.pipeline_tag``)
 # whose language stack HuggingArch analyzes. This is the only place the set
 # is defined — routes and workers ask the gate.
-SUPPORTED_PIPELINES = frozenset({
+SUPPORTED_PIPELINES: tuple[str, ...] = (
     "text-generation",     # causal LMs, incl. omni models whose checkpoint
                            # loads as a causal LM (LongCat-Flash-Omni)
     "image-text-to-text",  # VLMs; audio-out omni models resolve to
                            # text-to-audio and stay out (Qwen3-Omni)
-})
+)
 
 # Hub failures where the hub cannot answer for this id. The gate stays
 # fail-open on all of them (unknown, never a refusal); transient and
@@ -62,17 +62,15 @@ _HUB_NO_SUCH_REPO = (
     hf_errors.RepositoryNotFoundError,  # missing, private, or gated
 )
 
-# Connector words HF keeps lowercase in its model-page task labels.
-_TASK_SMALL_WORDS = frozenset({"to", "and", "of", "with", "for"})
-
-_SCOPE = "HuggingArch supports text-generation and image-text-to-text models only."
+_SCOPE = f"HuggingArch supports {' and '.join(SUPPORTED_PIPELINES)} models only."
 
 
 def prettify_task(tag: str) -> str:
     """HF's model-page display form: ``image-text-to-video`` →
     ``Image-Text-to-Video`` (connector words stay lowercase)."""
+    small_words = frozenset({"to", "and", "of", "with", "for"})
     return "-".join(
-        word if word in _TASK_SMALL_WORDS else word.capitalize()
+        word if word in small_words else word.capitalize()
         for word in tag.split("-")
     )
 

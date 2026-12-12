@@ -722,3 +722,22 @@ def test_staged_files_are_cited_by_their_vllm_path(tmp_path):
 def test_a_path_that_leaves_the_source_dir_is_refused(tmp_path):
     with pytest.raises(ValueError):
         stage_vllm_source(tmp_path, [{"path": "../escape.py", "text": "x"}])
+
+
+def test_platform_device_vocabularies_are_disjoint_and_derived():
+    target = vllm_source._TARGET_DEVICE
+    non_target = vllm_source._NON_TARGET_DEVICE_TYPES
+    target_methods = vllm_source._TARGET_PLATFORM_METHODS
+    non_target_methods = vllm_source._NON_TARGET_PLATFORM_METHODS
+
+    assert target not in non_target
+    assert target_methods.isdisjoint(non_target_methods)
+    assert {f"is_{d}" for d in non_target} <= non_target_methods
+    assert {f"is_{target}", f"is_{target}_alike"} == target_methods
+
+
+def test_non_semantic_dirs_are_clean_segments_and_exclude_semantic_dirs():
+    for name in NON_SEMANTIC_DIRS:
+        assert name and name == name.lower() and "/" not in name
+    semantic_dirs = {"ops", "models", "layers", "attention", "config"}
+    assert NON_SEMANTIC_DIRS.isdisjoint(semantic_dirs)
