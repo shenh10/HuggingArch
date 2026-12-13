@@ -62,7 +62,8 @@ from .frontier import (POINT_DIMS, PointDim, frontier_view, line_view)
 from .frontier import layout_label as layout_label
 from .point_cloud import parallel_cloud, point_coordinates
 from .gpu_specs import get_gpu, gpus_per_node, hbm_bytes, load_gpu_specs
-from .framework_bindings import DEFAULT_FRAMEWORK, get_binding
+from .framework_bindings import (
+    CardEnvironment, DEFAULT_FRAMEWORK, get_binding)
 from .prefill_geometry import PrefillEndpointGeometry, PrefillChunkSchedule
 from .serving_view import servingLawPointView
 from .sweep_grid import (FRONTIER_MAX_GPUS, GALLERY_GPUS,
@@ -506,6 +507,13 @@ def _estimate_layout(payload: Dict[str, Any]) -> Dict[str, List[dict]]:
     knobs = CapacityKnobs.from_kwargs(payload, envelope=frozenset(['avg_output_tokens', 'config', 'contexts', 'decode_batch_size', 'decode_ladder', 'gpu_sku', 'gpu_skus', 'prefill_batch_size', 'prefill_chunk_size']))
     avg_out = int(payload["avg_output_tokens"])
     chunk = payload.get("prefill_chunk_size")
+    # The DEFAULT series is filtered by the framework's devices; an explicit
+    # card is not. Refuse it here, before the first preparation, so the
+    # caller learns the named framework cannot run it at all.
+    binding = get_binding(knobs.framework or DEFAULT_FRAMEWORK)
+    if binding is not None:
+        for sku in gpu_skus:
+            binding.check_card(CardEnvironment.of(get_gpu(sku)))
     # The chunk schedule every card's prefill is cut by at each context: one
     # schedule per context for the series, because a chunk boundary is a
     # workload count and no card moves it. Its cached prefix is the

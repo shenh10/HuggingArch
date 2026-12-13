@@ -38,8 +38,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch.eval import dim as dim_mod
 from backend.arch.eval.fusion import Framework, FusedNode
 from backend.arch.eval.transforms import Deployment
-from backend.inference.framework_bindings import ServingDeployment, get_binding
+from backend.inference.framework_bindings import (
+    CardEnvironment, ServingDeployment, get_binding)
 from backend.inference.fusion_plans import FUSION_SCHEMES
+from backend.inference.gpu_specs import get_gpu
 from tests.snapshots import shared_program, shared_walk
 
 MODEL = "zai-org__GLM-5.3-Flash"
@@ -55,10 +57,11 @@ def _ascend_framework() -> Framework:
     `when: {device: [npu]}` on these entries holds for nothing and the
     rewrite is the identity — which is the correct answer for a request
     that named no card, and not what this file is about."""
-    deployed = get_binding("vllm_ascend").deployed(ServingDeployment.at(
-        gpu_sku="Ascend-910C-A3", activation_dtype="bf16",
-        kv_block_size=128, tensor_parallel=8))
-    return Framework.of(deployed, FUSION_SCHEMES)
+    card = CardEnvironment.of(get_gpu("Ascend-910C-A3"))
+    deployed = get_binding("vllm_ascend").deployed(
+        ServingDeployment.at(activation_dtype="bf16", kv_block_size=128,
+                             tensor_parallel=8), card=card)
+    return Framework.of(deployed, FUSION_SCHEMES, card)
 
 
 def _deployment() -> Deployment:

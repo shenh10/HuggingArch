@@ -212,7 +212,7 @@ kernel_dispatches:
     library: vllm_ascend
     impl_id: npu_chunk_kda_fwd
     when: {device: [npu], phase: [prefill]}
-    source_anchor: "Glm5NextLinearAttention._forward prefill branch -> chunk_kda (vllm_ascend/models/glm5next/kda.py:556-570) -> run_chunk_kda (vllm_ascend/ops/kda.py:60-110) -> fla_npu.ops.ascendc.chunk_kda_fwd, one aclnnChunkKdaFwd (profiler `aclnnChunkKdaFwd_KdaChunkForward_ChunkKdaFwd`, 546 us at 1024 tokens on one die)"
+    source_anchor: "Glm5NextLinearAttention._forward prefill branch -> chunk_kda (vllm_ascend/models/glm5next/kda.py:556-570) -> run_chunk_kda (vllm_ascend/ops/kda.py:60-98) -> fla_npu.ops.ascendc.chunk_kda_fwd, one aclnnChunkKdaFwd (profiler `aclnnChunkKdaFwd_KdaChunkForward_ChunkKdaFwd`, 546 us at 1024 tokens on one die)"
   - op: kda
     library: vllm_ascend
     impl_id: npu_recurrent_kda
@@ -303,7 +303,7 @@ kernel_dispatches:
     library: vllm_ascend
     impl_id: hccl_all_reduce
     when: {device: [npu]}
-    source_anchor: "NPUCommunicator inherits DeviceCommunicatorBase.all_reduce -> torch.distributed.all_reduce on the device group (vllm/distributed/device_communicators/base_device_communicator.py:231-233); the plugin's communicator (vllm_ascend/distributed/device_communicators/npu_communicator.py:40) declares no all_reduce of its own and ships no custom-all-reduce bypass"
+    source_anchor: "NPUCommunicator inherits DeviceCommunicatorBase.all_reduce -> torch.distributed.all_reduce on the HCCL device group (vllm_ascend/distributed/device_communicators/npu_communicator.py:40-62); it declares no all_reduce of its own and ships no custom-all-reduce bypass"
   - op: all_gather
     library: vllm_ascend
     impl_id: hccl_all_gather

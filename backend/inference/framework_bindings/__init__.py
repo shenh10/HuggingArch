@@ -1635,10 +1635,18 @@ class FrameworkBinding:
         for op_name, impl in self.op_implementations:
             if not impl.whens:
                 out.append((op_name, None, impl.crosses, sp.true))
-            out.extend((op_name, when.graph, impl.crosses,
-                        when.card_predicate())
-                       for when in impl.whens
-                       if when.holds_for(self.deployment))
+            # The platform scope loader stamps a card-only condition on an
+            # entry whose author wrote no `when:`. That condition still has
+            # no graph half, so the reader's old distinction survives: an
+            # entry that asks the graph nothing reports `None`, not an
+            # all-empty `GraphCondition`.
+            for when in impl.whens:
+                if not when.holds_for(self.deployment):
+                    continue
+                graph = (when.graph if when.graph != GraphCondition()
+                         else None)
+                out.append((op_name, graph, impl.crosses,
+                            when.card_predicate()))
         return tuple(out)
 
 

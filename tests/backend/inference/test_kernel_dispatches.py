@@ -545,8 +545,7 @@ def test_an_int8_launch_reaches_the_ascend_w8a8_dispatch():
     """
     from backend.inference.framework_bindings import ResolvedLaunch
     binding = get_binding("vllm_ascend")
-    deployment = ServingDeployment.at(gpu_sku="Ascend-910C-A3",
-                                      activation_dtype="bf16")
+    deployment = ServingDeployment.at(activation_dtype="bf16")
     launch = ResolvedLaunch.from_dtype_env_json(json.dumps({
         "activation": "int8", "activation_granularity": "per-token",
         "metadata": "bf16", "output": "bf16",
@@ -575,8 +574,7 @@ def test_a_condition_naming_the_output_slot_reads_the_output_slot():
     """
     from backend.inference.framework_bindings import ResolvedLaunch
     binding = get_binding("vllm_ascend")
-    deployment = ServingDeployment.at(gpu_sku="Ascend-910C-A3",
-                                      activation_dtype="bf16")
+    deployment = ServingDeployment.at(activation_dtype="bf16")
     launch = ResolvedLaunch.from_dtype_env_json(json.dumps({
         "activation": "bf16", "activation_granularity": "per-token",
         "metadata": "fp32", "output": "int8"}))
@@ -598,8 +596,7 @@ def test_an_output_dtype_condition_cannot_hold_without_a_launch():
     module exists to remove.
     """
     binding = get_binding("vllm_ascend")
-    deployment = ServingDeployment.at(gpu_sku="Ascend-910C-A3",
-                                      activation_dtype="bf16")
+    deployment = ServingDeployment.at(activation_dtype="bf16")
     entries = [e for e in binding.kernel_dispatches
                if e.op == "quantise_activation"]
     active = [e for e in entries
@@ -616,8 +613,7 @@ def test_the_output_slot_is_compared_in_the_condition_vocabulary():
     """
     from backend.inference.framework_bindings import (
         DispatchCondition, ResolvedLaunch)
-    deployment = ServingDeployment.at(gpu_sku="Ascend-910C-A3",
-                                      activation_dtype="bf16")
+    deployment = ServingDeployment.at(activation_dtype="bf16")
     cond = DispatchCondition.parse({"output_dtype": ["int8"]}, "test")
     for spelling in ("int8", "I8", " i8 "):
         launch = ResolvedLaunch.from_dtype_env_json(json.dumps({

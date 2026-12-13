@@ -87,14 +87,6 @@ class Env:
     local_rank: int = 0
     world_size: int = 1
 
-    #: This process's rank in the measurement group, and that group's
-    #: size. 0 and 1 is a single process — the harness default. A
-    #: collective rankworker fills them from `LOCAL_RANK` / `WORLD_SIZE`
-    #: (the same names `torchrun` writes) so `Env` is where a kernel
-    #: asks "which die am I", not a second copy of those variables.
-    local_rank: int = 0
-    world_size: int = 1
-
     def __post_init__(self) -> None:
         """A device outside the sheet's vocabulary is refused here.
 

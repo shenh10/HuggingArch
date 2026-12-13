@@ -1602,7 +1602,7 @@ op_implementations:
     source_anchor: "src/stub.py:1"
     when:
       - { architectures: [A], phase: [decode] }
-      - { architectures: [B], activation_dtype: [f32] }
+      - { architectures: [B], min_compute_capability: "10.0" }
 """)
         binding = reload_framework_bindings(str(self.tmp))["good"]
         entry = binding.get("causal_conv1d")

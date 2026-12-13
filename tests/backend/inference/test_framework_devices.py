@@ -19,40 +19,45 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.inference.framework_bindings import (
-    FRAMEWORK_BINDINGS, FrameworkNotOnDevice, ServingDeployment,
-    _load_framework_bindings_dir, get_binding)
-from backend.inference.gpu_specs import load_gpu_specs
+    CardEnvironment, FRAMEWORK_BINDINGS, FrameworkNotOnDevice,
+    ServingDeployment, _load_framework_bindings_dir, get_binding)
+from backend.inference.gpu_specs import get_gpu, load_gpu_specs
 
 NPU_CARD = "Ascend-910C-A3"
 CUDA_CARD = "H100-SXM"
 
 
-def _at(sku: str) -> ServingDeployment:
-    return ServingDeployment.at(gpu_sku=sku, activation_dtype="BF16")
+def _at() -> ServingDeployment:
+    return ServingDeployment.at(activation_dtype="BF16")
+
+
+def _card(sku: str) -> CardEnvironment:
+    return CardEnvironment.of(get_gpu(sku))
 
 
 class TestDeployRefusesOtherDevices(unittest.TestCase):
 
     def test_cuda_framework_on_npu_card_is_refused(self):
         with self.assertRaises(FrameworkNotOnDevice) as ctx:
-            get_binding("vllm").deployed(_at(NPU_CARD))
+            get_binding("vllm").deployed(_at(), card=_card(NPU_CARD))
         self.assertIn("npu", str(ctx.exception))
         # A ValueError, so the API answers it 400.
         self.assertIsInstance(ctx.exception, ValueError)
 
     def test_npu_framework_on_cuda_card_is_refused(self):
         with self.assertRaises(FrameworkNotOnDevice):
-            get_binding("vllm_ascend").deployed(_at(CUDA_CARD))
+            get_binding("vllm_ascend").deployed(_at(), card=_card(CUDA_CARD))
 
     def test_each_framework_deploys_on_its_own_devices(self):
         for name, binding in FRAMEWORK_BINDINGS.items():
             for card in load_gpu_specs():
                 if card.device in binding.devices:
-                    binding.deployed(_at(card.sku))  # no raise
+                    binding.deployed(_at(), card=CardEnvironment.of(card))
                 else:
                     with self.assertRaises(FrameworkNotOnDevice,
                                            msg=f"{name} on {card.sku}"):
-                        binding.deployed(_at(card.sku))
+                        binding.deployed(_at(),
+                                         card=CardEnvironment.of(card))
 
     def test_unknown_device_is_not_refused(self):
         # No card described: the registry's own undeployed state.
@@ -106,7 +111,7 @@ class TestLoaderRefuses(unittest.TestCase):
             source_anchor: "x/y.py:1"
             when: { device: [cuda] }
         """
-        with self.assertRaisesRegex(ValueError, "outside the framework"):
+        with self.assertRaisesRegex(ValueError, "does not cover"):
             self._load("devices: [npu]", extra)
 
 

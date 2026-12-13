@@ -535,8 +535,7 @@ def _cmd_run(argv: List[str]) -> int:
         # the next run's lock would otherwise find them there.
         from .comm import Group
         Group.release()
-        for lock in locks:
-            lock.release()
+        lock.release()
 
     from collections import Counter
     outcomes = Counter(_benchmarks.outcome_of(r) for r in res.rows)

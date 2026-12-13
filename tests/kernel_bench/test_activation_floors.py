@@ -378,7 +378,7 @@ def test_quick_gelu_floor_accepts_and_matches_formula():
     assert sig is not None
     ref_spec = get_ref(sig.name)
     assert ref_spec is not None
-    env = Env(None, False, None, "H100-SXM", None)
+    env = Env(None, None, None, "H100-SXM", None)
     inv = _minimal_cell(sig.name)
     accepting = [p for p in all_providers()
                  if p.signature == sig.name and p.accepts(inv, env)]
