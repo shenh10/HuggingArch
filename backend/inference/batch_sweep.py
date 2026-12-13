@@ -210,10 +210,12 @@ def _access_at(access: Optional[Mapping[str, Any]],
            "convert_bytes": share(at.convert)}
     if terms is not None:
         out["in_terms"] = [
-            [index, float(_law_at(read, term["fanout"])), width,
+            [term_at[0], float(_law_at(read, term["fanout"])),
+             term_at[2],
              None if _law_at(read, term["spanned"])
-             else float(_law_at(read, term["elements"]))]
-            for (index, _fanout, width, _elements), term
+             else float(_law_at(read, term["elements"])),
+             term_at[4], term_at[5], term_at[6]]
+            for term_at, term
             in zip(access["in_terms"], terms, strict=True)]
     if written is not None:
         out["out_terms"] = [

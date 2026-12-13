@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import (Any, Dict, List, Mapping, NamedTuple, Optional,
-                    Sequence, Tuple)
+                    Sequence, Tuple, Union)
 
 from .dim import (as_extent, as_number, bound_or_folded, expr_of, floored,
                   ratio, same_law, value_of)
@@ -230,16 +230,27 @@ class LeafAccess:
             return None
         return self.output_cached.format_name
 
-    def input_dtypes(self, arity: int) -> Tuple[Optional[str], ...]:
-        """Each input's element dtype by its `Shape.ins` position, as its
-        read was billed (`in_terms_per_rank`) — or, for a stored tensor an
-        edge threads in, its resident dtype (`weights`); None for an input
-        nothing prices (a view moves nothing)."""
-        read: Dict[int, Optional[str]] = {
+    def input_dtypes(self, arity: int) -> Tuple[
+            Union[Optional[str], Tuple[Optional[str], ...]], ...]:
+        """Each input's dtype by its `Shape.ins` position, as its read was
+        billed (`in_terms_per_rank`) — or, for a stored tensor an edge
+        threads in, its resident dtype (`weights`).
+
+        An ordinary input answers one dtype. A composite KV input answers a
+        tuple with one dtype per feature part, in part order; it has no one
+        dtype to choose. None is for an input nothing prices (a view moves
+        nothing)."""
+        read: Dict[int, Union[Optional[str], Tuple[Optional[str], ...]]] = {
             weight.input: weight.dtype for weight in self.weights
             if weight.input is not None}
+        parts: Dict[int, List[Optional[str]]] = {}
         for term in self.in_terms_per_rank:
-            read.setdefault(term.index, term.dtype)
+            if term.part_index is None:
+                read.setdefault(term.index, term.dtype)
+            else:
+                parts.setdefault(term.index, []).append(term.dtype)
+        for index, dtypes in parts.items():
+            read[index] = tuple(dtypes)
         return tuple(read.get(i) for i in range(arity))
 
     def port_dtype(self, port: str) -> Optional[str]:

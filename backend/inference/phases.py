@@ -2057,7 +2057,8 @@ def compute_per_op_timing(
                 # The element dtype of each tensor the shape columns name, as
                 # the walk billed its read or write (`LeafAccess.input_dtypes`
                 # / `port_dtype`): one per `shape_in` input, one per
-                # `shape_outs` port; `output_dtype` is `shape_out`'s.
+                # `shape_outs` port; a composite KV input carries a list of
+                # its parts' dtypes; `output_dtype` is `shape_out`'s.
                 "input_dtypes": (
                     None if ab is None or not shape_in_val else list(
                         ab.input_dtypes(len(shape_in_val)

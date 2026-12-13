@@ -20,6 +20,7 @@ from backend.inference.phase_formulas import access_display_facts
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
 from backend.arch.eval.evaluator import Evaluator
+from backend.inference import batch_sweep
 from backend.arch.eval.transforms import Deployment
 from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
@@ -266,6 +267,9 @@ class KVFeatureParts(unittest.TestCase):
             analysis, traffic_layer=traffic, program=analysis.program)
         access = access_mod._access_row(
             rows[score.uid], None, scale_dtype_bytes=4.0)
+        self.assertEqual(
+            access.input_dtypes(2),
+            ("BF16", ("BF16", "F8_E4M3", "BF16", "BF16")))
         parts = [term for term in access.in_terms_per_rank
                  if term.part_index is not None]
         self.assertEqual([term.part_index for term in parts], [0, 1, 0, 1])
@@ -277,6 +281,21 @@ class KVFeatureParts(unittest.TestCase):
         self.assertEqual([term[5] for term in rendered_parts],
                          ["BF16", "F8_E4M3", "BF16", "BF16"])
         self.assertIn("FP8", rendered_parts[1][6])
+
+    def test_batch_sweep_preserves_composite_read_terms(self):
+        access = {
+            "in_terms": [[1, 1.0, 2.0, 12.0, 0, "BF16", "BF16"]],
+        }
+        terms = [{
+            "fanout": 1,
+            "spanned": False,
+            "elements": 12,
+        }]
+        point = SimpleNamespace(kv_read=0, convert=0)
+        refreshed = batch_sweep._access_at(
+            access, terms, {}, point, cnt=1)
+        self.assertEqual(refreshed["in_terms"], [
+            [1, 1.0, 2.0, 12.0, 0, "BF16", "BF16"]])
 
     def test_heterogeneous_formats_are_not_cast(self):
         analysis = _decode()
