@@ -15249,14 +15249,14 @@
             "metadata_read_bytes_per_rank": 6164480,
             "weight_read_bytes_per_rank": 25249710080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 25459712,
             "activation_bytes_per_rank": 25411584,
             "activation_read_bytes_per_rank": 24641536,
             "activation_write_bytes_per_rank": 770048,
             "convert_bytes_per_rank": 0,
             "count_per_step": 47,
-            "flops_per_rank": 99769344,
+            "flops_per_rank": 75079680,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48128
           },
@@ -15371,7 +15371,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "4c7e9400cebca33c9f34e80ecfead06f0a84d742d2cf9906c1b4486778e6d101",
+        "digest": "da5b72769aa6ca6c9d5f597c9d35f3e6d44aad06a1ffc4b7f2f464f9b859b149",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "62943845ec48",
           "embed_tokens|embedding": "f5b4fda70a10",
@@ -15387,7 +15387,7 @@
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "3a7521eebf85",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "2357ffee47e4",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "a7d3f3c54b0e",
-          "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "af5a88690a19",
+          "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "684c2c69f478",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "45353fcada80",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "2ede1dfb7b11",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|q_proj__cast|quantise_activation": "9d137126640d",
@@ -15433,7 +15433,7 @@
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "7124bf85630a",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "5f87b035a164",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "363090e9c26c",
-          "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "3797f1e328d6",
+          "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "5bfd5010c75d",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "091d5ce2aa8f",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "58d2a5189ad9",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|q_proj__cast|quantise_activation": "754fc87fd0e4",
@@ -15566,14 +15566,14 @@
             "metadata_read_bytes_per_rank": 6164480,
             "weight_read_bytes_per_rank": 25249710080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 101694464,
             "activation_bytes_per_rank": 101646336,
             "activation_read_bytes_per_rank": 98566144,
             "activation_write_bytes_per_rank": 3080192,
             "convert_bytes_per_rank": 0,
             "count_per_step": 47,
-            "flops_per_rank": 399077376,
+            "flops_per_rank": 300318720,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48128
           },
@@ -15688,7 +15688,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "19b98dc4b353b81f4d1f71876f97afc1229040ce00269c5b5545c65c4fb5bf63",
+        "digest": "79ec95035ba563474ad014949df8b68db557ca8b5e76d4175de201b5d93813e3",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "2ddc7397adc6",
           "embed_tokens|embedding": "c9711591ea15",
@@ -15706,7 +15706,7 @@
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "0e075d90d95f",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "2357ffee47e4",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "3520737cdda6",
-          "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "2d793710d47f",
+          "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "ee504e2bd8c1",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "d5c3fae28f2e",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "59822ed58c5e",
           "pre_norm__attn-gqa_partial_rope_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attn_apply__gqa_partial_rope_vscale_attention|flash_attention": "cf6818d0a94a",
@@ -15754,7 +15754,7 @@
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "61b0f3ece736",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "5f87b035a164",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "1ed43a8aa56d",
-          "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "f258cd4b135e",
+          "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "ca0508eed2f3",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "b9b06f2d3956",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "3063319dee13",
           "pre_norm__attn-swa_partial_rope_sink_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attention_sink_bias|parameter_vector": "b05491a100fe",
@@ -15782,7 +15782,7 @@
         "activation_read_bytes_per_rank": 39365873664,
         "activation_write_bytes_per_rank": 8864120832,
         "batch": 1024,
-        "flops_per_step": 4144465247232,
+        "flops_per_step": 4144440557568,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 78372597360,
         "mem_write_bytes": 8864120832,
@@ -15797,7 +15797,7 @@
         "activation_read_bytes_per_rank": 37207602432,
         "activation_write_bytes_per_rank": 35661298944,
         "batch": 1,
-        "flops_per_step": 15449567835648,
+        "flops_per_step": 15449469076992,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 76217471856,
         "mem_write_bytes": 35661298944,
@@ -16102,14 +16102,14 @@
             "metadata_read_bytes_per_rank": 6164480,
             "weight_read_bytes_per_rank": 25249710080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 25459712,
             "activation_bytes_per_rank": 25411584,
             "activation_read_bytes_per_rank": 24641536,
             "activation_write_bytes_per_rank": 770048,
             "convert_bytes_per_rank": 0,
             "count_per_step": 47,
-            "flops_per_rank": 99769344,
+            "flops_per_rank": 75079680,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48128
           },
@@ -16235,7 +16235,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "6695db549a8e3da5b7607e23ae1f4046542d29c8d8c7bbe696e41f02c83830b6",
+        "digest": "85b66308c05bdb583371cda21b4ab35a0f7b1cc88946065fc473465111f9a3af",
         "row_digests": {
           "audio_splice|scatter_rows_replace": "479734ea9bb4",
           "embed_tokens.vocab_all_reduce|all_reduce": "62943845ec48",
@@ -16252,7 +16252,7 @@
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "65445730e2b1",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "2d5f31ce6d1d",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "085dc5fc3094",
-          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "8f38ad6dcac7",
+          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "7f92174f90e2",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "b9884bde62c8",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "442eccb97243",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|qkv_proj__cast|quantise_activation": "5e888a53d0eb",
@@ -16304,7 +16304,7 @@
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "74799e82a42e",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "ddb4c6a5da38",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "086ab0c65b54",
-          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "626e86e0329d",
+          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "7cd0b629e4aa",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "ec14e38388be",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "b9b9a7b2b669",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|qkv_proj__cast|quantise_activation": "c241de7aaf57",
@@ -16441,14 +16441,14 @@
             "metadata_read_bytes_per_rank": 6164480,
             "weight_read_bytes_per_rank": 25249710080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 101694464,
             "activation_bytes_per_rank": 101646336,
             "activation_read_bytes_per_rank": 98566144,
             "activation_write_bytes_per_rank": 3080192,
             "convert_bytes_per_rank": 0,
             "count_per_step": 47,
-            "flops_per_rank": 399077376,
+            "flops_per_rank": 300318720,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48128
           },
@@ -16574,7 +16574,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "4ed32ef884333ad769c420df152eaca8474eaee7e14a3280d96d298713d5f5cd",
+        "digest": "0445cdac6ea82e14ca4d36fb9e39f966ada1e968e4574381d61d944b8c6ad555",
         "row_digests": {
           "audio_splice|scatter_rows_replace": "009b1c29b33f",
           "embed_tokens.vocab_all_reduce|all_reduce": "2ddc7397adc6",
@@ -16593,7 +16593,7 @@
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "3238bb93a64b",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "2d5f31ce6d1d",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "875fcc8283e5",
-          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "5f127c9d8d5b",
+          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "7c03ea806937",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "2b6f48781c2c",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "2d9e5c5e64a0",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attn_apply__gqa_partial_rope_fused_qkv_vscale_attention|flash_attention": "ff4a4e90d7c7",
@@ -16647,7 +16647,7 @@
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "c121acb46991",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "ddb4c6a5da38",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "9707d616c43b",
-          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "cf246ad6ce9d",
+          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "dd73536dc53e",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "f801b3387d44",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "4ba07c86ac31",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attention_sink_bias|parameter_vector": "a79e5db27e93",
@@ -16679,7 +16679,7 @@
         "activation_read_bytes_per_rank": 39382650880,
         "activation_write_bytes_per_rank": 8880898048,
         "batch": 1024,
-        "flops_per_step": 4144465247232,
+        "flops_per_step": 4144440557568,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 78389374576,
         "mem_write_bytes": 8880898048,
@@ -16694,7 +16694,7 @@
         "activation_read_bytes_per_rank": 37274711296,
         "activation_write_bytes_per_rank": 35728407808,
         "batch": 1,
-        "flops_per_step": 15449567835648,
+        "flops_per_step": 15449469076992,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 76284580720,
         "mem_write_bytes": 35728407808,
@@ -16885,14 +16885,14 @@
             "metadata_read_bytes_per_rank": 2604668928,
             "weight_read_bytes_per_rank": 41699770368
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 7030272,
             "activation_bytes_per_rank": 6924288,
             "activation_read_bytes_per_rank": 6782976,
             "activation_write_bytes_per_rank": 141312,
             "convert_bytes_per_rank": 0,
             "count_per_step": 69,
-            "flops_per_rank": 27352704,
+            "flops_per_rank": 20560896,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 105984
           },
@@ -17018,7 +17018,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "c27d948ba1c27a5562ffcffa69e9ac9e1bdba0eb437f2600073f1d0d68d8476c",
+        "digest": "b01a3337016666df7ff90397cd2d65bef55f9ae31ce1823f4c49a8b9b5e51cbd",
         "row_digests": {
           "audio_splice|scatter_rows_replace": "230731df3575",
           "embed_tokens.vocab_all_reduce|all_reduce": "107067846836",
@@ -17034,7 +17034,7 @@
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "f27d4bd18781",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "cb40835e9485",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "84f06b60fd28",
-          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "7894be6d816a",
+          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "e80a869506a3",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "d653c5d1ec7e",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "1e246f1a8f68",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|qkv_proj__cast|quantise_activation": "eef30b741861",
@@ -17085,7 +17085,7 @@
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "a249f9cec9b2",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "55f1f511fa97",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "55df7ea15e2f",
-          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "51232bd389ef",
+          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "15e71e815e4a",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "1b9f1a24c4ee",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|allreduce_fused_rmsnorm": "2a408a2fccf4",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|qkv_proj__cast|quantise_activation": "5764e28a72b7",
@@ -17222,14 +17222,14 @@
             "metadata_read_bytes_per_rank": 2604668928,
             "weight_read_bytes_per_rank": 41699770368
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 221683200,
             "activation_bytes_per_rank": 221577216,
             "activation_read_bytes_per_rank": 217055232,
             "activation_write_bytes_per_rank": 4521984,
             "convert_bytes_per_rank": 0,
             "count_per_step": 69,
-            "flops_per_rank": 875286528,
+            "flops_per_rank": 657948672,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 105984
           },
@@ -17344,7 +17344,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "1ac1f925aeb3d5642ebebddb91d26b85307d8d8c151d0bfb771db71ac769ac8c",
+        "digest": "89204df445254f5be577bd596376349ab55a2f9eb05f71ee405eca1fa78c68ca",
         "row_digests": {
           "audio_splice|scatter_rows_replace": "752b61ab8222",
           "embed_tokens.vocab_all_reduce|all_reduce": "cef184a27e16",
@@ -17362,7 +17362,7 @@
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "183c30dd5ae6",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "cb40835e9485",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "ed4e8f3ecbfd",
-          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "b6d383cb703c",
+          "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "37a9261011b3",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "aaadd4e233a2",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "2f4a597c8643",
           "pre_norm__attn-gqa_partial_rope_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attn_apply__gqa_partial_rope_fused_qkv_vscale_attention|flash_attention": "90e7b4fb8505",
@@ -17415,7 +17415,7 @@
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "e4ab3375de7c",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "55f1f511fa97",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "be9009ccb535",
-          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "aacb598015b2",
+          "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "375b182429a7",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "bbd9ba8a3a9d",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|post_attention_layernorm|fused_add_rmsnorm": "be1aec43dd63",
           "pre_norm__attn-swa_partial_rope_sink_fused_qkv_vscale_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|self_attn.attention_sink_bias|parameter_vector": "dc4855dcd25a",
@@ -17447,7 +17447,7 @@
         "activation_read_bytes_per_rank": 7208800768,
         "activation_write_bytes_per_rank": 2740905984,
         "batch": 128,
-        "flops_per_step": 1419119083136,
+        "flops_per_step": 1419112291328,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 77448238336,
         "mem_write_bytes": 2740905984,
@@ -17462,7 +17462,7 @@
         "activation_read_bytes_per_rank": 93253207296,
         "activation_write_bytes_per_rank": 89826409728,
         "batch": 1,
-        "flops_per_step": 43365167890432,
+        "flops_per_step": 43364950552576,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 163498739712,
         "mem_write_bytes": 89826409728,
@@ -32584,14 +32584,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 0
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 186240,
             "activation_bytes_per_rank": 94080,
             "activation_read_bytes_per_rank": 92160,
             "activation_write_bytes_per_rank": 1920,
             "convert_bytes_per_rank": 0,
             "count_per_step": 60,
-            "flops_per_rank": 371640,
+            "flops_per_rank": 279360,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 92160
           },
@@ -32728,7 +32728,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "8285b63a0a8cf23216486d3e2985329ad10b7bdd79e9a82562c50ab3c624d3df",
+        "digest": "b99e88a2c8da8e03d59f11d44f33919d672f13aed6c3edf60851765f9b3654e6",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "4da63dbd9e9a",
           "embed_tokens|embedding": "165674c35847",
@@ -32744,7 +32744,7 @@
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "bc8d03168499",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "1e1841cd7f08",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "f1045996ce3b",
-          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "1aa45737e347",
+          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "74e85973657b",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "17bf32a519e2",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "4f2491828fc2",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "036ecbbc2e15",
@@ -32951,14 +32951,14 @@
             "metadata_read_bytes_per_rank": 5285191680,
             "weight_read_bytes_per_rank": 44631982080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 192768000,
             "activation_bytes_per_rank": 192675840,
             "activation_read_bytes_per_rank": 188743680,
             "activation_write_bytes_per_rank": 3932160,
             "convert_bytes_per_rank": 0,
             "count_per_step": 60,
-            "flops_per_rank": 761118720,
+            "flops_per_rank": 572129280,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 92160
           },
@@ -33073,7 +33073,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "9c0937bd1d13ff6465600a4b12d732bbb0ba70c2785be3d77ac3a61c3a5d1ba3",
+        "digest": "3624462d4a1b1641699048a4e0b92fc404b00c42cbf4f168ef1d82dc7100925d",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "d42548c7f255",
           "embed_tokens|embedding": "02b930fc6498",
@@ -33091,7 +33091,7 @@
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "b4cf9971bfa6",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "1e1841cd7f08",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "12b1f93e4c84",
-          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "16dd93b26a33",
+          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "94fe3c0cccfd",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "7eb48a1e62ac",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "f8c1484bd36b",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "48c9b03843bb",
@@ -33163,7 +33163,7 @@
         "activation_read_bytes_per_rank": 699381000,
         "activation_write_bytes_per_rank": 49123200,
         "batch": 2,
-        "flops_per_step": 29477549368,
+        "flops_per_step": 29477457088,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 8216017416,
         "mem_write_bytes": 49123200,
@@ -33178,7 +33178,7 @@
         "activation_read_bytes_per_rank": 108324788224,
         "activation_write_bytes_per_rank": 101333458176,
         "batch": 1,
-        "flops_per_step": 41720248401920,
+        "flops_per_step": 41720059412480,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 184221689088,
         "mem_write_bytes": 101333458176,
@@ -33391,14 +33391,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 0
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 186240,
             "activation_bytes_per_rank": 94080,
             "activation_read_bytes_per_rank": 92160,
             "activation_write_bytes_per_rank": 1920,
             "convert_bytes_per_rank": 0,
             "count_per_step": 60,
-            "flops_per_rank": 371640,
+            "flops_per_rank": 279360,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 92160
           },
@@ -33535,7 +33535,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "763200a0ab9bef60d2be6060fabf3ccea6d2c933bebaa80528bd82506d6490ea",
+        "digest": "23ea0ebd1a275a6f90d036b961f01949fcdc231af3972185e4e12a9bf7fe4e01",
         "row_digests": {
           "language_model.lm_head.vocab_all_gather|all_gather": "6e35c418f86e",
           "language_model.lm_head__sampled|sample": "10af1fb2d1e1",
@@ -33552,7 +33552,7 @@
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "bc8d03168499",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "1e1841cd7f08",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "f1045996ce3b",
-          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "1aa45737e347",
+          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "74e85973657b",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "17bf32a519e2",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "4f2491828fc2",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "036ecbbc2e15",
@@ -33758,14 +33758,14 @@
             "metadata_read_bytes_per_rank": 5285191680,
             "weight_read_bytes_per_rank": 44631982080
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 192768000,
             "activation_bytes_per_rank": 192675840,
             "activation_read_bytes_per_rank": 188743680,
             "activation_write_bytes_per_rank": 3932160,
             "convert_bytes_per_rank": 0,
             "count_per_step": 60,
-            "flops_per_rank": 761118720,
+            "flops_per_rank": 572129280,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 92160
           },
@@ -33880,7 +33880,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "e8a41bcf14838a7aa471c372fcf008dbc34c62851303e10de31d5e5392b8f87c",
+        "digest": "cac199a6d924e3d036270af6bf09200aea908a41f4a282052a7e2fd73ea465d9",
         "row_digests": {
           "language_model.lm_head.vocab_all_gather|all_gather": "8fa4e942a2ca",
           "language_model.lm_head__sampled|sample": "10af1fb2d1e1",
@@ -33899,7 +33899,7 @@
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "b4cf9971bfa6",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "1e1841cd7f08",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "12b1f93e4c84",
-          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "16dd93b26a33",
+          "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "94fe3c0cccfd",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "7eb48a1e62ac",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "f8c1484bd36b",
           "pre_norm__attn-mla_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "48c9b03843bb",
@@ -33970,7 +33970,7 @@
         "activation_read_bytes_per_rank": 699409672,
         "activation_write_bytes_per_rank": 49136256,
         "batch": 2,
-        "flops_per_step": 29477549368,
+        "flops_per_step": 29477457088,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 8216030472,
         "mem_write_bytes": 49136256,
@@ -33985,7 +33985,7 @@
         "activation_read_bytes_per_rank": 108383508480,
         "activation_write_bytes_per_rank": 101392162816,
         "batch": 1,
-        "flops_per_step": 41720248401920,
+        "flops_per_step": 41720059412480,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 184280393728,
         "mem_write_bytes": 101392162816,
@@ -34290,14 +34290,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 1840
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 12635648,
             "activation_bytes_per_rank": 12623872,
             "activation_read_bytes_per_rank": 12058624,
             "activation_write_bytes_per_rank": 565248,
             "convert_bytes_per_rank": 0,
             "count_per_step": 23,
-            "flops_per_rank": 49129472,
+            "flops_per_rank": 37023744,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 11776
           },
@@ -34445,7 +34445,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "1775e7806a2f07c2a6e751d4856d161ee6c2c5c9a16a3639f37e7894bf980862",
+        "digest": "defb5815157c6958866023ef6441af9ccd67591b531bb0daaf4fff38ae437110",
         "row_digests": {
           "backbone.embeddings.vocab_all_reduce|all_reduce": "0d0fd505efd4",
           "backbone.embeddings|embedding": "f6002e766f50",
@@ -34497,7 +34497,7 @@
           "nemotron_moe_block|mixer.experts.up_proj|linear": "de964869381a",
           "nemotron_moe_block|mixer.gate.e_score_correction_bias|parameter_vector": "735d9ba93e68",
           "nemotron_moe_block|mixer.gate.linear|linear": "6e0e8a227c82",
-          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_fused_gate": "2f160bb54f01",
+          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "24dc088c6b94",
           "nemotron_moe_block|mixer.moe_out__moe_ffn_relu2_shared|add": "d302d9eb86d6",
           "nemotron_moe_block|mixer.permute__moe_ffn_relu2_shared|permute": "dad28a305089",
           "nemotron_moe_block|mixer.shared_experts.down_proj|linear": "7f4bf9197138",
@@ -34620,14 +34620,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 1840
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 25259520,
             "activation_bytes_per_rank": 25247744,
             "activation_read_bytes_per_rank": 24117248,
             "activation_write_bytes_per_rank": 1130496,
             "convert_bytes_per_rank": 0,
             "count_per_step": 23,
-            "flops_per_rank": 98258944,
+            "flops_per_rank": 74047488,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 11776
           },
@@ -34775,7 +34775,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "70ea781d638ee42963813bb6f6366b3b0eeb65426d7f0274825d4cffea99cc29",
+        "digest": "dd73745cec499a5535e9fc8b64583ae67f23ec7d60919d799351438b24ed96c5",
         "row_digests": {
           "backbone.embeddings.vocab_all_reduce|all_reduce": "26a1e8e592ff",
           "backbone.embeddings|embedding": "e6907ef94110",
@@ -34830,7 +34830,7 @@
           "nemotron_moe_block|mixer.experts.up_proj|linear": "f7b47a3beb87",
           "nemotron_moe_block|mixer.gate.e_score_correction_bias|parameter_vector": "735d9ba93e68",
           "nemotron_moe_block|mixer.gate.linear|linear": "62f02243d9b8",
-          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_fused_gate": "f70a07ef5b7d",
+          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "3ee97de5ad05",
           "nemotron_moe_block|mixer.moe_out__moe_ffn_relu2_shared|add": "1c9be9bdba03",
           "nemotron_moe_block|mixer.permute__moe_ffn_relu2_shared|permute": "5c72a220aea2",
           "nemotron_moe_block|mixer.shared_experts.down_proj|linear": "9003e5feec9d",
@@ -34849,7 +34849,7 @@
         "activation_read_bytes_per_rank": 48320798720,
         "activation_write_bytes_per_rank": 19365896192,
         "batch": 2048,
-        "flops_per_step": 1825281255424,
+        "flops_per_step": 1825269149696,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 56148882480,
         "mem_write_bytes": 19365896192,
@@ -34864,7 +34864,7 @@
         "activation_read_bytes_per_rank": 14386091264,
         "activation_write_bytes_per_rank": 13400467456,
         "batch": 1,
-        "flops_per_step": 3159791439872,
+        "flops_per_step": 3159767228416,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 22215551280,
         "mem_write_bytes": 13400467456,
@@ -34976,14 +34976,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 14720
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 800768,
             "activation_bytes_per_rank": 788992,
             "activation_read_bytes_per_rank": 753664,
             "activation_write_bytes_per_rank": 35328,
             "convert_bytes_per_rank": 0,
             "count_per_step": 23,
-            "flops_per_rank": 3070592,
+            "flops_per_rank": 2313984,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 11776
           },
@@ -35131,7 +35131,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "f869352b573445570172ee497c4a69983e815da25d8cfc9684c4684dc31cf9f0",
+        "digest": "aadd01ca6028358bc8859cf99f792273f60081e7c2738c935c30964ea8d8a986",
         "row_digests": {
           "backbone.embeddings|embedding": "9b792abb0d96",
           "backbone.norm_f__seam@nemotron_moe_block|fused_add_rmsnorm": "2897bf58a795",
@@ -35181,7 +35181,7 @@
           "nemotron_moe_block|mixer.experts.up_proj|linear": "44a320cd5aff",
           "nemotron_moe_block|mixer.gate.e_score_correction_bias|parameter_vector": "735d9ba93e68",
           "nemotron_moe_block|mixer.gate.linear|linear": "7bd94e55e0db",
-          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_fused_gate": "f0d96b9dddfe",
+          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "c5f5dd05795a",
           "nemotron_moe_block|mixer.moe_out__moe_ffn_relu2_shared|add": "c7ae504fd7cc",
           "nemotron_moe_block|mixer.permute__moe_ffn_relu2_shared|permute": "25600dbe356c",
           "nemotron_moe_block|mixer.shared_experts.down_proj|linear": "021ae06fb380",
@@ -35282,14 +35282,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 14720
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 25259520,
             "activation_bytes_per_rank": 25247744,
             "activation_read_bytes_per_rank": 24117248,
             "activation_write_bytes_per_rank": 1130496,
             "convert_bytes_per_rank": 0,
             "count_per_step": 23,
-            "flops_per_rank": 98258944,
+            "flops_per_rank": 74047488,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 11776
           },
@@ -35437,7 +35437,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "f14bd904963265bb4b1b76d0c39272c21a218b8004085f85a264f343fcafa6cb",
+        "digest": "08e4d2fb621a688a57b30eba66e0298ebf9fd03bc337318b9648590aedc15c60",
         "row_digests": {
           "backbone.embeddings|embedding": "df13c5fc9b32",
           "backbone.norm_f__seam@nemotron_moe_block|fused_add_rmsnorm": "d7c254cbf6ea",
@@ -35487,7 +35487,7 @@
           "nemotron_moe_block|mixer.experts.up_proj|linear": "a4195dd18854",
           "nemotron_moe_block|mixer.gate.e_score_correction_bias|parameter_vector": "735d9ba93e68",
           "nemotron_moe_block|mixer.gate.linear|linear": "62f02243d9b8",
-          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_fused_gate": "f70a07ef5b7d",
+          "nemotron_moe_block|mixer.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "3ee97de5ad05",
           "nemotron_moe_block|mixer.moe_out__moe_ffn_relu2_shared|add": "1c9be9bdba03",
           "nemotron_moe_block|mixer.permute__moe_ffn_relu2_shared|permute": "5c72a220aea2",
           "nemotron_moe_block|mixer.shared_experts.down_proj|linear": "5d412bf083a3",
@@ -35506,7 +35506,7 @@
         "activation_read_bytes_per_rank": 10710242816,
         "activation_write_bytes_per_rank": 7089015296,
         "batch": 128,
-        "flops_per_step": 891328109184,
+        "flops_per_step": 891327352576,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 73162180224,
         "mem_write_bytes": 7089015296,
@@ -35521,7 +35521,7 @@
         "activation_read_bytes_per_rank": 24567796992,
         "activation_write_bytes_per_rank": 23625367552,
         "batch": 1,
-        "flops_per_step": 24596330926080,
+        "flops_per_step": 24596306714624,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 87041066368,
         "mem_write_bytes": 23625367552,
@@ -39711,14 +39711,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 16761618432
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 3156480,
             "activation_bytes_per_rank": 3133440,
             "activation_read_bytes_per_rank": 2949120,
             "activation_write_bytes_per_rank": 184320,
             "convert_bytes_per_rank": 0,
             "count_per_step": 45,
-            "flops_per_rank": 12084480,
+            "flops_per_rank": 9123840,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 23040
           },
@@ -39822,7 +39822,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "626ad8840414350f5c0445adebff893ee1b73c36cd0ed948419893c4c4e4b638",
+        "digest": "7d8651ac6c04bf470014344efc44909120a7a3711b9c782c938bd3ad64883009",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "89c9c51f972e",
           "embed_tokens|embedding": "2f7362e4a14c",
@@ -39838,7 +39838,7 @@
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "3b3c9ae594bf",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "ce63aef81c9f",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "fc0de94a111c",
-          "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "85c553137e60",
+          "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "75e43724618d",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "5564ac7b195f",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "c417fe323a4a",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "ae1c09a37e39",
@@ -39989,14 +39989,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 16761618432
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 50158080,
             "activation_bytes_per_rank": 50135040,
             "activation_read_bytes_per_rank": 47185920,
             "activation_write_bytes_per_rank": 2949120,
             "convert_bytes_per_rank": 0,
             "count_per_step": 45,
-            "flops_per_rank": 193351680,
+            "flops_per_rank": 145981440,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 23040
           },
@@ -40100,7 +40100,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "7428d0af8489dfb4d8d41d318378ebe220ca5800bed9dfc6e5c15da2e4521011",
+        "digest": "d18e2410a15e4e3a8cb222a1790a9e61d1a0c10df7d8605f28d7af1958c1c40d",
         "row_digests": {
           "embed_tokens.vocab_all_reduce|all_reduce": "2ddc7397adc6",
           "embed_tokens|embedding": "c9711591ea15",
@@ -40118,7 +40118,7 @@
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "764ddf98a55c",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "ce63aef81c9f",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.linear|linear": "ef97deb9fee8",
-          "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "090b222058f2",
+          "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "2b6ddadba945",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias|add": "6c32872692bf",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias|permute": "6725fb0bf765",
           "pre_norm__attn-gqa_partial_rope_attention_ffn-moe_ffn_gate_routing_bias_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "0e978ab9f084",
@@ -40167,7 +40167,7 @@
         "activation_read_bytes_per_rank": 30472164352,
         "activation_write_bytes_per_rank": 2583789568,
         "batch": 256,
-        "flops_per_step": 1167442955520,
+        "flops_per_step": 1167439994880,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 57072275968,
         "mem_write_bytes": 2583789568,
@@ -40182,7 +40182,7 @@
         "activation_read_bytes_per_rank": 46020293632,
         "activation_write_bytes_per_rank": 43031278592,
         "batch": 1,
-        "flops_per_step": 15051703652352,
+        "flops_per_step": 15051656282112,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 72624337408,
         "mem_write_bytes": 43031278592,
@@ -40869,14 +40869,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 786432
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 6413568,
             "activation_bytes_per_rank": 6365184,
             "activation_read_bytes_per_rank": 6193152,
             "activation_write_bytes_per_rank": 172032,
             "convert_bytes_per_rank": 0,
             "count_per_step": 42,
-            "flops_per_rank": 25041408,
+            "flops_per_rank": 18837504,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48384
           },
@@ -41057,7 +41057,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "4e619d3995e594584c5194f836563abbc1575827b5306d3f6fed7b4207c1a22d",
+        "digest": "ed6d54b80b7d6a40f371cc64ac088c20bb56ee26a5912317ba6f331edc7db99c",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|attn_hc.mixes__hc_pre__seam@hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mhc_fused_post_pre": "c55992239c1d",
@@ -41080,7 +41080,7 @@
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "73f0dd1847a4",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "0290863a65fd",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.linear|linear": "6f825d8ddeb0",
-          "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "c4d77319ef41",
+          "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "c207b53a5c71",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias_clamped|add": "70c7057ececb",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias_clamped|permute": "d23e9b5eacc6",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "f27f496f30c5",
@@ -41166,7 +41166,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "6490561c2777",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "62033b972463",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.linear|linear": "9524bfd17a33",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "fc7bdece17db",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "8c5bee4d7ae8",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias_clamped|add": "58524f528fe4",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias_clamped|permute": "13bd5b363071",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "a9321972baab",
@@ -41478,14 +41478,14 @@
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 70778880
           },
-          "moe_fused_gate": {
+          "moe_topk_sigmoid": {
             "access_bytes_per_rank": 101891328,
             "activation_bytes_per_rank": 101842944,
             "activation_read_bytes_per_rank": 99090432,
             "activation_write_bytes_per_rank": 2752512,
             "convert_bytes_per_rank": 0,
             "count_per_step": 42,
-            "flops_per_rank": 400662528,
+            "flops_per_rank": 301400064,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 48384
           },
@@ -41677,7 +41677,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "f8e2c6539d891de9d4ab255bb97c30be8329fb940a5cdfdbe1f30466942efb5a",
+        "digest": "128c6da55aad8117176945206df13d7026349531b05a12d5509183045ca6d9fd",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|attn_hc.mixes__hc_pre|mhc_pre_gemm": "0b0b6cb701d4",
@@ -41700,7 +41700,7 @@
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "f8ff11f1f64c",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "0290863a65fd",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.linear|linear": "02fcd4e73ff3",
-          "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "cff3c6cb0220",
+          "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "b12e537c9e5e",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias_clamped|add": "a9d645ffa4ce",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias_clamped|permute": "2deccdaed6ec",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "75be76057286",
@@ -41787,7 +41787,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.experts.gate_proj|merged_column_parallel_linear": "d680b9479efa",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.e_score_correction_bias|parameter_vector": "62033b972463",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.linear|linear": "64a3526c91f0",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_fused_gate": "370781f1c9e5",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.gate.topk_scale__router_noaux_tc|moe_topk_sigmoid": "f6b7fbd5f19d",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.moe_out__moe_ffn_gate_routing_bias_clamped|add": "494300348c12",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.permute__moe_ffn_gate_routing_bias_clamped|permute": "184d6b424edc",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mlp.shared_experts.down_proj|linear": "7943cd6e47a0",
@@ -41855,7 +41855,7 @@
         "activation_read_bytes_per_rank": 15167477248,
         "activation_write_bytes_per_rank": 7993236736,
         "batch": 256,
-        "flops_per_step": 1340107867168,
+        "flops_per_step": 1340101663264,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 55408776760,
         "mem_write_bytes": 7993236736,
@@ -41870,7 +41870,7 @@
         "activation_read_bytes_per_rank": 147218514752,
         "activation_write_bytes_per_rank": 50000312640,
         "batch": 1,
-        "flops_per_step": 20175590358264,
+        "flops_per_step": 20175491095800,
         "kv_read_bytes_per_rank": null,
         "mem_read_bytes": 187463746424,
         "mem_write_bytes": 50000312640,
