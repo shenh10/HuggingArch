@@ -51,7 +51,7 @@
   "nvidia__NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": "a14636150f06a7ec96cb4f2c41f9f3d018eeb1841ab42deaa9faa9d80cebd0b1",
   "openai__gpt-oss-20b": "c8f0ab4a392eac77c4734b668cab85953d8db37ca9fda0104a6c57bd14a405e8",
   "stepfun-ai__Step-3.7-Flash": "ee2e06f90ba15c587912acdfcb85a501e31664b287d3c93cd99de764dcf0048e",
-  "stepfun-ai__Step-5-Preview": "709b3938878d050b81d18e57c9f048cd0abc472694abb65fa5043ef83833e184",
+  "stepfun-ai__Step-5-Preview": "ed9fe73a0ca078e14cf3a6d81e021a8e19415be081701d0c18b2a5361cb86745",
   "tencent__HunyuanOCR": "d2d813ecc6ea544e2fa64062dbb38fdfac39feed04f896c8475804cdf2a946cb",
   "tencent__Hy3": "8e4e9f15d4c108cf45fab086ebcee3665e3de12f7facc652333197f71e241361",
   "tencent__Hy4-preview": "661646cd8544ccc599d5d4d7e9e7aec36fa4824e0f56e7b880e02437c70177c0",
@@ -61,5 +61,5 @@
   "zai-org__GLM-5.1": "0ef77bbed2115a715a08efe670325540db820fb69bfc59ae7a9233928e0a3b24",
   "zai-org__GLM-5.2": "0ef77bbed2115a715a08efe670325540db820fb69bfc59ae7a9233928e0a3b24",
   "zai-org__GLM-5.3": "30e182ecb8039576a42295bc7c287ae87ecf5ba529f328c66f807b72b353db4c",
-  "zai-org__GLM-5.3-Flash": "5504aeed28f9710eb1c62c9095ba444c36373a2f74543fb93d6e8624ce251313"
+  "zai-org__GLM-5.3-Flash": "1211b59a256dd7708f76b4d1dc6cad2dfe0c0bde0e9841e5a912ab16a7268152"
 }
