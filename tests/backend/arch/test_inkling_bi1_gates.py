@@ -6,10 +6,9 @@
   backbone blocks to hard `dead_end_weighted_projection` findings under the
   `structural` lever (while respecting `boundary_role: output_head` and
   leaving parameterless / bare-parameter nodes to `_unread_parameters`).
-- Gate G9: reject sibling `slice` nodes reading the same producer and axis
-  over identical `[start, start + out)` intervals when at least one sibling
-  declares an explicit `start:` (while permitting disjoint offsets and legacy
-  all-unoffset sibling groups).
+- Slice-offset ownership: B-I1's shape-consistency check must not duplicate
+  Qwen B-Q2's `_slice_offsets.py` gate; overlapping/omitted sibling slices are
+  owned by the B-Q2 line when the merge batch is assembled.
 - Library components:
   * `router_noaux_tc` and `router_noaux_tc_expert_bias` prune their three
     group-routing nodes when `n_expert_groups == n_groups_active` and keep
@@ -41,7 +40,11 @@ from backend.arch.loader import SpecLoader
 from backend.arch.spec_parsing import parse_component_source
 from backend.arch.validate._ablation import AblationLever
 from backend.arch.validate._shapes import _run_shape_consistency_check
-from backend.arch.validate._structural import run_dead_end_projection_check
+from backend.arch.validate._structural import (
+    _collect_templates,
+    _dead_end_warnings,
+    run_dead_end_projection_check,
+)
 from tests.snapshots import own_walk
 
 
@@ -274,6 +277,51 @@ class TestGateG3DeadEndWeightedProjection(unittest.TestCase):
         self.assertEqual(findings[0].node, "wr_du")
         self.assertEqual(findings[0].lever, AblationLever.STRUCTURAL)
 
+    def test_weighted_projection_error_replaces_dead_end_warning(self):
+        """G3 owns weighted dead ends; it does not add a second severity.
+
+        The counterfactual has both a weighted and a non-weighted dead node.
+        The former must be a gate error only, while the latter remains an
+        ordinary `dead_end_node` warning.
+        """
+        raw = _minimal_spec(blocks={
+            "blk": {
+                "graph": {
+                    "main_proj": {
+                        "op": "linear",
+                        "in": "x",
+                        "dims": {"in": "d_model", "out": "d_model"},
+                        "weight_axes": [{"replicated": True}, {"replicated": True}],
+                    },
+                    "wr_du": {
+                        "op": "linear",
+                        "in": "x",
+                        "dims": {"in": "d_model", "out": "d_model"},
+                        "weight_axes": [{"replicated": True}, {"replicated": True}],
+                    },
+                    "bare_param": {
+                        "op": "parameter_vector",
+                        "dim": "d_model",
+                        "weight_axes": [{"replicated": True}],
+                    },
+                },
+                "outputs": ["main_proj"],
+            }
+        })
+        res = self.loader.resolve(_load_inline_spec(self.loader, raw), self.cfg)
+        errors = run_dead_end_projection_check(res)
+        warnings = _dead_end_warnings(res, _collect_templates(res))
+
+        self.assertEqual(
+            [(f.template, f.node) for f in errors],
+            [("blk", "wr_du")],
+        )
+        dead_end_details = [
+            f.detail for f in warnings if f.kind == "dead_end_node"]
+        self.assertEqual(len(dead_end_details), 1)
+        self.assertIn("node 'bare_param'", dead_end_details[0])
+        self.assertNotIn("node 'wr_du'", dead_end_details[0])
+
     def test_wired_projection_and_output_head_exempt_pass(self):
         raw = _minimal_spec(blocks={
             "blk": {
@@ -311,8 +359,8 @@ class TestGateG3DeadEndWeightedProjection(unittest.TestCase):
         self.assertEqual(run_dead_end_projection_check(res), [])
 
 
-class TestGateG9OverlappingSlices(unittest.TestCase):
-    """Gate G9: identical sibling slice intervals when any sibling sets `start:`."""
+class TestSliceOffsetGateOwnership(unittest.TestCase):
+    """B-Q2's `_slice_offsets.py` is the sole slice-offset/overlap owner."""
 
     def setUp(self):
         self.loader = SpecLoader()
@@ -355,35 +403,25 @@ class TestGateG9OverlappingSlices(unittest.TestCase):
         mr = project_model(res, checkpoint=True)
         return _run_shape_consistency_check(res, mr.block_results)
 
-    def test_explicit_start_zero_colliding_with_default_start_is_rejected(self):
+    def test_shape_consistency_does_not_duplicate_bq2_slice_gate(self):
+        """A repeated slice offset is B-Q2's finding, not a second owner.
+
+        B-I1 deliberately emits no slice-offset finding here. Once B-Q2 is
+        merged into the batch, `run_slice_offset_check` owns this defect in
+        `slice_offset_errors` / `slice_offset_warnings`.
+        """
         issues = self._run_slice_block(
             {"in": "2 * d_ffn", "out": "d_ffn", "start": "0"},
             {"in": "2 * d_ffn", "out": "d_ffn"},
         )
-        kinds = [f.kind for f in issues]
-        self.assertIn("overlapping_slice", kinds)
-
-    def test_duplicate_explicit_start_is_rejected(self):
-        issues = self._run_slice_block(
-            {"in": "2 * d_ffn", "out": "d_ffn", "start": "0"},
-            {"in": "2 * d_ffn", "out": "d_ffn", "start": "0"},
-        )
-        kinds = [f.kind for f in issues]
-        self.assertIn("overlapping_slice", kinds)
-
-    def test_disjoint_explicit_starts_pass(self):
-        issues = self._run_slice_block(
-            {"in": "2 * d_ffn", "out": "d_ffn", "start": "0"},
-            {"in": "2 * d_ffn", "out": "d_ffn", "start": "d_ffn"},
-        )
-        self.assertEqual([f for f in issues if f.kind == "overlapping_slice"], [])
-
-    def test_legacy_all_unoffset_group_is_exempt(self):
-        issues = self._run_slice_block(
-            {"in": "2 * d_ffn", "out": "d_ffn"},
-            {"in": "2 * d_ffn", "out": "d_ffn"},
-        )
-        self.assertEqual([f for f in issues if f.kind == "overlapping_slice"], [])
+        kinds = {
+            "overlapping_slice",
+            "slice_interval_overlap",
+            "slice_start_omitted",
+            "slice_out_of_bounds",
+            "slice_segment_misaligned",
+        }
+        self.assertEqual([f for f in issues if f.kind in kinds], [])
 
 
 class TestLibraryComponentsBI1(unittest.TestCase):

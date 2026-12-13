@@ -179,8 +179,10 @@ def _low_role_coverage_warnings(resolved, templates) -> list:
 
 def _dead_end_warnings(resolved, templates) -> list:
     """Nodes computed but never consumed — the smoking gun for a missing
-    stream binding."""
+    stream binding. Weight-owning projections are owned by G3's hard error,
+    so they are deliberately absent from this warning layer."""
     out: list = []
+    custom_ops = resolved.spec.custom_ops or {}
     # Stream coverage: a graph node referencing a name that's not a
     # block input, sibling node, or declared `<param>` placeholder is
     # almost always an unwired stream — the spec-gen agent saw a
@@ -215,6 +217,12 @@ def _dead_end_warnings(resolved, templates) -> list:
             declared_outs = set(block.outputs or ())
         stream_targets = set((block.stream_out or {}).values())
         for nname in block.graph:
+            node = block.graph[nname]
+            # One defect, one severity: G3 promotes this node to a gating
+            # error. A parallel warning would also survive `off(structural)`
+            # after the error bucket had been cleared.
+            if node.op and _is_weighted_projection(node.op, custom_ops):
+                continue
             if nname in consumed:
                 continue
             if nname in declared_outs:
