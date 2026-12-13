@@ -375,7 +375,14 @@ def access_display_facts(ab: LeafAccess) -> Dict[str, Any]:
     axes prints its element count, which then cannot move either; one with
     neither prints its bytes whole, and only that term's bytes are kept —
     the walk's."""
-    in_dt = float(ab.act_in_dtype_bytes or ab.act_dtype_bytes)
+    def _format_label(fmt: Any) -> Optional[str]:
+        label = getattr(fmt, "label", None)
+        return label() if callable(label) else None
+
+    composite_in = any(term.part_index is not None
+                       for term in ab.in_terms_per_rank)
+    in_dt = (None if composite_in
+             else float(ab.act_in_dtype_bytes or ab.act_dtype_bytes))
     out_dt = float(ab.act_out_dtype_bytes or ab.act_dtype_bytes)
     # A lookup table's weight read is the rows its lookups gather, not the
     # table its params count: the term prints the bytes it read.
@@ -403,7 +410,8 @@ def access_display_facts(ab: LeafAccess) -> Dict[str, Any]:
         # (`LeafAccess.in_terms_per_rank`), with the cache read and the
         # operand conversion it is charged beside.
         "in_terms": [[term.index, float(term.fanout), float(term.width),
-                      None if term.spanned else float(term.elements)]
+                      None if term.spanned else float(term.elements),
+                      term.part_index, term.dtype, _format_label(term.format)]
                      for term in ab.in_terms_per_rank],
         "shape_in_syms": list(ab.shape_in_syms),
         # The activation write as `traffic` priced it, term by term
@@ -442,12 +450,14 @@ def act_in_from_terms(facts: Mapping[str, Any],
     in_dt = facts["in_dt"]
     terms_sym: List[str] = []
     terms_val: List[str] = []
-    for index, fanout, width, elements in facts["in_terms"]:
+    for index, fanout, width, elements, part_index, _dtype, _format \
+            in facts["in_terms"]:
         dt_sym = "dt_a" if width == in_dt else _num(width)
         if elements is not None:
             if not elements:
                 continue
-            terms_sym.append(f"rows_in{index}*{dt_sym}")
+            part = "" if part_index is None else f"p{part_index}"
+            terms_sym.append(f"rows_in{index}{part}*{dt_sym}")
             terms_val.append(f"{_num(elements)}*{_num(width)}")
             continue
         # Index -1 is an in-place update's read of its own (main) output.
@@ -455,8 +465,11 @@ def act_in_from_terms(facts: Mapping[str, Any],
             (facts.get("shape_out_syms") or [], list(shape_out_vals or ()),
              0, "Πshape_out") if index < 0
             else (syms, vals, index, f"Πshape_in{index}"))
+        part = "" if part_index is None else f"p{part_index}"
         sym = (side_syms[at] if at < len(side_syms) and side_syms[at]
                else name)
+        if part:
+            sym = f"{sym}{part}"
         val = (side_vals[at] if at < len(side_vals) and side_vals[at]
                else sym)
         div = "" if fanout == 1 else f"/{_num(fanout)}"

@@ -1584,11 +1584,14 @@ class ContextCoverage:
         live part). In both cases the reader's span must be settled part by
         part rather than replaced by one cache law.
         """
-        positional = self.disjoint and len(self.branches) > 1
+        feature_rows = any(
+            len(branch.parts) > 1 for branch in self.branches)
 
         def branch_is_live(branch: ContextBranch) -> bool:
-            if positional:
+            if not feature_rows:
                 return not branch.seeds
+            if not branch.seeds:
+                return True
             return bool(branch.seeds) and any(
                 part.seed is None for part in branch.parts)
 

@@ -127,6 +127,17 @@ ADDED = {
         "fan-out ratio alone cannot tell one latent from one head",
     "per_op_timing_decode[*].point_law.in_terms[*].headless_store":
         "aa3834b08: as for prefill",
+    "per_op_timing[*].point_law.in_terms[*].part_index":
+        "8957162a2: the feature-part index inside a logical composite KV "
+        "row; an edge's input index alone would collapse heterogeneous "
+        "parts into one tensor",
+    "per_op_timing_decode[*].point_law.in_terms[*].part_index":
+        "8957162a2: as for prefill",
+    "per_op_timing[*].point_law.in_terms[*].dtype":
+        "8957162a2: each feature part's own dtype, so a composite KV row "
+        "is published as its parts rather than one fictitious dtype",
+    "per_op_timing_decode[*].point_law.in_terms[*].dtype":
+        "8957162a2: as for prefill",
 }
 
 # `s_pairs` writes the pair-priced FLOPs (`binding.STEP_LAWS`, the node

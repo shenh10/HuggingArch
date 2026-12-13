@@ -1270,7 +1270,8 @@ def _row_laws(book: LawBook, *, flops_one: Any, flops_identity: Any,
         input's span (`LeafAccess.in_terms_per_rank`) and whether the
         fan-out expanded a store with no head axis — where the cache law
         takes a span over is a fact of the point (None with no access
-        record);
+        record). A composite KV row has one term per feature part, with
+        `part_index` and `dtype` beside the edge's input index;
       * `out_terms`: each activation-write term's elements and whether they
         are still the whole of what the port publishes
         (`LeafAccess.out_terms_per_rank`), in the same order — a region a
@@ -1342,7 +1343,9 @@ def _row_laws(book: LawBook, *, flops_one: Any, flops_identity: Any,
                        "fanout": value_law(term.fanout),
                        "elements": value_law(term.elements),
                        "spanned": truth_law(term.spanned),
-                       "headless_store": bool(term.headless_store)}
+                       "headless_store": bool(term.headless_store),
+                       "part_index": term.part_index,
+                       "dtype": term.dtype}
                       for term in law_ab.in_terms_per_rank]),
         "out_terms": (None if law_ab is None else
                       [{"elements": value_law(term.elements),

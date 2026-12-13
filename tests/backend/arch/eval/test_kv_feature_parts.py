@@ -14,9 +14,12 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.cache_formats import CacheFormat
 from backend.arch.eval import cache as cache_mod
+from backend.arch.eval import access as access_mod
 from backend.arch.eval import traffic as traffic_mod
+from backend.inference.phase_formulas import access_display_facts
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
+from backend.arch.eval.evaluator import Evaluator
 from backend.arch.eval.transforms import Deployment
 from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
@@ -81,6 +84,14 @@ model:
       dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
 """
 
+_SPEC_WITHOUT_UNION = SPEC.replace(
+    "      union: { op: kv_stream_concat, in: [cached_row, live_row] }\n",
+    "")
+SPEC_CACHED_DIRECT = _SPEC_WITHOUT_UNION.replace(
+    "in: union", "in: cached_row")
+SPEC_LIVE_DIRECT = _SPEC_WITHOUT_UNION.replace(
+    "in: union", "in: live_row")
+
 
 CONFIG = {
     "model_type": "_test_kv_feature_parts",
@@ -132,6 +143,19 @@ class KVFeatureParts(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             _decode_spec(spec)
         self.assertIn("different length", str(caught.exception))
+
+    def test_all_silent_feature_operands_are_refused(self):
+        evaluator = object.__new__(Evaluator)
+        node = SimpleNamespace(
+            name="silent_row",
+            inputs_obj=(SimpleNamespace(src=None),
+                        SimpleNamespace(src=None)))
+        carried = (SimpleNamespace(kv_length=None),
+                   SimpleNamespace(kv_length=None))
+        with self.assertRaises(ValueError) as caught:
+            evaluator._feature_concat_kv_length(
+                node, SimpleNamespace(), carried)
+        self.assertIn("carry no KVLength", str(caught.exception))
 
     def test_cached_and_live_rows_keep_two_heterogeneous_parts(self):
         analysis = _decode()
@@ -187,6 +211,72 @@ class KVFeatureParts(unittest.TestCase):
             branches=(branch,), disjoint=False)
         self.assertTrue(coverage.mixed)
         self.assertEqual(coverage.seeds, frozenset((1,)))
+
+    def test_feature_wise_mixing_survives_a_sequence_union(self):
+        fmt = CacheFormat.plain("BF16")
+        spec = cache_mod.KVPartSpec(
+            elements=4, inner=4, rows=1, format=fmt)
+
+        def branch(seed: int) -> cache_mod.ContextBranch:
+            return cache_mod.ContextBranch(
+                rows=4,
+                parts=(
+                    cache_mod.KVPartLineage(
+                        part_index=0, spec=spec, producer=seed, seed=seed,
+                        law_node=7),
+                    cache_mod.KVPartLineage(
+                        part_index=1, spec=spec, producer=2, seed=None,
+                        law_node=7),
+                ))
+
+        coverage = cache_mod.ContextCoverage(
+            (branch(1), branch(3)), disjoint=True)
+        self.assertTrue(coverage.mixed)
+
+    def test_an_all_cached_row_bills_every_part_cache_law(self):
+        analysis = _decode_spec(SPEC_CACHED_DIRECT)
+        traffic = traffic_mod.derive(analysis)
+        score = next(node for node in analysis.program.nodes()
+                     if node.op == "attention_score")
+        row = traffic[score.uid]
+        edge = row.in_edges[1]
+        self.assertEqual(len(edge.parts), 2)
+        self.assertEqual([part.dtype for part in edge.parts],
+                         ["BF16", "F8_E4M3"])
+        self.assertEqual(int(row.kv_reads), 768)
+
+    def test_an_all_live_row_stays_part_granular(self):
+        analysis = _decode_spec(SPEC_LIVE_DIRECT)
+        traffic = traffic_mod.derive(analysis)
+        score = next(node for node in analysis.program.nodes()
+                     if node.op == "attention_score")
+        edge = traffic[score.uid].in_edges[1]
+        self.assertEqual(len(edge.parts), 2)
+        self.assertEqual([part.dtype for part in edge.parts],
+                         ["BF16", "BF16"])
+        self.assertTrue(edge.branches)
+        self.assertEqual(len(edge.branches[0].parts), 2)
+
+    def test_public_access_renders_each_composite_part(self):
+        analysis = _decode()
+        traffic = traffic_mod.derive(analysis)
+        score = next(node for node in analysis.program.nodes()
+                     if node.op == "attention_score")
+        rows = access_mod._leaf_traffic_rows(
+            analysis, traffic_layer=traffic, program=analysis.program)
+        access = access_mod._access_row(
+            rows[score.uid], None, scale_dtype_bytes=4.0)
+        parts = [term for term in access.in_terms_per_rank
+                 if term.part_index is not None]
+        self.assertEqual([term.part_index for term in parts], [0, 1, 0, 1])
+        self.assertEqual([term.dtype for term in parts],
+                         ["BF16", "F8_E4M3", "BF16", "BF16"])
+        facts = access_display_facts(access)
+        rendered_parts = [term for term in facts["in_terms"]
+                          if term[4] is not None]
+        self.assertEqual([term[5] for term in rendered_parts],
+                         ["BF16", "F8_E4M3", "BF16", "BF16"])
+        self.assertIn("FP8", rendered_parts[1][6])
 
     def test_heterogeneous_formats_are_not_cast(self):
         analysis = _decode()

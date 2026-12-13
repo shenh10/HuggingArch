@@ -8,7 +8,8 @@ composition root's import path)."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, Mapping, NamedTuple, Optional, Sequence, Tuple
+from typing import (Any, Dict, List, Mapping, NamedTuple, Optional,
+                    Sequence, Tuple)
 
 from .dim import (as_extent, as_number, bound_or_folded, expr_of, floored,
                   ratio, same_law, value_of)
@@ -157,6 +158,9 @@ class LeafAccess:
     #: `NoPeakForDtype`).
     runnable: bool = True
     scale_dtype_bytes: float = 4.0
+    #: The primary input's element width, or zero when that input is a
+    #: composite KV row: heterogeneous parts have no one width, and
+    #: `in_terms_per_rank` carries their per-part records instead.
     act_in_dtype_bytes: float = 0.0
     act_out_dtype_bytes: float = 0.0
     #: The element dtype the leaf writes its primary output at, as the
@@ -833,7 +837,12 @@ class ReadTerm(NamedTuple):
 
     `headless_store` says the fan-out expanded a tensor stored with no head
     axis at all, which its ratio no longer says at one head per rank.
-    `dtype` is the element dtype `width` is the bytes of."""
+    `dtype` is the element dtype `width` is the bytes of.
+
+    A logical composite edge is expanded into one term per feature part.
+    `part_index` is None on an ordinary one-tensor edge; `format` keeps that
+    part's quantization/scale record so the public row does not collapse
+    heterogeneous parts into a fictitious dtype."""
     index: int
     fanout: Any
     width: Any
@@ -841,15 +850,30 @@ class ReadTerm(NamedTuple):
     spanned: Any
     headless_store: bool = False
     dtype: Optional[str] = None
+    part_index: Optional[int] = None
+    format: Any = None
 
 
 def _in_terms(row: _TrafficRow) -> Tuple[ReadTerm, ...]:
-    """The row's activation-read terms, off the derivation's own edge
-    records."""
-    return tuple(ReadTerm(int(edge.index), value_of(edge.fanout),
-                          value_of(edge.width), value_of(edge.elements),
-                          edge.spanned, edge.headless_store, edge.dtype)
-                 for edge in row.in_edges)
+    """The row's activation-read terms, off the derivation's own edge records.
+
+    A composite row is public as its parts, never as one averaged tensor."""
+    out: List[ReadTerm] = []
+    for edge in row.in_edges:
+        if not edge.parts:
+            out.append(ReadTerm(
+                int(edge.index), value_of(edge.fanout),
+                value_of(edge.width), value_of(edge.elements),
+                edge.spanned, edge.headless_store, edge.dtype))
+            continue
+        out.extend(
+            ReadTerm(
+                int(edge.index), value_of(edge.fanout),
+                value_of(part.width), value_of(part.elements),
+                edge.spanned, edge.headless_store, part.dtype,
+                part.lineage.part_index, part.format)
+            for part in edge.parts)
+    return tuple(out)
 
 
 class WriteTerm(NamedTuple):
@@ -912,7 +936,10 @@ def _access_row(row: _TrafficRow, rank: Optional[_TrafficRow], *,
     # declared input, else the activation width.
     first = next((edge for edge in row.in_edges if edge.index >= 0), None)
     if first is not None:
-        in_dt_display = value_of(first.width)
+        # A composite row has no one element width. Its per-part terms are
+        # the public display record; zero is the explicit "no scalar dtype"
+        # marker rather than a silently chosen first-part width.
+        in_dt_display = 0.0 if first.parts else value_of(first.width)
     else:
         in_override = declared_input(row.node)
         in_dt_display = (in_override.width if in_override is not None

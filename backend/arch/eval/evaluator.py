@@ -2431,8 +2431,6 @@ class Evaluator:
                 lengths.append(carried[index].kv_length)
             else:
                 lengths.append(None)
-        if not any(length is not None for length in lengths):
-            return None
         missing = [index for index, length in enumerate(lengths)
                    if length is None]
         if missing:

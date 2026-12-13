@@ -1340,17 +1340,16 @@ def _split_context(elements: Extent, coverage: ContextCoverage,
                    ) -> Optional[_ContextSplit]:
     """Split a reader's actual elements by declared sequence-branch rows.
 
-    Only a disjoint cache/live union takes this path: its branch row counts
-    add, so `rows / Σrows` is the one declared share of every non-row axis,
-    and its live share cannot be guessed or allowed to fall back to a whole
-    cache law. Every other coverage keeps the whole-edge rule — in particular
-    an all-cache positional union, whose seeds are each read at their own law
-    whether or not `KVLength` states each branch separately. A co-positional
-    feature join likewise keeps the whole-edge rule: its branches own
-    different channels of the same rows, not different positions, and the
-    reader reads each of their seeds.
+    A disjoint cache/live union takes this path because its branch row counts
+    add and its live share cannot be guessed or allowed to fall back to a
+    whole cache law. A feature row takes it as well, whether cached, live, or
+    mixed: the edge must expose one record per part rather than collapse the
+    row to one dtype-wide tensor. Ordinary all-cache positional unions keep
+    the whole-edge rule, with each seed read at its own law.
     """
-    if not coverage.mixed:
+    feature_row = any(
+        len(branch.parts) > 1 for branch in coverage.branches)
+    if not coverage.mixed and not feature_row:
         return None
     if any(branch.rows is None for branch in coverage.branches):
         raise ValueError(
@@ -2473,24 +2472,32 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
         if covered is None and landed is not None \
                 and landed.uid in context_srcs:
             covered = landed
-        # A pure live-only (`step_kv`) context stream has no persistent cache
-        # seed (`coverage.seeds` is empty, declared `FrozenSet[int]`): it is
-        # neither a mixed cache+live union nor a cache-backed stream, so it
-        # must stay on the normal activation-read path rather than entering
-        # cache replacement.
-        if covered is not None and context_srcs[covered.uid].seeds:
+        # A feature row enters the part-aware settlement even when every part
+        # is live: it is still not one dtype-wide tensor. A pure scalar live
+        # context (`step_kv`) has no parts and stays on the normal activation
+        # path rather than entering cache replacement.
+        feature_coverage = any(
+            len(branch.parts) > 1
+            for branch in context_srcs[covered.uid].branches
+        ) if covered is not None else False
+        if covered is not None and (
+                context_srcs[covered.uid].seeds or feature_coverage):
             coverage = context_srcs[covered.uid]
             split = _split_context(elements, coverage)
             frame_divisor = _cache_view_frame_divisor(
                 src, cache_view_frame_divisor,
                 cached_uids=cached_uids, edges=edges)
-            if split is not None and all(
+            needs_fresh_rows = split is not None and (
+                coverage.mixed
+                or any(part.branch.seeds for part in split.parts))
+            if split is not None and (needs_fresh_rows is False or all(
                     _branch_fresh_rows(part.branch, program, shapes,
                                        frame_divisor) is not None
-                    for part in split.parts):
-                # A mixed sequence union is settled branch by branch. A live
-                # branch has no seed and stays activation for the rows its
-                # `KVLength` declares. A cache branch at a
+                    for part in split.parts)):
+                # A mixed or feature-row context is settled branch by branch
+                # and part by part. A live branch has no seed and stays
+                # activation for the rows its `KVLength` declares. A cache
+                # branch at a
                 # true consumer is replaced by the cache law. At a join inside
                 # the coverage it keeps this step's fresh producer rows, so a
                 # mixed union bills its cache suffix once as an activation and
@@ -2513,8 +2520,9 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                 gathering = gathered is not None and any(
                     seed in gathered for seed in split.seeds)
                 for part in split.parts:
-                    fresh_rows = _branch_fresh_rows(
+                    fresh_rows = (_branch_fresh_rows(
                         part.branch, program, shapes, frame_divisor)
+                        if needs_fresh_rows is True else None)
                     reads_cache_branch = bool(part.branch.seeds)
                     cache_reads = (_always if gathering and reads_cache_branch
                                    else sp.Lt)
@@ -2582,9 +2590,10 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                     producer=None if src is None else src.uid,
                     port=(refs[index].port if index < len(refs) else ""),
                     elements=taken, width=branch_width,
-                    dtype=(feature_records[0].dtype
-                           if feature_records and feature_records[0].dtype
-                           else branch.dtype),
+                    # A composite row has no one element dtype. The scalar
+                    # width below is a derived compatibility value only; the
+                    # authoritative public record is `parts`.
+                    dtype=None if feature_records else branch.dtype,
                     inner=(dims[-1] if dims else None),
                     index=index, fanout=divided_by,
                     headless_store=headless_store,
@@ -2750,10 +2759,10 @@ class _EdgeRead:
     port: str
     elements: Extent
     width: float
-    #: The dtype `width` is the bytes of (`Written.dtype`): the name the
-    #: measurement key states for this operand, so the key and the bill read
-    #: one declaration (`Traffic.operand_dtype`).
-    dtype: str
+    #: The dtype `width` is the bytes of (`Written.dtype`), or None for a
+    #: composite row: heterogeneous parts have no one dtype, and their
+    #: authoritative records are `parts`.
+    dtype: Optional[str]
     inner: Any
     #: Which input of the reader (`Shape.ins` position); -1 for the reader's
     #: own output, read back by an in-place update.
