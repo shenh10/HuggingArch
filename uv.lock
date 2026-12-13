@@ -548,7 +548,7 @@ requires-dist = [
     { name = "ruff", marker = "extra == 'dev'" },
     { name = "sympy" },
     { name = "torch", specifier = ">=2.0.0" },
-    { name = "transformers", specifier = ">=5.27.0" },
+    { name = "transformers", specifier = ">=5.27.1" },
     { name = "uv", marker = "extra == 'bench'", specifier = ">=0.5" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.24.0" },
 ]
