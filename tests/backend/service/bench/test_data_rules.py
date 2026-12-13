@@ -105,6 +105,39 @@ def test_the_legacy_migration_is_idempotent_and_removes_refused_shared_rows(
     assert len(lake.read("SELECT id FROM lake.measurements")) == 1
 
 
+def test_c375c206bbcd7050_migration_removes_retired_split_gain_op_and_is_idempotent(
+        lake, make_rows, new_owner):
+    retired_op = "fused_qk_rmsnorm_rope_gate_split_gain"
+    rows = make_rows(2)
+    rows[0]["op"] = retired_op
+    store.upload(lake, owner=new_owner(), upload_id=str(uuid.uuid4()),
+                 run_id="r", label=None, rows=rows,
+                 status="shared")
+    store.set_meta(lake, data_rules="c375c206bbcd7050")
+    rows_now = lake.read("SELECT id, op FROM lake.measurements")
+    kept_id = next(row["id"] for row in rows_now if row["op"] != retired_op)
+
+    result = data_rules.migrate(lake)
+    meta = store.meta(lake)
+    assert result.version == data_rules.registered_version()
+    assert meta["data_rules"] == data_rules.registered_version()
+    assert json.loads(meta["data_rules_migration"]) == result.report()
+    assert (result.rekeyed_rows, result.env_rekeyed_rows,
+            result.dropped_shared_rows) == (0, 0, 1)
+    assert sum(result.reasons.values()) == 1
+    assert any(retired_op in reason for reason in result.reasons)
+    kept = lake.read("SELECT id, op FROM lake.measurements ORDER BY id")
+    assert [(row["id"], row["op"]) for row in kept] == [(kept_id, rows[1]["op"])]
+    assert lake.read("SELECT count(*) AS n FROM lake.batches")[0]["n"] == 1
+
+    again = data_rules.migrate(lake)
+    assert again.version == data_rules.registered_version()
+    assert (again.rekeyed_rows, again.env_rekeyed_rows,
+            again.dropped_shared_rows) == (0, 0, 0)
+    assert not again.reasons
+    assert [row["id"] for row in lake.read("SELECT id FROM lake.measurements")] == [kept_id]
+
+
 def test_a_current_lake_is_not_rewritten(lake):
     data_rules.initialize(lake)
     before = lake.read("SELECT * FROM lake.measurements")
