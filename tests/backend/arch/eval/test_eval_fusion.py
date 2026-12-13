@@ -35,7 +35,7 @@ from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import DECODE, Deployment
 from backend.arch.eval import traffic
 from backend.arch.eval import dim as dim_mod
-from tests.snapshots import shared_program, shared_walk
+from tests.snapshots import own_walk, shared_program, shared_walk
 from backend.inference.framework_bindings import (
     CardEnvironment, ServingDeployment, get_binding)
 from backend.inference.fusion_plans import FUSION_SCHEMES
@@ -2029,8 +2029,10 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                "hidden_size": 256, "vocab_size": 1024, "num_hidden_layers": 2,
                "torch_dtype": "bfloat16"}
         resolved = SpecLoader().resolve(spec, cfg)
-        analysis = Deployment(Program.of(resolved)).at(
-            batch=1, input_tokens=16).analyze()
+        analysis = own_walk(
+            Deployment(Program.of(resolved)).at(batch=1, input_tokens=16),
+            why="inline synthetic negative-boundary ArchSpec, not a shared corpus snapshot",
+        )
         fused, _ = Framework.of(
             get_binding("vllm").deployed(ServingDeployment.at(activation_dtype="BF16")),
             FUSION_SCHEMES, _card("H100-SXM"),

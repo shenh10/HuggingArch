@@ -359,7 +359,7 @@ def _rmsnorm_one_plus_contract(shapes: Sequence[Sequence[Any]],
     dim = value_of(dims["dim"])
     if isinstance(gs, bool):
         return f"`rmsnorm_one_plus` requires positive integer `group_size`, got {gs!r}"
-    gt = sp.sympify(sp.Gt(gs, 0))
+    gt = sp.Gt(gs, 0)
     if gt is sp.false:
         return f"`rmsnorm_one_plus` requires `group_size` > 0, got group_size={gs}"
     if gt is not sp.true:
@@ -368,7 +368,7 @@ def _rmsnorm_one_plus_contract(shapes: Sequence[Sequence[Any]],
             declaration="dims.group_size",
             fix="set `group_size` to a positive divisor of `dim`, or omit it for ungrouped RMSNorm",
         ))
-    whole = sp.sympify(sp.Eq(sp.Mod(gs, 1), 0))
+    whole = sp.Eq(sp.Mod(gs, 1), 0)
     if whole is sp.false:
         return f"`rmsnorm_one_plus` requires integer `group_size`, got group_size={gs}"
     if whole is not sp.true:
@@ -377,7 +377,7 @@ def _rmsnorm_one_plus_contract(shapes: Sequence[Sequence[Any]],
             declaration="dims.group_size",
             fix="set `group_size` to a positive integer divisor of `dim`",
         ))
-    div = sp.sympify(sp.Eq(sp.Mod(dim, gs), 0))
+    div = sp.Eq(sp.Mod(dim, gs), 0)
     if div is sp.false:
         return (f"`rmsnorm_one_plus` requires `dim` ({dim}) to be divisible "
                 f"by `group_size` ({gs})")

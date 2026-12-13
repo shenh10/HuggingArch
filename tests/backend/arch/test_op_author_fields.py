@@ -28,12 +28,14 @@ def test_the_lookup_table_is_the_embedding():
                        "hash_route": (0, 1)}
 
 
-def test_tp_axis_placement_is_the_six_weight_ops_the_demotion_covered():
+def test_tp_axis_placement_is_the_seven_weight_ops_the_demotion_covered():
     # The extension of the name list `sharding.leaf_class` used to consult:
     # the vocab-parallel table and the bare parameters stay out. `conv2d`
-    # joins as the vision downsampler's weight-bearing op (like conv1d).
+    # joins as the vision downsampler's weight-bearing op (like conv1d), and
+    # `rmsnorm_one_plus` joins as the zero-centered RMSNorm variant (like rmsnorm).
     assert _ops_where(lambda s: s.tp_axis_placement) == {
-        "linear", "rmsnorm", "layernorm", "conv1d", "conv2d", "per_head_linear"}
+        "linear", "rmsnorm", "rmsnorm_one_plus", "layernorm",
+        "conv1d", "conv2d", "per_head_linear"}
     assert all(OP_REGISTRY[n].has_weight() for n in _ops_where(lambda s: s.tp_axis_placement))
 
 
@@ -56,8 +58,10 @@ def test_collective_effects_are_declared_on_the_collectives():
 
 def test_labels_cover_what_the_render_table_used_to_spell():
     labels = op_labels()
-    assert labels["rmsnorm"] == "RMSNorm" and labels["attention_score"] == "Q @ K^T"
-    assert set(labels) == {"rmsnorm", "layernorm", "embedding", "linear", "add", "mul", "rope",
+    assert (labels["rmsnorm"] == "RMSNorm"
+            and labels["rmsnorm_one_plus"] == "RMSNorm (1+γ)"
+            and labels["attention_score"] == "Q @ K^T")
+    assert set(labels) == {"rmsnorm", "rmsnorm_one_plus", "layernorm", "embedding", "linear", "add", "mul", "rope",
                            "rope_emb", "rope_emb_inverse", "mrope", "rope_2d", "xdrope", "hash_embedding", "softmax", "attention_score", "attention_apply",
                            "hadamard_transform", "indexer_logits", "dsa_topk_mask",
                            "dsa_attention_score",
