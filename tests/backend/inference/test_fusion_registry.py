@@ -274,6 +274,37 @@ class TestShippedBindingsLoad(unittest.TestCase):
         self.assertEqual(get_binding("vllm").audited_at.label("vllm"),
                          f"vllm (audited at {get_binding('vllm').audited_at.tag})")
 
+    def test_a_card_off_the_audited_platform_runs_no_kernel_of_the_file(self):
+        """Every binding states the platforms its audited release dispatches
+        on (`devices:`), and that statement reaches every condition in the
+        file — including the entries that ask nothing of a card.
+
+        A card outside those platforms takes no entry of that binding and is
+        priced on the naive graph. The scope refuses a card that SAYS it is
+        another platform, which is not the same card as the undescribed GPU:
+        an entry asking nothing of a card still fires there, as the cardless
+        views read it.
+        """
+        devices = {gpu.device for gpu in load_gpu_specs()}
+        self.assertGreater(len(devices), 1,
+                           "the sheet has no second platform to test")
+        for name, binding in FRAMEWORK_BINDINGS.items():
+            off = tuple(sorted(devices - set(binding.devices)))
+            self.assertTrue(off, f"{name} declares no platform")
+            for where, when in _every_condition(binding):
+                self.assertEqual(when.refused_devices, off,
+                                 f"{name}: {where}")
+                for gpu in load_gpu_specs():
+                    if gpu.device not in binding.devices:
+                        self.assertFalse(
+                            Answers(CardEnvironment.of(gpu)).decide(
+                                when.card_predicate()),
+                            f"{name}: {where} holds on {gpu.sku}")
+                if not _card_keys(when):
+                    self.assertTrue(
+                        Answers(UNKNOWN_CARD).decide(when.card_predicate()),
+                        f"{name}: {where} lost the cardless build")
+
     def test_deepinfer_binds_only_boundaries_it_really_runs(self):
         """DeepInfer is a one-model runtime: its binding names the V4.1
         launch boundaries that have exact plans, fixes the cache at 128
@@ -982,10 +1013,11 @@ class TestLoaderNegativeCases(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write(self, fname: str, content: str):
-        # Every fixture declares the paged-KV page and the scan chunk,
-        # because the loader requires both (each is part of a measurement
-        # key, so it is declared and never defaulted). These cases are about
-        # the OTHER rejections, so both are present and valid in each.
+        # Every fixture declares the paged-KV page, the scan chunk and the
+        # audited platform, because the loader requires all three (each is
+        # part of what a measurement measured, or of which cards the file's
+        # kernels exist on, so none is defaulted). These cases are about the
+        # OTHER rejections, so all three are present and valid in each.
         if "kv_block_size" not in content:
             content = content.replace("op_implementations:",
                                       "kv_block_size: 16\nop_implementations:")
@@ -1243,10 +1275,11 @@ class TestBindingLoaderNegativeCases(unittest.TestCase):
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     def _write(self, fname: str, content: str):
-        # Every fixture declares the paged-KV page and the scan chunk,
-        # because the loader requires both (each is part of a measurement
-        # key, so it is declared and never defaulted). These cases are about
-        # the OTHER rejections, so both are present and valid in each.
+        # Every fixture declares the paged-KV page, the scan chunk and the
+        # audited platform, because the loader requires all three (each is
+        # part of what a measurement measured, or of which cards the file's
+        # kernels exist on, so none is defaulted). These cases are about the
+        # OTHER rejections, so all three are present and valid in each.
         if "kv_block_size" not in content:
             content = content.replace("op_implementations:",
                                       "kv_block_size: 16\nop_implementations:")
@@ -1875,6 +1908,31 @@ class TestAnEstimateConsumesItsFusions(unittest.TestCase):
         (result,) = finish_estimates(
             [estimate_pending(avg_input_tokens=1024, **env)])
         self.assertTrue(result)
+
+
+def _card_keys(when):
+    """Whether the condition asks a card anything of its own — the keys an
+    author writes (`DispatchCondition.CARD_KEYS`), not the platform scope
+    the file stamps on every condition."""
+    return (when.device or when.min_compute_capability is not None
+            or when.below_compute_capability is not None)
+
+
+def _every_condition(binding):
+    """Every `when:` the binding holds, with where it came from: the four
+    places a binding states conditions (`op_implementations`,
+    `precision_launches`, `edge_dtypes`, `kernel_dispatches`), read off the
+    parsed structure so a fifth is covered the day it is added."""
+    for field in dataclasses.fields(binding):
+        value = getattr(binding, field.name)
+        entries = (value if isinstance(value, tuple) else ())
+        for entry in entries:
+            entry = entry[1] if isinstance(entry, tuple) else entry
+            if not (dataclasses.is_dataclass(entry) and any(
+                    f.name == "whens" for f in dataclasses.fields(entry))):
+                continue
+            for when in entry.whens:
+                yield f"{field.name}: {entry}", when
 
 
 def _card(sku):

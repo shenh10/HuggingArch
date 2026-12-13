@@ -40,9 +40,15 @@ audited_at:
   tag: v0.32.0
   commit: 5df63a7203cdb9328d824a27b682e77c7b9928be
 
-# The devices vLLM runs on (`gpu_specs.csv` `device`). A deployment on any
-# other device is refused (`FrameworkBinding.deployed`); per-entry
-# `when: device` only narrows inside this list.
+# The platforms the audited release dispatches these kernels on. vLLM
+# upstream's fused kernels and the Triton recurrences it imports were read
+# on CUDA, and nobody read another platform's dispatch here. Declared once
+# and scoping every `when:` below (`_on_audited_devices`): a card that says
+# it is some other platform runs NO entry of this file, including the
+# entries whose source checks no platform and so state no `device:`
+# themselves. An undescribed GPU is not such a card and is unaffected. A
+# platform vLLM serves through another backend (vllm-ascend) is a binding
+# of its own, audited on its own source.
 devices: [cuda]
 
 # Each entry: a fused-op concept (`fusion_plans/`) vLLM runs as one launch,

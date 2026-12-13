@@ -88,22 +88,27 @@ class TestGPUSpecsBandwidthLanes(unittest.TestCase):
 
     def test_every_sku_declares_its_device(self):
         """A framework's dispatch can be platform-gated (sglang's `_is_cuda`),
-        and a framework runs on the devices its binding declares; the SKU
-        sheet says which platform each card is, not its arch name, and every
-        card is a device some shipped framework runs on."""
+        and a framework runs on the devices its binding declares. The SKU
+        sheet says which platform each card is, not its arch name; a non-CUDA
+        row is the case the column exists for, and every card is a device
+        some shipped framework runs on."""
         from backend.inference.framework_bindings import FRAMEWORK_BINDINGS
         from backend.inference.gpu_specs import load_gpu_specs
         served = {d for b in FRAMEWORK_BINDINGS.values() for d in b.devices}
         for gpu in load_gpu_specs():
+            self.assertTrue(gpu.device, gpu.sku)
+            self.assertEqual(gpu.device, gpu.device.lower(), gpu.sku)
             self.assertIn(gpu.device, served, gpu.sku)
         self.assertEqual(get_gpu("H100-SXM").device, "cuda")
         self.assertEqual(get_gpu("Ascend-910C-A3").device, "npu")
+        self.assertEqual(get_gpu("Ascend-950DT").device, "npu")
 
     def test_every_cuda_sku_states_its_compute_capability(self):
         """A framework selects some kernels by compute capability (vLLM's
         FlashInfer MXFP8 linears: `has_device_capability(100)`); a binding's
         `when.min_compute_capability` reads it off the sheet, so every CUDA SKU
-        states one, as `major.minor`."""
+        states one, as `major.minor`. It is CUDA's fact, so a row of another
+        platform states none — there is no capability to read."""
         from backend.inference.gpu_specs import load_gpu_specs
         for gpu in load_gpu_specs():
             if gpu.device != "cuda":
