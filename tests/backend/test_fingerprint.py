@@ -130,7 +130,18 @@ def test_a_plan_only_a_router_matches_moves_only_routed_models(engine):
                 "")
     engine.edit("inference/fusion_plans/moe_fused_gate.yaml",
                 "output: topk_scale.out", "output: topk_norm.out")
-    assert _moved(before, engine.versions()) == {DEEPSEEK, KIMI}
+    grouped = engine.versions()
+    assert _moved(before, grouped) == {DEEPSEEK}
+    # Kimi-K2 has one expert group, so `router_noaux_tc` prunes the group
+    # stage and reads the ungrouped sigmoid plan. DeepSeek still holds every
+    # op that plan names, so the conservative footprint admits it too; Qwen,
+    # with no router, does not.
+    engine.edit("inference/fusion_plans/moe_topk_sigmoid.yaml",
+                "    scale:  { op: scale_const,       inputs: [norm.out], optional: true }\n",
+                "")
+    engine.edit("inference/fusion_plans/moe_topk_sigmoid.yaml",
+                "output: scale.out", "output: norm.out")
+    assert _moved(grouped, engine.versions()) == {DEEPSEEK, KIMI}
 
 
 def test_a_binding_entry_edit_moves_only_the_models_its_plan_matches(engine):
@@ -138,7 +149,12 @@ def test_a_binding_entry_edit_moves_only_the_models_its_plan_matches(engine):
     engine.edit("inference/framework_bindings/vllm.yaml",
                 "source_anchor: \"vllm._custom_ops.grouped_topk",
                 "source_anchor: \"vllm grouped_topk")
-    assert _moved(before, engine.versions()) == {DEEPSEEK, KIMI}
+    grouped = engine.versions()
+    assert _moved(before, grouped) == {DEEPSEEK}
+    engine.edit("inference/framework_bindings/vllm.yaml",
+                "source_anchor: \"vllm.model_executor.layers.fused_moe.router.fused_topk_bias_router.fused_topk_bias",
+                "source_anchor: \"vllm fused_topk_bias")
+    assert _moved(grouped, engine.versions()) == {DEEPSEEK, KIMI}
 
 
 def test_shared_data_and_code_edits_move_every_model(engine):

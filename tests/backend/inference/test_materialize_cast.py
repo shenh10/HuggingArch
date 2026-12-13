@@ -1135,7 +1135,7 @@ def test_one_rotation_on_the_key_write_and_one_on_the_query():
     rotations = _rotations(serving)
     # Per DSA layer template (the backbone's and the MTP head's): one on
     # the edge into the store marker of the cached pooled key, one on the
-    # score's query operand.
+    # unscaled score's query operand.
     by_template: Dict[Any, list] = {}
     for site in rotations:
         consumer = pre.by_uid(site.consumer)
@@ -1153,7 +1153,7 @@ def test_one_rotation_on_the_key_write_and_one_on_the_query():
             assert read.inputs_obj[0].src is node
     assert len(by_template) == 2, by_template
     for got in by_template.values():
-        assert sorted(got) == [("attention_score", 0),
+        assert sorted(got) == [("attention_score_unscaled", 0),
                                ("token_pool_compressor", 0)], got
     # The key side rotates what the pool computed, the query side what the
     # query projection's head split handed the score.

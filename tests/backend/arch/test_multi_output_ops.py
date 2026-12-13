@@ -754,7 +754,7 @@ class TestCustomOpSpecExtensions(unittest.TestCase):
             "splitter": GraphNode(
                 op="my_split",
                 inputs=["x"],
-                dims={"in": "d_model"},
+                dims={"d_model": "d_model"},
             ),
             "consumer": GraphNode(
                 op="add",
