@@ -876,12 +876,10 @@ class TestSweepRobustness(unittest.TestCase):
             ps._estimate_layout(payload)
 
     def test_a_layout_walks_once_per_answer_to_its_card_decisions(self):
-        """`_estimate_layout` over the theoretical series prepares once and
+        """`_estimate_layout` over the default series prepares once and
         walks once per answer to the card decisions a walk records: a BF16
-        Llama asks every CUDA card only for its BF16 column, so those cards
-        share one walk; a card of another platform answers the binding's
-        device scope otherwise and walks its own — once per answer, not once
-        per card, nor per environment.
+        Llama, whose walk asks every card only for its BF16 column, walks
+        once for the whole series — not once per card, nor per environment.
 
         Counting the walks is the check that survives numbers that come out
         alike: a series walked per card again would show up here."""
@@ -889,7 +887,7 @@ class TestSweepRobustness(unittest.TestCase):
         import backend.inference.parallel_sweep as ps
         from backend.inference.gpu_specs import get_gpu
 
-        series = list(ps.default_sweep_gpus(fb.THEORY))
+        series = list(ps.default_sweep_gpus())
         prepared, walked = [], []
         real_prep, real_pending = ps._capacity_preparation, cap._capacity_pending
 
@@ -908,7 +906,6 @@ class TestSweepRobustness(unittest.TestCase):
             "gpu_skus": series, "contexts": [1024, 4096],
             "avg_output_tokens": 128, "parallel": ParallelConfig(),
             "num_gpus": 1, "selection_mode": "theoretical_only",
-            "framework": fb.THEORY,
         }
         with mock.patch.object(ps, "_capacity_preparation", spy_prep), \
                 mock.patch.object(cap, "_capacity_pending", spy_pending):
