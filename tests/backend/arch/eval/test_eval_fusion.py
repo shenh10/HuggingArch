@@ -2419,6 +2419,107 @@ class TestFusedKernelCarriesItsConstants(unittest.TestCase):
                                        {"clamp_limit": 7.5})),
                          {"situ_beta": 4.0})
 
+    def test_hy4_preview_fuses_clamped_swiglu_with_bound_limit(self):
+        fused, consts = self._fused_consts("tencent__Hy4-preview")
+        gates = [n for n in fused.nodes()
+                 if isinstance(n, FusedNode) and n.op == "silu_and_mul_with_clamp"]
+        self.assertTrue(gates, "no clamped SwiGLU fused in Hy4-preview")
+        for node in gates:
+            self.assertEqual(consts.values.get(node.uid), {"clamp_limit": 10.0})
+
+    def test_silu_and_mul_with_clamp_requires_clamp_max_on_gate_and_clamp_on_up(self):
+        """`silu_and_mul_with_clamp` matches ONLY upper-only `clamp_max` on the
+        gate branch paired with two-sided `clamp` on the up branch. Reverting
+        gate to two-sided `clamp` (or up to one-sided `clamp_max`) must NOT
+        match the fused kernel."""
+        from backend.arch.loader import ResolvedSpec
+        from backend.arch.schema import ArchSpec, BlockGraph, GraphNode, ModelLayer
+
+        def _fuse_ops(gate_op: str, up_op: str):
+            blk = BlockGraph(
+                inputs=["x"],
+                graph={
+                    "gate_proj": GraphNode(
+                        op="linear", inputs=["x"],
+                        dims={"in": "d_model", "out": "d_ffn"},
+                        weight_axes=[{"replicated": True}, {"replicated": True}],
+                    ),
+                    "up_proj": GraphNode(
+                        op="linear", inputs=["x"],
+                        dims={"in": "d_model", "out": "d_ffn"},
+                        weight_axes=[{"replicated": True}, {"replicated": True}],
+                    ),
+                    "gate_clamp": GraphNode(
+                        op=gate_op, inputs=["gate_proj"], dims={"dim": "d_ffn"},
+                    ),
+                    "up_clamp": GraphNode(
+                        op=up_op, inputs=["up_proj"], dims={"dim": "d_ffn"},
+                    ),
+                    "silu": GraphNode(
+                        op="silu", inputs=["gate_clamp"], dims={"dim": "d_ffn"},
+                    ),
+                    "mul": GraphNode(
+                        op="mul", inputs=["silu", "up_clamp"], dims={"dim": "d_ffn"},
+                    ),
+                    "down_proj": GraphNode(
+                        op="linear", inputs=["mul"],
+                        dims={"in": "d_ffn", "out": "d_model"},
+                        weight_axes=[{"replicated": True}, {"replicated": True}],
+                    ),
+                },
+                outputs=["down_proj"],
+            )
+            spec = ArchSpec(
+                name="clamp_fusion_cf",
+                dims={"d_model": "config.hidden_size", "d_ffn": "config.intermediate_size",
+                      "n_vocab": "config.vocab_size", "clamp_limit": "config.swiglu_limit"},
+                model_inputs={"input_ids": {"kind": "tokens"}},
+                model=[
+                    ModelLayer(name="embed", op="embedding", inputs=["input_ids"],
+                               boundary_role="input_embedding",
+                               dims={"n_vocab": "n_vocab", "d_model": "d_model"},
+                               weight_axes=[{"replicated": True}, {"replicated": True}]),
+                    ModelLayer(name="mlp", template="blk", inputs=["embed"]),
+                    ModelLayer(name="head", op="linear", inputs=["mlp"],
+                               boundary_role="output_head",
+                               dims={"in": "d_model", "out": "n_vocab"},
+                               weight_axes=[{"replicated": True}, {"replicated": True}]),
+                ],
+                blocks={"blk": blk},
+            )
+            cfg = {"hidden_size": 32, "intermediate_size": 64, "vocab_size": 64,
+                   "swiglu_limit": 10.0, "torch_dtype": "bfloat16"}
+            resolved = ResolvedSpec(
+                spec, {"d_model": 32, "d_ffn": 64, "n_vocab": 64, "clamp_limit": 10.0},
+                cfg, {},
+            )
+            analysis = Deployment(Program.of(resolved)).at(batch=1, input_tokens=8).analyze()
+            fused, rewrite = _framework("vllm").rewrite(analysis.program, analysis)
+            rebased = rebase_analysis(analysis, fused, rewrite)
+            return (
+                [n for n in fused.nodes() if not n.children],
+                rebased.consts,
+                sum(int(c.flops) for n in analysis.program.nodes() if not n.children
+                    for c in (analysis.cost.values.get(n.uid),) if c is not None),
+                sum(int(c.flops) for n in fused.nodes() if not n.children
+                    for c in (rebased.cost.values.get(n.uid),) if c is not None),
+            )
+
+        # Positive: clamp_max on gate + clamp on up fuses cleanly with 0 FLOP drift.
+        leaves_ok, consts_ok, pre_flops, post_flops = _fuse_ops("clamp_max", "clamp")
+        fused_nodes = [n for n in leaves_ok if n.op == "silu_and_mul_with_clamp"]
+        self.assertEqual(len(fused_nodes), 1)
+        self.assertEqual(consts_ok.values.get(fused_nodes[0].uid), {"clamp_limit": 10.0})
+        self.assertEqual(pre_flops, post_flops)
+
+        # Counterfactual 1: two-sided `clamp` on gate MUST NOT match.
+        leaves_both_two, _, _, _ = _fuse_ops("clamp", "clamp")
+        self.assertFalse(any(n.op == "silu_and_mul_with_clamp" for n in leaves_both_two))
+
+        # Counterfactual 2: one-sided `clamp_max` on up MUST NOT match.
+        leaves_both_one, _, _, _ = _fuse_ops("clamp_max", "clamp_max")
+        self.assertFalse(any(n.op == "silu_and_mul_with_clamp" for n in leaves_both_one))
+
 
 class TestTheDispatchZoneSplitsOneActivation(unittest.TestCase):
     """`routed` reads the topology: one act-and-mul pattern inside the

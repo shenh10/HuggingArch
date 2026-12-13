@@ -576,6 +576,55 @@ model:
         self.assertIn("swa_cache_unbounded", kinds)
         self.assertIn("windowing_declared_but_unmodelled", kinds)
 
+    def test_unbound_op_const_gate_catches_missing_clamp_limit(self):
+        """Every leaf whose op declares `OpSpec.consts` (`clamp`, `clamp_max`,
+        `situ`, ...) must receive a finite numeric binding in its frame.
+        Dropping `clamp_limit` on Hy4-preview or `vision_config.swiglu_limit` on
+        GLM-5.3-Flash must be refused by `run_axiom_checks`."""
+        # Positive: Hy4-preview binds `clamp_limit: config.swiglu_limit` (10.0).
+        hy4_cfg = snapshot_config("tencent/Hy4-preview")
+        r_hy4 = shared_loader().match(hy4_cfg, model_id="tencent/Hy4-preview")
+        self.assertEqual(run_axiom_checks("tencent/Hy4-preview", r_hy4), [])
+
+        # Counterfactual 1: drop `clamp_limit` from Hy4-preview's bound dims ->
+        # BOTH `clamp_max` and `clamp` fail `unbound_op_const`.
+        from backend.arch.loader import ResolvedSpec
+
+        hy4_cfg_no_limit = {k: v for k, v in hy4_cfg.items() if k != "swiglu_limit"}
+        r_hy4_unbound = shared_loader().match(hy4_cfg_no_limit, model_id="tencent/Hy4-preview")
+        findings = run_axiom_checks("tencent/Hy4-preview", r_hy4_unbound)
+        unbound = [f for f in findings if f.kind == "unbound_op_const"]
+        self.assertEqual({f.op for f in unbound}, {"clamp_max", "clamp"})
+        self.assertTrue(all("clamp_limit" in f.detail for f in unbound))
+
+        # Counterfactual 2: non-finite constant (`inf`) is refused too.
+        r_hy4_inf = ResolvedSpec(
+            r_hy4.spec,
+            {**r_hy4.dim_values, "clamp_limit": float("inf")},
+            r_hy4.config,
+            r_hy4.view_values,
+            declared_by=r_hy4.declared_by,
+            checkpoint=r_hy4.checkpoint,
+        )
+        inf_findings = [
+            f for f in run_axiom_checks("tencent/Hy4-preview", r_hy4_inf)
+            if f.kind == "unbound_op_const"
+        ]
+        self.assertEqual({f.op for f in inf_findings}, {"clamp_max", "clamp"})
+
+        # Counterfactual 3: encoder-scoped clamp (GLM-5.3-Flash vision tower)
+        # with unpublished `vision_config.swiglu_limit` is refused too.
+        glm_cfg = snapshot_config("zai-org/GLM-5.3-Flash")
+        r_glm_ok = shared_loader().match(glm_cfg, model_id="zai-org/GLM-5.3-Flash")
+        self.assertEqual(run_axiom_checks("zai-org/GLM-5.3-Flash", r_glm_ok), [])
+        del glm_cfg["vision_config"]["swiglu_limit"]
+        r_glm_unbound = shared_loader().match(glm_cfg, model_id="zai-org/GLM-5.3-Flash")
+        glm_unbound = [
+            f for f in run_axiom_checks("zai-org/GLM-5.3-Flash", r_glm_unbound)
+            if f.kind == "unbound_op_const"
+        ]
+        self.assertEqual({f.op for f in glm_unbound}, {"clamp_max", "clamp"})
+
 
 if __name__ == "__main__":
     unittest.main()

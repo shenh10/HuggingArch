@@ -28,7 +28,7 @@ description: "SwiGLU FFN with clamped pre-activations: min(gate_proj, limit) →
 graph:
   gate_proj:  { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ placement_by_symbol: { d_ffn: { world: dense_ffn, parts: d_ffn, fit: exact }, d_ffn_expert: { world: moe_expert, parts: d_ffn, fit: exact }, d_ffn_shared: { world: dense_ffn, parts: d_ffn, fit: exact } } }, { replicated: true }] }
   up_proj:    { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ placement_by_symbol: { d_ffn: { world: dense_ffn, parts: d_ffn, fit: exact }, d_ffn_expert: { world: moe_expert, parts: d_ffn, fit: exact }, d_ffn_shared: { world: dense_ffn, parts: d_ffn, fit: exact } } }, { replicated: true }] }
-  gate_clamp: { op: clamp, in: gate_proj, dim: d_ffn, formula: "y = min(gate_proj, clamp_limit)" }
+  gate_clamp: { op: clamp_max, in: gate_proj, dim: d_ffn, formula: "y = min(gate_proj, clamp_limit)" }
   up_clamp:   { op: clamp, in: up_proj, dim: d_ffn, formula: "y = min(max(up_proj, −clamp_limit), clamp_limit)" }
   silu:       { op: silu, in: gate_clamp, dim: d_ffn }
   gate_mul:   { op: mul, in: [silu, up_clamp], dim: d_ffn }

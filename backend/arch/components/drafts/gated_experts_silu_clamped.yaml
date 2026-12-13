@@ -25,7 +25,7 @@ graph:
   gate_proj:  { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }
   up_proj:    { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }
   silu:       { op: silu, in: gate_proj, dim: d_ffn }
-  silu_clamp: { op: clamp, in: silu, dim: d_ffn, formula: "y = min(silu(gate_proj · x), clamp_limit)   (one-sided: silu already bounds from below, model.py:1881-1886)" }
+  silu_clamp: { op: clamp_max, in: silu, dim: d_ffn, formula: "y = min(silu(gate_proj · x), clamp_limit)   (one-sided: silu already bounds from below, model.py:1881-1886)" }
   up_clamp:   { op: clamp, in: up_proj, dim: d_ffn, formula: "y = min(max(up_proj · x, −clamp_limit), clamp_limit)" }
   gate_mul:   { op: mul, in: [silu_clamp, up_clamp], dim: d_ffn }
   down_proj:  { op: linear, in: gate_mul, dims: { in: d_ffn, out: d_model }, shape: [n_expert_copies, d_model, d_ffn], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { world: moe_expert, parts: d_ffn, fit: exact }] }

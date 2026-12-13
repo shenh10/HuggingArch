@@ -23,7 +23,7 @@ fused_op: silu_and_mul_with_clamp
 
 naive_pattern:
   nodes:
-    gate_clamp: { op: clamp, inputs: [external.gate] }
+    gate_clamp: { op: clamp_max, inputs: [external.gate] }
     up_clamp:   { op: clamp, inputs: [external.up] }
     silu:       { op: silu,  inputs: [gate_clamp.out] }
     mul:        { op: mul,   inputs: [silu.out, up_clamp.out] }

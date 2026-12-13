@@ -52,7 +52,7 @@ graph:
   experts.up_slice:   { op: slice, in: experts.gate_up_proj, dims: { in: "2 * d_ffn_expert", out: d_ffn_expert, start: d_ffn_expert } }
   # Routed-expert clamp only (modeling_hy_v4.py:597-602); the shared expert
   # below is unclamped.
-  experts.gate_clamp: { op: clamp, in: experts.gate_slice, dim: d_ffn_expert, formula: "y = min(gate, swiglu_limit)" }
+  experts.gate_clamp: { op: clamp_max, in: experts.gate_slice, dim: d_ffn_expert, formula: "y = min(gate, swiglu_limit)" }
   experts.up_clamp:   { op: clamp, in: experts.up_slice, dim: d_ffn_expert, formula: "y = min(max(up, −swiglu_limit), swiglu_limit)" }
   experts.silu:       { op: silu, in: experts.gate_clamp, dim: d_ffn_expert }
   experts.gate_mul:   { op: mul, in: [experts.silu, experts.up_clamp], dim: d_ffn_expert }

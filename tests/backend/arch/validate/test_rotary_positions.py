@@ -22,7 +22,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.fusion import Framework
 from backend.arch.eval.program import Program
-from backend.arch.eval.transforms import Deployment
+from backend.arch.eval.transforms import Deployment, rebind_decode_variants
+from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.validate._rotary_positions import (
     config_position_axes, config_rotation, run_rotary_position_check)
@@ -366,3 +367,317 @@ def test_an_encoder_rotation_reading_three_streams_is_refused(monkeypatch):
     assert findings and {f.op for f in findings} == {"rope_2d"}
     assert all("encoder rotation" in f.detail and "op: rope_2d" in f.detail
                for f in findings)
+
+
+def _load_inline_mla_spec(yaml_text: str, config: dict, *, tmp_path: Path):
+    models_dir = tmp_path / "models"
+    models_dir.mkdir(parents=True, exist_ok=True)
+    (models_dir / "demo.yaml").write_text(yaml_text)
+    loader = SpecLoader(overlay_model_dirs=[str(models_dir)])
+    spec = loader.load_model_spec(str(models_dir / "demo.yaml"))
+    return loader.resolve(spec, config, model_id="demo/mla")
+
+
+_MLA_BASE_CFG = {
+    "model_type": "_test_mla_mrope_forwarding",
+    "torch_dtype": "bfloat16",
+    "hidden_size": 64,
+    "num_attention_heads": 4,
+    "qk_nope_head_dim": 16,
+    "qk_rope_head_dim": 8,
+    "v_head_dim": 16,
+    "kv_lora_rank": 32,
+    "q_lora_rank": 32,
+    "index_n_heads": 4,
+    "index_head_dim": 16,
+    "index_topk": 16,
+    "intermediate_size": 128,
+    "vocab_size": 256,
+    "num_hidden_layers": 2,
+    "max_position_embeddings": 128,
+    "rope_parameters": {
+        "rope_type": "default",
+        "mrope_section": [4, 2, 2],
+    },
+}
+
+
+def _mla_dsa_yaml(layer0_attn: str, layer1_attn: str, *, include_layer2: bool = False) -> str:
+    layer1_reads = (
+        ', reads_from: { dsa_topk: "0" }'
+        if "_shared" in layer1_attn
+        else ""
+    )
+    assign = [
+        '        - { type: full, range: ["0", "0"] }',
+        f'        - {{ type: second, range: ["1", "1"]{layer1_reads} }}',
+    ]
+    lmap = [
+        f"        full:   {{ template: pre_norm, params: {{ attn: {layer0_attn}, ffn: swiglu_ffn, norm: rmsnorm }} }}",
+        f"        second: {{ template: pre_norm, params: {{ attn: {layer1_attn}, ffn: swiglu_ffn, norm: rmsnorm }} }}",
+    ]
+    if include_layer2:
+        assign.append('        - { type: third, range: ["2", "2"] }')
+        lmap.append(
+            "        third:  { template: pre_norm, params: { attn: mla_dsa_gated_sink_attention, ffn: swiglu_ffn, norm: rmsnorm } }"
+        )
+    return f"""
+match:
+  model_type: [_test_mla_mrope_forwarding]
+dims:
+  d_model: config.hidden_size
+  n_heads: config.num_attention_heads
+  d_qk_nope: config.qk_nope_head_dim
+  d_qk_rope: config.qk_rope_head_dim
+  d_v_head: config.v_head_dim
+  d_kv_lora: config.kv_lora_rank
+  d_q_lora: config.q_lora_rank
+  n_indexer_heads: config.index_n_heads
+  d_indexer_head: config.index_head_dim
+  n_topk_keys: config.index_topk
+  d_ffn: config.intermediate_size
+  n_vocab: config.vocab_size
+  n_layers: config.num_hidden_layers
+  s_max: config.max_position_embeddings
+model_inputs:
+  input_ids: {{ kind: tokens }}
+model:
+  - {{ name: embed_tokens, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+       dims: {{ n_vocab: n_vocab, d_model: d_model }},
+       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+  - name: layers
+    repeat: n_layers
+    inputs: [embed_tokens]
+    streams:
+      hidden: {{ carries: true }}
+      dsa_topk: {{ shape: [B, s_query, n_topk_keys] }}
+    per_layer:
+      assign:
+{chr(10).join(assign)}
+      map:
+{chr(10).join(lmap)}
+  - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [layers], weight_axes: [{{ replicated: true }}] }}
+  - {{ name: lm_head, op: linear, boundary_role: output_head, inputs: [norm],
+       dims: {{ in: d_model, out: n_vocab }},
+       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+"""
+
+
+def _absorbed_rotary_ops_by_block(resolved, phase: str) -> dict[str, dict[str, str]]:
+    rebound = rebind_decode_variants(resolved, phase)
+    assert rebound is not None, f"expected decode_variant rebind in {phase}"
+    prog = Program.of(rebound)
+    assert any(n.op == "per_head_linear" for n in prog.nodes() if not n.children), (
+        f"expected absorbed MLA form in {phase}"
+    )
+    by_block: dict[str, dict[str, str]] = {}
+    for n in prog.nodes():
+        if n.children:
+            continue
+        spec = OP_REGISTRY.get(n.op)
+        if spec is None or not spec.rotary_position_axes:
+            continue
+        parent_key = n.parent.op if n.parent is not None else "<root>"
+        by_block.setdefault(parent_key, {})[n.name] = n.op
+    return by_block
+
+
+def test_rebind_decode_variants_forwards_mrope_param_on_mla_dsa(tmp_path):
+    """`params: { rope: mrope }` on library `mla_dsa_gated_sink_attention` and
+    `_shared` must survive `rebind_decode_variants` in BOTH prefill and decode
+    absorbed forms — never silently falling back to default `rope_emb`."""
+    yaml_text = _mla_dsa_yaml(
+        "{ template: mla_dsa_gated_sink_attention, params: { rope: mrope } }",
+        "{ template: mla_dsa_gated_sink_attention_shared, params: { rope: mrope } }",
+    )
+    resolved = _load_inline_mla_spec(yaml_text, _MLA_BASE_CFG, tmp_path=tmp_path)
+    for phase in ("prefill", "decode"):
+        by_block = _absorbed_rotary_ops_by_block(resolved, phase)
+        full_rotations = by_block["mla_dsa_gated_sink_attention__rope-mrope"]
+        shared_rotations = by_block["mla_dsa_gated_sink_attention_shared__rope-mrope"]
+        assert set(full_rotations) == {
+            "q_pe_rope", "k_pe_rope", "indexer.q_pe_rope", "indexer.k_pe_rope",
+        }, (phase, full_rotations)
+        assert set(full_rotations.values()) == {"mrope"}, (phase, full_rotations)
+        assert set(shared_rotations) == {"q_pe_rope", "k_pe_rope"}, (phase, shared_rotations)
+        assert set(shared_rotations.values()) == {"mrope"}, (phase, shared_rotations)
+    assert run_rotary_position_check(resolved, _MLA_BASE_CFG) == []
+
+
+def test_rebind_decode_variants_isolates_sibling_rope_bindings(tmp_path):
+    """One model combining explicit `rope_emb`, explicit `mrope`, and default
+    `rope_emb` specializations of the same `decode_variant` component must keep
+    each layer's absorbed rotation isolated (no global `twin_name` clobber)."""
+    cfg = {**_MLA_BASE_CFG, "num_hidden_layers": 3, "rope_parameters": {"rope_type": "default"}}
+    yaml_text = _mla_dsa_yaml(
+        "{ template: mla_dsa_gated_sink_attention, params: { rope: rope_emb } }",
+        "{ template: mla_dsa_gated_sink_attention, params: { rope: mrope } }",
+        include_layer2=True,
+    )
+    resolved = _load_inline_mla_spec(yaml_text, cfg, tmp_path=tmp_path)
+    for phase in ("prefill", "decode"):
+        by_block = _absorbed_rotary_ops_by_block(resolved, phase)
+        assert set(by_block["mla_dsa_gated_sink_attention__rope-rope_emb"].values()) == {
+            "rope_emb",
+        }, (phase, by_block)
+        assert set(by_block["mla_dsa_gated_sink_attention__rope-mrope"].values()) == {
+            "mrope",
+        }, (phase, by_block)
+        assert set(by_block["mla_dsa_gated_sink_attention"].values()) == {
+            "rope_emb",
+        }, (phase, by_block)
+
+
+def test_rotary_position_check_flags_missing_mrope_in_prefill_and_decode(tmp_path):
+    """Counterfactual: dropping `params: { rope: mrope }` under an
+    `mrope_section` config turns `_rotary_positions` red in base, prefill
+    absorbed, AND decode absorbed forms."""
+    yaml_text = _mla_dsa_yaml(
+        "mla_dsa_gated_sink_attention",
+        "mla_dsa_gated_sink_attention_shared",
+    )
+    resolved = _load_inline_mla_spec(yaml_text, _MLA_BASE_CFG, tmp_path=tmp_path)
+    for candidate in (
+        resolved,
+        rebind_decode_variants(resolved, "prefill"),
+        rebind_decode_variants(resolved, "decode"),
+    ):
+        assert candidate is not None
+        findings = run_rotary_position_check(candidate, _MLA_BASE_CFG)
+        assert findings
+        assert {f.op for f in findings} == {"rope_emb"}
+        assert all("op: mrope" in f.detail for f in findings)
+
+
+def test_rotary_position_check_catches_decode_only_rotation_downgrade(tmp_path):
+    """Counterfactual: if base prefill runs `mrope` cleanly while `decode_variant`
+    silently downgrades back to `rope_emb`, `run_rotary_position_check` must
+    still flag the decode form directly."""
+    yaml_text = """
+match:
+  model_type: [_test_decode_only_rotary_downgrade]
+dims:
+  d_model: config.hidden_size
+  n_heads: config.num_attention_heads
+  d_head: "d_model // n_heads"
+  n_vocab: config.vocab_size
+  n_layers: config.num_hidden_layers
+blocks:
+  attn_prefill:
+    role: attention
+    decode_variant: attn_decode_bad
+    cache:
+      family: MHA
+      entries:
+        - { node: k_rope, kind: kv }
+        - { node: v_h, kind: kv }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      q_h: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      k_h: { op: head_split, in: k, dims: { n_heads: n_heads, d_head: d_head } }
+      v_h: { op: head_split, in: v, dims: { n_heads: n_heads, d_head: d_head } }
+      q_rope: { op: mrope, in: q_h, dim: d_head }
+      k_rope: { op: mrope, in: k_h, dim: d_head }
+      score: { op: attention_score, in: [q_rope, k_rope], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, v_h], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  attn_decode_bad:
+    role: attention
+    cache:
+      family: MHA
+      entries:
+        - { node: k_rope, kind: kv }
+        - { node: v_h, kind: kv }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      q_h: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      k_h: { op: head_split, in: k, dims: { n_heads: n_heads, d_head: d_head } }
+      v_h: { op: head_split, in: v, dims: { n_heads: n_heads, d_head: d_head } }
+      q_rope: { op: rope_emb, in: q_h, dim: d_head }
+      k_rope: { op: rope_emb, in: k_h, dim: d_head }
+      score: { op: attention_score, in: [q_rope, k_rope], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, v_h], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed_tokens, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    repeat: n_layers
+    template: attn_prefill
+    inputs: [embed_tokens]
+    streams: { hidden: { carries: true } }
+  - { name: lm_head, op: linear, boundary_role: output_head, inputs: [layers],
+      dims: { in: d_model, out: n_vocab }, weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    cfg = {
+        "model_type": "_test_decode_only_rotary_downgrade",
+        "torch_dtype": "bfloat16",
+        "hidden_size": 32,
+        "num_attention_heads": 4,
+        "vocab_size": 64,
+        "num_hidden_layers": 1,
+        "rope_parameters": {"rope_type": "default", "mrope_section": [4, 2, 2]},
+    }
+    resolved = _load_inline_mla_spec(yaml_text, cfg, tmp_path=tmp_path)
+    findings = run_rotary_position_check(resolved, cfg)
+    assert len(findings) == 2
+    assert {f.op for f in findings} == {"rope_emb"}
+    assert all("decode `decode_variant`" in f.detail for f in findings)
+
+
+def test_rebind_decode_variants_refuses_unbound_required_twin_param(tmp_path):
+    """If a synthesized block's `decode_variant` declares a required param slot
+    with no default that the caller did not bind, `rebind_decode_variants` must
+    fail loudly rather than leave an unresolved `<param>` node."""
+    yaml_text = """
+match:
+  model_type: [_test_unbound_twin_param]
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+blocks:
+  blk:
+    params:
+      act: { kind: component, default: silu }
+    decode_variant: blk_dec
+    graph:
+      a: { op: <act>, in: x, dim: d_model }
+    outputs: [a]
+  blk_dec:
+    params:
+      act: { kind: component, default: silu }
+      extra: { kind: component }
+    graph:
+      a: { op: <act>, in: x, dim: d_model }
+      b: { op: <extra>, in: a, dim: d_model }
+    outputs: [b]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - { name: mid, template: blk, params: { act: relu }, inputs: [embed] }
+  - { name: head, op: linear, boundary_role: output_head, inputs: [mid],
+      dims: { in: d_model, out: n_vocab }, weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+    cfg = {
+        "model_type": "_test_unbound_twin_param",
+        "torch_dtype": "bfloat16",
+        "hidden_size": 16,
+        "vocab_size": 32,
+    }
+    resolved = _load_inline_mla_spec(yaml_text, cfg, tmp_path=tmp_path)
+    with pytest.raises(ValueError, match="parameter <extra>"):
+        rebind_decode_variants(resolved, "decode")

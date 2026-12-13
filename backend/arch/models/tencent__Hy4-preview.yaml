@@ -74,10 +74,10 @@
 #                            d_qk_nope / d_qk_rope.
 #   attention_bias / attention_dropout / initializer_range / mtp_loss_factor /
 #   bitwise_backward_align / learnable_sink_init / gating_type / hc_eps /
-#   hc_magnitude / swiglu_limit / routed_scaling_factor — no bias anywhere,
-#                            dropout off at inference; the last four are
+#   hc_magnitude / routed_scaling_factor — no bias anywhere,
+#                            dropout off at inference; the last three are
 #                            config-time constants of the ops that use them
-#                            (hc_sigmoid_gate, scale_const, clamp,
+#                            (hc_sigmoid_gate, scale_const,
 #                            router_noaux_tc's scale_const).
 
 match:
@@ -114,6 +114,7 @@ dims:
   n_mtp_layers: config.num_nextn_predict_layers ?? "0"
   n_hidden_copies:   config.hc_mult ?? "4"
   s_max: config.max_position_embeddings
+  clamp_limit: config.swiglu_limit
 
 view:
   hidden_act: config.hidden_act

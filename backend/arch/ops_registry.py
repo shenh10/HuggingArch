@@ -732,15 +732,18 @@ _act_op("relu",      1, "y = max(0, x)",                          "Rectified lin
         alt_shape_in=(("B", "n_heads", "s_query", "s_kv"),), config_names=("relu",))
 _act_op("relu_squared", 2, "y = max(0, x)²",                      "Squared-ReLU (NemotronH ACT2FN[\"relu2\"]): relu then square fused in ONE pass — never materialises the intermediate relu tensor (cf. the eager relu→mul(relu,relu) which round-trips it through HBM twice).",
         config_names=("relu2",))
-# DeepSeek-V4's clamped SwiGLU bounds both pre-activations by one limit:
-# the gate from above, the up branch on both sides (transformers
-# DeepseekV4MLP.forward / DeepseekV4Experts._apply_gate; vLLM
-# SiluAndMulWithClamp). One compare-select per element, priced like `relu`:
-# the per-element cost convention does not tell a one-sided bound from a
-# two-sided one. The bound is the `clamp_limit` the node's frame binds — the
-# spec says which config field that is (`OpSpec.consts`).
-_act_op("clamp",     1, "y = min(max(x, −clamp_limit), clamp_limit)   (a one-sided clamp drops the lower bound)",
-        "Pointwise clamp to a config-time bound (`clamp_limit`; DeepSeek-V4 binds it to `swiglu_limit`).",
+# DeepSeek-V4 / GLM-5.3 / Hy4 / Step-5 clamped SwiGLU bounds the two branches
+# asymmetrically by one config-time `clamp_limit` (`swiglu_limit`): the gate
+# branch from ABOVE ONLY (`clamp_max`: `gate.clamp(max=limit)`), the up branch
+# on BOTH SIDES (`clamp`: `up.clamp(min=-limit, max=limit)`). Separating them
+# makes the one-sided vs two-sided contract machine-checkable in both specs
+# and fusion plans (`silu_and_mul_with_clamp` matches `clamp_max` on gate and
+# `clamp` on up), while both remain 1 compare-select FLOP/elem like `relu`.
+_act_op("clamp",     1, "y = min(max(x, −clamp_limit), clamp_limit)",
+        "Two-sided pointwise clamp to ±clamp_limit (config-time bound; DeepSeek-V4 / Hy4 bind it to `swiglu_limit` on the SwiGLU up branch).",
+        consts=("clamp_limit",))
+_act_op("clamp_max", 1, "y = min(x, clamp_limit)",
+        "Upper-only pointwise clamp to a config-time bound (`clamp_limit`; no lower bound, used on SwiGLU gate branch).",
         consts=("clamp_limit",))
 # Kimi-K3's lower-bounded KDA decay gate applies it per (head, key channel),
 # on the head-split `[B, n_heads, s_ctx, d_head]` frame.

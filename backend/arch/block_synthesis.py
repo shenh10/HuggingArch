@@ -67,6 +67,58 @@ def binding_key(spec: Any, called: str,
     return called, tuple(sorted(merged.items()))
 
 
+def specialize_block(
+    template_graph: BlockGraph,
+    template: str,
+    resolved: Dict[str, str],
+    *,
+    block_name: Optional[str] = None,
+) -> BlockGraph:
+    """Bind `template_graph`'s `<param>` slots from `resolved` over its
+    declared defaults, returning the specialized `BlockGraph`.
+
+    Shared by `_BlockSynthesis.synthesize` and `rebind_decode_variants` so a
+    parameterized component and its `decode_variant` substitute `<param>` ops
+    and preserve `synth_param_configs` through one path.
+    """
+    label = block_name or template
+    full_bindings: Dict[str, str] = {}
+    for pname, pspec in (template_graph.params or {}).items():
+        if pspec.default is not None:
+            full_bindings[pname] = pspec.default
+    full_bindings.update(resolved)
+
+    new_nodes: Dict[str, GraphNode] = {}
+    for nname, gn in template_graph.graph.items():
+        op = gn.op
+        if op.startswith("<") and op.endswith(">"):
+            pn = op[1:-1]
+            if pn not in full_bindings:
+                raise ValueError(
+                    f"block {label!r}: component {template!r} node "
+                    f"{nname!r} runs parameter <{pn}>, which the caller "
+                    f"does not bind and the component declares no "
+                    f"default for. Bind `{pn}:` in the call's `params:`.")
+            op = full_bindings[pn]
+        new_nodes[nname] = gn.model_copy(update={"op": op})
+
+    synth_param_configs: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = dict(
+        template_graph.synth_param_configs or {})
+    for pname, pspec in (template_graph.params or {}).items():
+        if pspec.config:
+            slot_nodes = tuple(
+                nname for nname, gn in template_graph.graph.items()
+                if gn.op == f"<{pname}>")
+            synth_param_configs[pname] = (tuple(pspec.config), slot_nodes)
+    return template_graph.model_copy(update={
+        "graph": new_nodes,
+        "params": {},
+        "synth_template": template,
+        "synth_params": dict(resolved),
+        "synth_param_configs": synth_param_configs,
+    })
+
+
 class _BlockSynthesis:
     """Bind parameterized templates into resolved block graphs.
 
@@ -196,20 +248,6 @@ class _BlockSynthesis:
                     and bound not in OP_REGISTRY):
                 raise self.unknown(bound, f"block {name!r} param {pname!r}")
 
-        new_nodes: Dict[str, GraphNode] = {}
-        for nname, gn in template_graph.graph.items():
-            op = gn.op
-            if op.startswith("<") and op.endswith(">"):
-                pn = op[1:-1]
-                if pn not in full_bindings:
-                    raise ValueError(
-                        f"block {name!r}: component {template!r} node "
-                        f"{nname!r} runs parameter <{pn}>, which the caller "
-                        f"does not bind and the component declares no "
-                        f"default for. Bind `{pn}:` in the call's `params:`.")
-                op = full_bindings[pn]
-            new_nodes[nname] = gn.model_copy(update={"op": op})
-
         # Everything the template declares is the bound graph's too: its
         # stream interface, formals and outputs, and its own declarations —
         # role, cache, axioms. Binding `<attn>` or `<rope>`
@@ -219,21 +257,9 @@ class _BlockSynthesis:
         # that read `<param>`) on the synthesized graph before clearing
         # `params`, so `run_param_config_check` still sees them whether this
         # block runs as a top-level stage or as a nested component.
-        synth_param_configs: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = dict(
-            template_graph.synth_param_configs or {})
-        for pname, pspec in (template_graph.params or {}).items():
-            if pspec.config:
-                slot_nodes = tuple(
-                    nname for nname, gn in template_graph.graph.items()
-                    if gn.op == f"<{pname}>")
-                synth_param_configs[pname] = (tuple(pspec.config), slot_nodes)
-        self.synthesized[name] = template_graph.model_copy(update={
-            "graph": new_nodes,
-            "params": {},
-            "synth_template": template,
-            "synth_params": dict(resolved),
-            "synth_param_configs": synth_param_configs,
-        })
+        self.synthesized[name] = specialize_block(
+            template_graph, template, resolved, block_name=name,
+        )
         # A call site reads the role off `component_roles`, for a bound
         # component as for a library one: an attention bound to `mrope`
         # is attention.

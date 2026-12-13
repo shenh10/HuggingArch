@@ -76,7 +76,7 @@ from typing import (Any, ClassVar, Dict, FrozenSet, Iterable, List,
 import sympy as sp
 
 from .. import dims
-from ..block_synthesis import binding_of
+from ..block_synthesis import binding_of, specialize_block
 from ..schema import (BlockGraph, GraphNode, ModelLayer, StreamSpec,
                       resolve_block_input_ports)
 from ..sharding import (
@@ -1040,8 +1040,21 @@ def rebind_decode_variants(resolved, phase: str = DECODE):
                 f"{name}: declares `decode_variant: {twin_name}`, but no "
                 f"component of that name exists in the spec or the library. "
                 f"Skipping it ran decode on the prefill graph.")
-        rebound[name] = twin
-        rebound[twin_name] = twin
+        if graph.synth_params and twin.params:
+            forwarded = {
+                k: v for k, v in graph.synth_params.items()
+                if k in twin.params
+            }
+            # Key ONLY under the specialized block's own name: writing the
+            # global `twin_name` would clobber sibling parameterizations
+            # (e.g. one `rope_emb` layer and one `mrope` layer in one spec).
+            rebound[name] = specialize_block(
+                twin, twin_name, forwarded, block_name=name,
+            )
+        else:
+            rebound[name] = twin
+            if not graph.synth_params:
+                rebound.setdefault(twin_name, twin)
     if not rebound:
         return None
     new_c = dict(spec.components or {})
@@ -1060,9 +1073,13 @@ def rebind_decode_variants(resolved, phase: str = DECODE):
     pending = list(rebound.values())
     while pending:
         graph = pending.pop()
+        default_refs = [
+            pspec.default for pspec in (graph.params or {}).values()
+            if isinstance(pspec.default, str)
+        ]
         for node in graph.graph.values():
             refs = [node.op, *(p for p in (node.params or {}).values()
-                               if isinstance(p, str))]
+                               if isinstance(p, str)), *default_refs]
             for ref in refs:
                 if not isinstance(ref, str) or ref in seen:
                     continue

@@ -37,6 +37,8 @@
 
 role: attention
 description: "MLA + DSA sparse attention, shared indexer (reuses a full layer's top-K via dsa_topk), with Hy4 sigmoid output gate and learnable per-head sinks. MLA latent KV cache."
+params:
+  rope: { kind: component, default: rope_emb }
 attn_variant: DSA
 cache:
   family: MLA
@@ -70,8 +72,8 @@ graph:
   kv_split_heads:       { op: head_split, in: kv_b_proj, dims: { n_heads: n_heads, d_head: "d_qk_nope + d_v_head" } }
   k_nope_slice:         { op: slice, in: kv_split_heads, dims: { in: "d_qk_nope + d_v_head", out: d_qk_nope, start: "0" } }
   value_slice:          { op: slice, in: kv_split_heads, dims: { in: "d_qk_nope + d_v_head", out: d_v_head, start: d_qk_nope } }
-  q_pe_rope:            { op: rope, in: q_pe_slice, dim: d_qk_rope }
-  k_pe_rope:            { op: rope_emb, in: k_pe_slice, dim: d_qk_rope }
+  q_pe_rope:            { op: <rope>, in: q_pe_slice, dim: d_qk_rope }
+  k_pe_rope:            { op: <rope>, in: k_pe_slice, dim: d_qk_rope }
   query_concat:         { op: concat, in: [q_nope_slice, q_pe_rope], dims: { in_a: d_qk_nope, in_b: d_qk_rope, out: "d_qk_nope + d_qk_rope" } }
   # k_pe is single-head; fan it out to all heads before the concat.
   k_pe_split:           { op: head_broadcast, in: k_pe_rope, dims: { n_heads: n_heads } }

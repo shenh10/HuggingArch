@@ -358,7 +358,7 @@ model:
       - { name: model.visual.merger.act1, op: gelu, dim: d_proj_out, inputs: [model.visual.merger.post_projection_norm] }
       - { name: model.visual.merger.gate_proj, op: linear, dims: { in: d_proj_out, out: d_vis_proj, bias: "0" }, weight_axes: [{ world: dense_ffn, parts: d_vis_proj, fit: exact }, { replicated: true }], inputs: [model.visual.merger.act1] }
       - { name: model.visual.merger.up_proj, op: linear, dims: { in: d_proj_out, out: d_vis_proj, bias: "0" }, weight_axes: [{ world: dense_ffn, parts: d_vis_proj, fit: exact }, { replicated: true }], inputs: [model.visual.merger.act1] }
-      - { name: model.visual.merger.gate_clamp, op: clamp, dims: { dim: d_vis_proj, clamp_limit: vis_clamp_limit }, inputs: [model.visual.merger.gate_proj] }   # y = min(gate, vis_clamp_limit)   (:1535)
+      - { name: model.visual.merger.gate_clamp, op: clamp_max, dims: { dim: d_vis_proj, clamp_limit: vis_clamp_limit }, inputs: [model.visual.merger.gate_proj] }   # y = min(gate, vis_clamp_limit)   (:1535)
       - { name: model.visual.merger.up_clamp, op: clamp, dims: { dim: d_vis_proj, clamp_limit: vis_clamp_limit }, inputs: [model.visual.merger.up_proj] }       # y = min(max(up, -vis_clamp_limit), vis_clamp_limit)  (:1536)
       - { name: model.visual.merger.act, op: silu, dim: d_vis_proj, inputs: [model.visual.merger.gate_clamp] }
       - { name: model.visual.merger.gate_mul, op: mul, dim: d_vis_proj, inputs: [model.visual.merger.act, model.visual.merger.up_clamp] }

@@ -15,6 +15,7 @@ Layer-2 discipline: returns `{kind, template, detail}` warnings, never raises.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import math
 from typing import Any, List, Mapping, Optional, Tuple
 
 import backend.arch.cache_families as cache_families
@@ -29,7 +30,7 @@ from backend.arch.eval.values import CACHE_LEN
 from backend.arch.eval.dim import algebra, as_extent, eval_dim_expr
 from backend.arch.eval.program import BlockStage, Program
 from backend.arch.eval.transforms import Deployment, phase_form
-from backend.arch.ops import is_dsa_op
+from backend.arch.ops import OP_REGISTRY, is_dsa_op
 from backend.arch.schema.claims import Axiom, AxiomSet
 from backend.arch.structure import iter_reachable_components
 
@@ -484,17 +485,72 @@ def _check_attn_variant_label(resolved) -> List[dict]:
     return out
 
 
-def _calls(resolved, phase: str = "prefill",
-           only_forms: bool = False) -> List[_Call]:
-    """The model's component invocations, from one analysis of the whole
-    model at one token (stored lengths stay symbolic in the cache length)."""
-    analysis = Deployment(Program.of(resolved)).during(phase).at(
-        batch=1, input_tokens=1).analyze()
+def _check_unbound_consts(analysis) -> List[Finding]:
+    """Every leaf whose op declares function constants (`OpSpec.consts`, e.g.
+    `clamp`/`clamp_max`'s `clamp_limit` or `situ`'s `situ_beta`) must receive
+    a finite numeric binding for each declared constant in its own frame
+    (`Analysis.consts`)."""
+    out: List[Finding] = []
+    for node in analysis.program.walked_nodes():
+        if node.children:
+            continue
+        spec = OP_REGISTRY.get(node.op)
+        if spec is None or not spec.consts:
+            continue
+        bound = analysis.consts.values.get(node.uid, {})
+        missing = [
+            c for c in spec.consts
+            if c not in bound or not math.isfinite(bound[c])
+        ]
+        if not missing:
+            continue
+        template = (
+            node.parent.op
+            if node.parent is not None and node.parent.is_component
+            else "<model>"
+        )
+        where = node.display_path or node.name
+        out.append(Finding(
+            kind="unbound_op_const",
+            template=template,
+            node=where,
+            op=node.op,
+            detail=(
+                f"node {where!r} runs `op: {node.op}`, which requires "
+                f"constant(s) {', '.join(missing)} (`OpSpec.consts`), but its "
+                f"frame leaves them unbound or non-finite. Bind "
+                f"{', '.join(missing)} to the corresponding config field in "
+                f"`dims:` (or rebind via call-site/node `dims:` for scoped "
+                f"towers)."
+            ),
+        ))
+    return out
+
+
+def _analyze(resolved, phase: str = "prefill", *, checkpoint: bool = False):
+    """Run one analysis of the whole model at one token (stored lengths stay
+    symbolic in the cache length). `checkpoint=True` includes encoder stacks
+    so scoped tower ops (such as vision clamps) are inspected too."""
+    dep = Deployment(Program.of(resolved)).during(phase).at(
+        batch=1, input_tokens=1)
+    return dep.checkpoint() if checkpoint else dep.analyze()
+
+
+def _calls_from(resolved, analysis, phase: str = "prefill",
+                only_forms: bool = False) -> List[_Call]:
     forms = {name: form
              for name, bg in iter_reachable_components(resolved)
              if (form := phase_form(bg, phase))}
     return _Call.all_in(resolved, analysis, forms=forms,
                         only_forms=only_forms)
+
+
+def _calls(resolved, phase: str = "prefill",
+           only_forms: bool = False) -> List[_Call]:
+    """The model's component invocations, from one analysis of the whole
+    model at one token (stored lengths stay symbolic in the cache length)."""
+    analysis = _analyze(resolved, phase)
+    return _calls_from(resolved, analysis, phase=phase, only_forms=only_forms)
 
 
 def _check_decode_forms(resolved) -> List[dict]:
@@ -513,8 +569,9 @@ def _check_decode_forms(resolved) -> List[dict]:
     if not any(bg.decode_variant
                for _, bg in iter_reachable_components(resolved)):
         return []
-    out: List[dict] = []
-    for call in _calls(resolved, "decode", only_forms=True):
+    analysis = _analyze(resolved, "decode")
+    out: List[dict] = _check_unbound_consts(analysis)
+    for call in _calls_from(resolved, analysis, phase="decode", only_forms=True):
         out.extend(call.judge())
     return out
 
@@ -540,8 +597,10 @@ def run_axiom_checks(model_id: str, resolved) -> List[dict]:
     A model that cannot be analysed has no cache to judge: that is one
     finding, carrying the analysis's own refusal."""
     out: List[Finding] = []
+    analysis = None
     try:
-        calls = _calls(resolved)
+        analysis = _analyze(resolved, "prefill", checkpoint=True)
+        calls = _calls_from(resolved, analysis, phase="prefill")
     except Exception as exc:
         calls = None
         out.append(Finding(
@@ -553,6 +612,7 @@ def run_axiom_checks(model_id: str, resolved) -> List[dict]:
         for call in calls:
             out.extend(call.judge())
         out.extend(_check_config_windowing(resolved, calls))
+        out.extend(_check_unbound_consts(analysis))
     try:
         out.extend(_check_decode_forms(resolved))
     except Exception as exc:

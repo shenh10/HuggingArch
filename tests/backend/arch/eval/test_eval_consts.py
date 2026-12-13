@@ -93,9 +93,96 @@ def test_an_unpublished_constant_is_absent_not_defaulted():
     assert "vis_clamp_limit" not in deployment.program.resolved.dim_values
     (vision,) = [e for e in deployment.encoders() if e.phase.stack == "vision"]
     analysis = vision.analyze()
-    clamps = [n for n in analysis.program.nodes() if n.op == "clamp"]
-    assert clamps
+    clamps = [n for n in analysis.program.nodes() if n.op in ("clamp", "clamp_max")]
+    assert {n.op for n in clamps} == {"clamp", "clamp_max"}
     assert not any(n.uid in analysis.consts.values for n in clamps)
+
+
+def test_clamp_max_matches_clamp_cost_and_declares_clamp_limit():
+    """`clamp_max` is upper-only (`min(x, clamp_limit)`) and `clamp` is
+    two-sided (`min(max(x, -clamp_limit), clamp_limit)`); both take
+    `clamp_limit` and cost identically (1 FLOP/elem, 0 params) so migrating
+    upper-only gate clamps causes zero numerical drift."""
+    c, cm = OP_REGISTRY["clamp"], OP_REGISTRY["clamp_max"]
+    d = {"B": 2, "s_ctx": 16, "dim": 64}
+    assert c.consts == ("clamp_limit",)
+    assert cm.consts == ("clamp_limit",)
+    assert cm.flops_fn(d) == c.flops_fn(d) == 2 * 16 * 64
+    assert cm.params_fn(d) == c.params_fn(d) == 0
+    assert (cm.shape_in, cm.shape_out) == (c.shape_in, c.shape_out)
+
+
+@pytest.mark.parametrize("model_id, limit, expects_fused", [
+    ("tencent/Hy4-preview", 10.0, True),
+    ("deepseek-ai/DeepSeek-V4-Flash", 10.0, True),
+    ("deepseek-ai/DeepSeek-V4-Pro", 10.0, True),
+    ("deepseek-ai/DeepSeek-V4.1-Flash", 10.0, True),
+    ("stepfun-ai/Step-5-Preview", 7.0, False),
+    ("zai-org/GLM-5.3-Flash", 10.0, True),
+])
+def test_six_clamped_models_bind_limit_and_preserve_zero_drift(
+    model_id, limit, expects_fused,
+):
+    """All 6 clamped published models run `clamp_max` on the upper-only gate
+    branch and `clamp` on the two-sided up branch with identical per-node FLOPs,
+    finite `clamp_limit` in `Analysis.consts`, and exact FLOPs conservation
+    across `silu_and_mul_with_clamp` fusion."""
+    from backend.arch.eval.fusion import Framework, rebase_analysis
+    from backend.inference.framework_bindings import CardEnvironment, get_binding
+    from backend.inference.fusion_plans import FUSION_SCHEMES
+    from backend.inference.gpu_specs import get_gpu
+
+    fw = Framework.of(
+        get_binding("vllm"), FUSION_SCHEMES, CardEnvironment.of(get_gpu("H100-SXM")),
+    )
+    resolved = shared_loader().match(snapshot_config(model_id), model_id=model_id)
+    prog = Program.of(resolved)
+    for phase in ("prefill", "decode"):
+        a = Deployment(prog).during(phase).at(batch=1, input_tokens=32).analyze()
+        cmax = [n for n in a.program.walked_nodes() if not n.children and n.op == "clamp_max"]
+        cboth = [n for n in a.program.walked_nodes() if not n.children and n.op == "clamp"]
+        assert cmax and cboth, (model_id, phase)
+        assert len(cmax) == len(cboth), (model_id, phase)
+        assert all(
+            a.consts.values.get(n.uid) == {"clamp_limit": limit}
+            for n in cmax + cboth
+        ), (model_id, phase)
+        assert (
+            sum(int(a.cost.values[n.uid].flops) for n in cmax)
+            == sum(int(a.cost.values[n.uid].flops) for n in cboth)
+        ), (model_id, phase)
+
+        fused_prog, rewrite = fw.rewrite(a.program, a)
+        fused_a = rebase_analysis(a, fused_prog, rewrite)
+        fused_clamps = [
+            n for n in fused_a.program.walked_nodes()
+            if not n.children and n.op == "silu_and_mul_with_clamp"
+        ]
+        if expects_fused:
+            assert fused_clamps, (model_id, phase)
+            # Every fused clamped-SwiGLU conserves the exact FLOPs of its
+            # absorbed origins (clamp_max + clamp + silu + mul) and carries the
+            # model's clamp_limit constant.
+            for node in fused_clamps:
+                origin_uids = rewrite.origins[node.uid]
+                origin_ops = {a.program.by_uid(u).op for u in origin_uids}
+                assert {"clamp_max", "clamp", "silu", "mul"} <= origin_ops, (
+                    model_id, phase, origin_ops,
+                )
+                assert int(fused_a.cost.values[node.uid].flops) == sum(
+                    int(a.cost.values[u].flops) for u in origin_uids
+                ), (model_id, phase, node.display_path)
+                assert fused_a.consts.values.get(node.uid) == {
+                    "clamp_limit": limit,
+                }, (model_id, phase, node.display_path)
+            # No standalone backbone clamp_max/clamp remains unfused.
+            assert not any(
+                n.op in ("clamp_max", "clamp")
+                for n in fused_a.program.walked_nodes()
+                if not n.children
+            ), (model_id, phase)
+        else:
+            assert not fused_clamps, (model_id, phase)
 
 
 def test_a_constant_binding_keeps_the_number_and_may_be_unbound():

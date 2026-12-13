@@ -63,7 +63,7 @@ graph:
   norm2:         { op: rmsnorm, in: attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   mlp.gate_proj: { op: linear, in: norm2, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
   mlp.up_proj:   { op: linear, in: norm2, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
-  mlp.gate_clamp: { op: clamp, in: mlp.gate_proj, dims: { dim: d_vis_ffn, clamp_limit: vis_clamp_limit }, formula: "y = min(gate_proj, vis_clamp_limit)   (:1512, vision_config.swiglu_limit = 10.0)" }
+  mlp.gate_clamp: { op: clamp_max, in: mlp.gate_proj, dims: { dim: d_vis_ffn, clamp_limit: vis_clamp_limit }, formula: "y = min(gate_proj, vis_clamp_limit)   (:1512, vision_config.swiglu_limit = 10.0)" }
   mlp.up_clamp:   { op: clamp, in: mlp.up_proj, dims: { dim: d_vis_ffn, clamp_limit: vis_clamp_limit }, formula: "y = min(max(up_proj, −vis_clamp_limit), vis_clamp_limit)   (:1513)" }
   mlp.act:       { op: silu, in: mlp.gate_clamp, dim: d_vis_ffn }
   mlp.gate_mul:  { op: mul, in: [mlp.act, mlp.up_clamp], dim: d_vis_ffn }

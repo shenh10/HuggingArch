@@ -28,6 +28,7 @@ from typing import Any, List, Optional, Tuple
 
 from backend.arch.dim_resolution import language_config
 from backend.arch.eval.program import Program
+from backend.arch.eval.transforms import rebind_decode_variants
 from backend.arch.ops import OP_REGISTRY
 
 from ._finding import Finding
@@ -94,13 +95,41 @@ def _write(ops: List[str]) -> str:
     return " or ".join(f"`op: {op}`" for op in ops)
 
 
-def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
-    """One finding per text-path rotation that is not the sectioned
-    rotation the config's rope parameters declare, naming the fix. A config
-    without a section list asks nothing of the text path."""
-    want = config_rotation(language_config(resolved.spec.dims, config)[1])
-    program = Program.of(resolved)
-    out: List[Finding] = []
+def _format_detail(
+    where: str,
+    op: str,
+    got: Tuple[str, int],
+    want: Tuple[str, int],
+    *,
+    encoder: bool,
+    phases: Tuple[str, ...] = (),
+) -> str:
+    phase_note = (
+        f" (in {'/'.join(phases)} `decode_variant`)" if phases else ""
+    )
+    if encoder:
+        return (
+            f"{where}{phase_note} is an encoder rotation written `op: {op}` "
+            f"({got[1]} position streams). An encoder rotates by its own "
+            f"input's positions: write `op: rope_2d` for an image grid's "
+            f"(h, w) rotation, or `op: rope` for one position per token.")
+    ops = _ops_for(want)
+    return (
+        f"the config's rope parameters carry `{want[0]}` "
+        f"({want[1]} position streams), but {where}{phase_note} is `op: {op}`, "
+        f"which reads {got[1]}"
+        + (f" by `{got[0]}`" if got[0] else "") + ". "
+        + (f"Write {_write(ops)}; a library attention takes it as "
+           f"`params: {{ rope: {ops[0]} }}`." if ops else
+           "No registered rotation reads that many streams by that key."))
+
+
+def _mismatches(
+    program: Program,
+    want: Tuple[str, int],
+) -> List[Tuple[str, str, Tuple[str, int], bool]]:
+    """`(where, op, got, is_encoder)` for every mismatched leaf rotation."""
+    out: List[Tuple[str, str, Tuple[str, int], bool]] = []
     seen = set()
     for node in program.nodes():
         if node.children:
@@ -112,26 +141,50 @@ def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
                 else (got == want or not want[0])):
             continue
         where = node.display_path or node.name
-        if where in seen:
+        key = (where, node.op)
+        if key in seen:
             continue
-        seen.add(where)
-        if encoder:
-            detail = (
-                f"{where} is an encoder rotation written `op: {node.op}` "
-                f"({got[1]} position streams). An encoder rotates by its own "
-                f"input's positions: write `op: rope_2d` for an image grid's "
-                f"(h, w) rotation, or `op: rope` for one position per token.")
-        else:
-            ops = _ops_for(want)
-            detail = (
-                f"the config's rope parameters carry `{want[0]}` "
-                f"({want[1]} position streams), but {where} is `op: {node.op}`, "
-                f"which reads {got[1]}"
-                + (f" by `{got[0]}`" if got[0] else "") + ". "
-                + (f"Write {_write(ops)}; a library attention takes it as "
-                   f"`params: {{ rope: {ops[0]} }}`." if ops else
-                   "No registered rotation reads that many streams by "
-                   "that key."))
-        out.append(Finding(kind="rotary_position_mismatch", detail=detail,
-                           node=where, op=node.op))
+        seen.add(key)
+        out.append((where, node.op, got, encoder))
+    return out
+
+
+def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
+    """One finding per text-path rotation that is not the sectioned
+    rotation the config's rope parameters declare, naming the fix. A config
+    without a section list asks nothing of the text path.
+
+    Checks both the base program and any `decode_variant` forms active in
+    prefill or decode so parameter forwarding cannot silently downgrade a
+    sectioned rotation in a rebound form.
+    """
+    want = config_rotation(language_config(resolved.spec.dims, config)[1])
+    out: List[Finding] = []
+    seen = set()
+    for where, op, got, encoder in _mismatches(Program.of(resolved), want):
+        seen.add((where, op))
+        out.append(Finding(
+            kind="rotary_position_mismatch",
+            detail=_format_detail(where, op, got, want, encoder=encoder),
+            node=where, op=op))
+    rebound_hits: dict[Tuple[str, str], Tuple[Tuple[str, int], bool, List[str]]] = {}
+    for phase in ("prefill", "decode"):
+        rebound = rebind_decode_variants(resolved, phase)
+        if rebound is None:
+            continue
+        for where, op, got, encoder in _mismatches(Program.of(rebound), want):
+            key = (where, op)
+            if key in seen:
+                continue
+            entry = rebound_hits.get(key)
+            if entry is None:
+                rebound_hits[key] = (got, encoder, [phase])
+            elif phase not in entry[2]:
+                entry[2].append(phase)
+    for (where, op), (got, encoder, phases) in rebound_hits.items():
+        out.append(Finding(
+            kind="rotary_position_mismatch",
+            detail=_format_detail(
+                where, op, got, want, encoder=encoder, phases=tuple(phases)),
+            node=where, op=op))
     return out

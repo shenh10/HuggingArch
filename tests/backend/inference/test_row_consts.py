@@ -26,10 +26,10 @@ def test_the_clamped_swiglu_rows_carry_the_models_bound():
     result = analyze(resolved, parallel=ParallelConfig(),
                      framework_binding=get_binding("vllm"),
                      batch_size=1, avg_input_tokens=128, avg_output_tokens=0, breakdown=True, gpu=None)
-    pre = [r for r in result.pre_per_op_timing if r["op"] == "clamp"]
+    pre = [r for r in result.pre_per_op_timing if r["op"] in ("clamp", "clamp_max")]
     post = [r for r in result.per_op_timing
             if r["op"] == "silu_and_mul_with_clamp"]
-    assert pre and post
+    assert {r["op"] for r in pre} == {"clamp", "clamp_max"} and post
     for row in pre + post:
         assert row["consts"] == {"clamp_limit": 10.0}, row["aggregation_id"]
     # An op that takes no constant has none on its row.

@@ -1512,6 +1512,7 @@ _HANDLERS = op_keyed({
     "relu_squared": _linear.unary,
     "add_const": _linear.unary,
     "clamp": _linear.unary,
+    "clamp_max": _linear.unary,
     "sigmoid": _linear.unary,
     "softplus": _linear.unary,
     "sqrt": _linear.unary,
