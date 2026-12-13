@@ -18,11 +18,12 @@ D1  a score that carries the implicit scale and does not feed a softmax (it
     `scale_const` on the way there — a division is either inside the score or
     on the chain, never both. A `tanh` (or another nonlinearity) between them
     is a softcap, not a scale, and is not the repeat.
-D2  a weighted indexer whose head-weights branch carries the `d_indexer_head`
-    scale repeats it too (the source folds `softmax_scale` into the weights
-    and the score into `attention_score`); reported as a warning, because the
-    scale's presence in a `formula:` is a statement the graph reads rather
-    than a shape it can measure.
+D2  a weighted indexer whose head-weights branch carries the score's own
+    `d_head` scale repeats it too (the source folds `softmax_scale` into the
+    weights and the score into `attention_score`); the name is read off the
+    score's `d_head` declaration, never assumed. Reported as a warning, because
+    the scale's presence in a `formula:` is a statement the graph reads
+    rather than a shape it can measure.
 
 Everything is derived from the declarations and the topology — no model, no
 component, no node name. A dense attention's score is exempt by its own
@@ -104,10 +105,13 @@ def _reaches_selection(start: Any, consumers: Dict[int, List[Any]],
 
     A breadth of the chain's own ops, carrying whether a `scale_const` was
     met; the flag is per PATH, so a node reached both scaled and unscaled is
-    two questions and both are asked.
+    two questions and both are asked. A path that reaches the selection
+    unscaled says the selection is reached, not that the whole graph is clean:
+    the other path is still walked, and a `scale_const` on it is the repeat.
     """
     pending = [(start, False)]
     seen = set()
+    reached = False
     while pending:
         node, scaled = pending.pop()
         key = (node.uid, scaled)
@@ -117,7 +121,10 @@ def _reaches_selection(start: Any, consumers: Dict[int, List[Any]],
         for consumer in consumers.get(node.uid, ()):
             op = consumer.op or ""
             if _selection(op):
-                return True, scaled
+                if scaled:
+                    return True, True
+                reached = True
+                continue
             if op not in _WALK:
                 continue
             repeated = scaled
@@ -128,12 +135,19 @@ def _reaches_selection(start: Any, consumers: Dict[int, List[Any]],
                 # second division of the score.
                 repeated = True
             pending.append((consumer, repeated))
-    return False, False
+    return reached, False
 
 
-def _branch_states_the_scale(node: Any) -> bool:
+def _branch_states_the_scale(node: Any, head_dim_name: str) -> bool:
     """Whether a `mul` operand's ancestry carries a `scale_const` whose
-    `formula:` states the head-dim scale (D2's audit signal)."""
+    `formula:` states the head-dim scale (D2's audit signal).
+
+    Walks back only through the indexer's own chain (`_CHAIN`): a node that
+    owns a weight — the `linear` a weights projection is — or any other op
+    outside it ends the walk, so the audit stays inside the attention call
+    that asked and cannot reach back into an earlier layer's score.
+    `head_dim_name` is the name the SCORE node declares for `d_head`; a
+    formula is read for that name, never for a name this module picked."""
     pending = [node]
     seen = set()
     while pending:
@@ -141,18 +155,23 @@ def _branch_states_the_scale(node: Any) -> bool:
         if current.uid in seen:
             continue
         seen.add(current.uid)
-        if (current.op or "") == "scale_const":
+        op = current.op or ""
+        if op == "scale_const":
             formula = str(getattr(current, "local_formula", "") or "")
-            if "d_indexer_head" in formula and "-0.5" in formula:
+            if (bool(head_dim_name) and head_dim_name in formula
+                    and ("-0.5" in formula or "sqrt" in formula)):
                 return True
+        if op not in _CHAIN:
+            continue
         pending.extend(
             ref.src for ref in current.inputs_obj or () if ref.src is not None)
     return False
 
 
-def _weighted_repeat(start: Any, consumers: Dict[int, List[Any]]) -> bool:
+def _weighted_repeat(start: Any, consumers: Dict[int, List[Any]],
+                     head_dim_name: str) -> bool:
     """Whether the score's chain weights it by a branch that states the
-    head-dim scale (D2)."""
+    head-dim scale (D2). The name is the score's own `d_head` declaration."""
     pending = [start]
     seen = set()
     while pending:
@@ -166,7 +185,9 @@ def _weighted_repeat(start: Any, consumers: Dict[int, List[Any]]) -> bool:
                 continue
             if op == "mul":
                 for ref in consumer.inputs_obj or ():
-                    if ref.src is not None and _branch_states_the_scale(ref.src):
+                    if (ref.src is not None
+                            and _branch_states_the_scale(
+                                ref.src, head_dim_name)):
                         return True
             pending.append(consumer)
     return False
@@ -190,6 +211,8 @@ def run_score_scaling_check(analysis: Any) -> Tuple[List[Finding], List[Finding]
         reached, scaled = _reaches_selection(node, consumers)
         if not reached:
             continue
+        head_dim_name = str((getattr(node, "dims_raw", None) or {})
+                            .get("d_head") or "")
         if scaled:
             errors.append(Finding(
                 kind=DOUBLE,
@@ -203,7 +226,7 @@ def run_score_scaling_check(analysis: Any) -> Tuple[List[Finding], List[Finding]
                     "scale the source applies, or drop the `scale_const` if "
                     "the score's own is the only one"),
             ))
-        if _weighted_repeat(node, consumers):
+        if _weighted_repeat(node, consumers, head_dim_name):
             warnings.append(Finding(
                 kind=WEIGHTED,
                 node=node.display_path,
@@ -211,7 +234,7 @@ def run_score_scaling_check(analysis: Any) -> Tuple[List[Finding], List[Finding]
                 detail=(
                     f"{node.display_path} ({node.op}) carries the implicit "
                     "√d_head while its head-weights branch states the same "
-                    "`d_indexer_head^-0.5` scale. Move the matmul to "
+                    f"`{head_dim_name}^-0.5` scale. Move the matmul to "
                     "`attention_score_unscaled` and leave the scale where the "
                     "serving stacks apply it (the weights)"),
             ))

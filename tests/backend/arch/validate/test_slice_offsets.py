@@ -15,6 +15,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from backend.arch.eval.dim import Dim, value_of
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment
 from backend.arch.layout.layout import Replicated, Segmented
@@ -49,6 +50,26 @@ def _segmented(half=64):
     ))
 
 
+def _walked(*nodes, dims):
+    """A one-slice walk: `analysis.shapes` / `analysis.node_dims` as the
+    gates read them, without evaluating a spec."""
+    return SimpleNamespace(
+        shapes=SimpleNamespace(values={
+            node.uid: SimpleNamespace(ins=[[256]], out=[128])
+            for node in nodes}),
+        node_dims=SimpleNamespace(values={
+            node.uid: values
+            for node, values in zip(nodes, dims, strict=True)}),
+        program=SimpleNamespace(nodes=lambda: iter(nodes)))
+
+
+def _slice(uid, raw):
+    return SimpleNamespace(
+        uid=uid, op="slice", axis=-1, children=(),
+        display_path=f"a.slice{uid}", dims_raw=dict(raw),
+        inputs_obj=(SimpleNamespace(src=SimpleNamespace(uid=uid + 100)),))
+
+
 # -- S1: a declared window lies inside its axis --------------------------------
 
 def test_a_window_past_the_end_of_its_axis_is_refused():
@@ -66,6 +87,32 @@ def test_a_window_inside_its_axis_and_an_implicit_one_state_nothing():
     assert gate._bounds_errors([
         _window("a.first", 0, 64), _window("a.second", 64, 64)]) == []
     assert gate._bounds_errors([_window("a.whole", None, 256)]) == []
+
+
+def test_a_dim_valued_overlap_flag_is_read_through_the_walk():
+    """`overlap: "1"` resolves to `Dim(Symbol("overlap"), 1)`, whose text is
+    `"1⟨overlap⟩"`. The gate reads the value, not the text."""
+    node = _slice(1, {"overlap": "1"})
+    analysis = _walked(node, dims=[{"overlap": Dim.symbol("overlap", 1)}])
+    assert gate._windows(analysis)[0].overlap is True
+
+
+def test_an_environment_dim_named_start_or_overlap_is_not_the_slices_statement():
+    """`node_dims` carries the whole scope's binding: a model-level dim named
+    `start` or `overlap` states nothing for a slice that declares neither."""
+    node = _slice(1, {})
+    analysis = _walked(node, dims=[{
+        "start": Dim.symbol("start", 0),
+        "overlap": Dim.symbol("overlap", 1)}])
+    window = gate._windows(analysis)[0]
+    assert window.start is None
+    assert window.overlap is False
+
+
+def test_a_declared_start_is_the_slices_statement():
+    node = _slice(1, {"start": "64"})
+    analysis = _walked(node, dims=[{"start": Dim.symbol("start", 64)}])
+    assert value_of(gate._windows(analysis)[0].start) == 64
 
 
 # -- S2a: at most one sibling may leave `start` implicit ----------------------

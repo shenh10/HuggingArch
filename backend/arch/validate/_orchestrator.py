@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import asdict, dataclass, field
-from typing import Any, Callable, Dict, List, Sequence
+from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 
 from ._finding import Finding
@@ -243,10 +243,38 @@ def _finding_text(w: Finding) -> str:
     return w.detail
 
 
+def _statement(finding: Any) -> Tuple[Any, Any, Any, str]:
+    """What a graph-internal finding states: its kind, node, axis and text.
+
+    The same statement made by a component's prefill and decode forms is one
+    finding — the forms are one component, not two defects — so the merge
+    below keeps the first and drops the repeat."""
+    return (getattr(finding, "kind", None), getattr(finding, "node", None),
+            getattr(finding, "axis", None),
+            str(getattr(finding, "detail", "")))
+
+
+def _merged(first: Any, more: Any) -> Any:
+    """`first` plus the statements in `more` that `first` does not already
+    make. A gate's result is a list of findings or an `(errors, warnings)`
+    tuple; either way each bucket is merged on its own."""
+    if isinstance(first, tuple):
+        return tuple(_merged(a, b) for a, b in zip(first, more, strict=True))
+    seen = {_statement(f) for f in first}
+    out = list(first)
+    for finding in more:
+        key = _statement(finding)
+        if key not in seen:
+            seen.add(key)
+            out.append(finding)
+    return out
+
+
 class _Checks:
     """Every check module's findings for one validate() run, in run order."""
 
     def __init__(self, model_id, resolved, config, model_result, hf_data):
+        self.model_result = model_result
         #: Every check this run ran, and the ones it had nothing to read for
         #: (a model stored without a checkpoint), by label — the verdict's
         #: own account of what it judged (`checks` in the result).
@@ -291,6 +319,24 @@ class _Checks:
             "dim-map consistency check", run_dim_map_consistency_check, resolved,
             model_result.block_results)
 
+        # The decode form of the same walk: the graph a decode step runs, a
+        # component's `decode_variant` swapped in (`Phase.substitute`). Built
+        # once here and shared with the packing checks below and with the
+        # three graph-internal gates after it, so a defect in a decode-only
+        # component is judged by the same gates as its prefill twin instead of
+        # by nobody. `_axioms._check_decode_forms` is the same rule on the
+        # source-locked sidecars.
+        self._resolved = resolved
+        self.decode = None
+        self.decode_crash: List[Finding] = []
+        walked = self._run("decode walk", self._decode_walk)
+        if isinstance(walked, list):
+            # A crashed walk is one `check_crashed` finding; it gates, and the
+            # packing checks return the same finding rather than re-walking.
+            self.decode_crash = walked
+        else:
+            self.decode = walked
+
         # Type contracts: declared KV/attention semantics (kv_label /
         # kv_cached / kv_window) are internally consistent — the non-weight
         # attributes the bytes diff is blind to.
@@ -312,8 +358,8 @@ class _Checks:
         # offset-completeness half warns while the library's legacy siblings
         # still predate the declaration. See _slice_offsets.py.
         slice_offsets = self._run(
-            "slice-offset check", run_slice_offset_check,
-            model_result.analysis)
+            "slice-offset check", self._over_both_graphs,
+            run_slice_offset_check)
         if isinstance(slice_offsets, tuple):
             self.slice_offset_errors, self.slice_offset_warnings = slice_offsets
         else:
@@ -325,8 +371,8 @@ class _Checks:
         # applies it once — never both. Same FLOPs and bytes either way, so
         # this is the only reader. See _score_scaling.py.
         score_scaling = self._run(
-            "score-scaling check", run_score_scaling_check,
-            model_result.analysis)
+            "score-scaling check", self._over_both_graphs,
+            run_score_scaling_check)
         if isinstance(score_scaling, tuple):
             self.score_scaling_errors, self.score_scaling_warnings = score_scaling
         else:
@@ -337,8 +383,8 @@ class _Checks:
         # reads it, and a pooled stream's ratio is the selection's expansion.
         # See _selection_width.py.
         self.selection_width_errors = self._run(
-            "selection-width check", run_selection_width_check,
-            model_result.analysis)
+            "selection-width check", self._over_both_graphs,
+            run_selection_width_check)
 
         # Drafts that restate one another or a library component: the
         # shared structure belongs in one component bound per call. Warns,
@@ -469,8 +515,9 @@ class _Checks:
             )
             # The decode form of the same checkpoint walk: components with a
             # `decode_variant` swap in their twin, reading the same tensors.
-            decode = Deployment(Program.of(resolved)).at(
-                batch=1, input_tokens=1).during("decode").checkpoint()
+            # The walk is the one the graph-internal gates above judged.
+            if self.decode is None:
+                return list(self.decode_crash)
             against_file = self._skip("packing against the checkpoint") if hf_data is None else (
                 run_packing_consistency_check(
                     model_result.analysis, hf_data["header"])
@@ -479,8 +526,9 @@ class _Checks:
                     hf_data.get("quant_method_unknown")))
             return (against_file
                     + run_quant_override_check(model_result.analysis)
-                    + run_quant_role_check(model_result.analysis, decode)
-                    + run_phase_format_check(model_result.analysis, decode))
+                    + run_quant_role_check(model_result.analysis, self.decode)
+                    + run_phase_format_check(
+                        model_result.analysis, self.decode))
 
         self.packing_errors = self._run("packing-consistency check", _packing)
 
@@ -525,11 +573,35 @@ class _Checks:
             "checkpoint-name check", run_checkpoint_name_check,
             model_result.analysis, hf_data.get("header"))
 
+    def _decode_walk(self):
+        """The decode form of the checkpoint walk: one token, one decode step,
+        every component in the form that phase runs. Built once per validate
+        and shared with the packing checks, so covering the decode graph with
+        the graph-internal gates costs no second walk."""
+        return Deployment(Program.of(self._resolved)).at(
+            batch=1, input_tokens=1).during("decode").checkpoint()
+
+    def _over_both_graphs(self, gate):
+        """`gate(analysis)` over the prefill walk and the decode walk, merged
+        to one statement per finding.
+
+        A `decode_variant` is the same component in the form a decode step
+        runs; a defect in either form is one defect, so the decode walk's
+        findings are added only where the prefill walk did not already make
+        the same statement. A decode walk that crashed judged nothing, and
+        its `check_crashed` finding gates in place of that judgement."""
+        first = gate(self.model_result.analysis)
+        if self.decode is None:
+            return _merged(first, (self.decode_crash, self.decode_crash)
+                           if isinstance(first, tuple) else self.decode_crash)
+        return _merged(first, gate(self.decode))
+
     def _run(self, label, fn, *args, **kwargs):
         self.ran.append(label)
         found = _guarded(label, fn, *args, **kwargs)
-        if any(isinstance(f, Finding) and f.kind == "check_crashed"
-               for f in found or ()):
+        if isinstance(found, (list, tuple)) and any(
+                isinstance(f, Finding) and f.kind == "check_crashed"
+                for f in found):
             self.crashed.append(label)
         return found
 

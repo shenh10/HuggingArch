@@ -92,7 +92,12 @@ def _numbers(*values: Any) -> Optional[List[Any]]:
 
 def _flag(bounds: Dict[str, Any], key: str) -> bool:
     value = bounds.get(key)
-    return value is not None and str(value).strip() == "1"
+    if value is None:
+        return False
+    # The resolved `dims:` carry a `Dim`, whose `str()` is `"1⟨overlap⟩"` —
+    # the name it was bound under, not the value. Read the value half.
+    val = value_of(value)
+    return val == 1 or str(val).strip() == "1"
 
 
 def _windows(analysis: Any) -> List[_Window]:
@@ -113,14 +118,19 @@ def _windows(analysis: Any) -> List[_Window]:
         axis = _normalized_axis(node, len(in_shape))
         if not 0 <= axis < len(in_shape) or axis >= len(shape.out):
             continue
+        # Only a key the call site declared is the slice's own statement:
+        # `node_dims` is the whole scope's binding, so a model-level dim named
+        # `start` or `overlap` must not state an offset for a slice that says
+        # nothing. `dims_raw` is the unresolved text the author wrote.
+        raw = getattr(node, "dims_raw", None) or {}
         own = node_dims.get(node.uid) or {}
         out.append(_Window(
             node=node,
             axis=axis,
             in_extent=in_shape[axis],
             out_extent=shape.out[axis],
-            start=own.get("start"),
-            overlap=_flag(own, "overlap"),
+            start=own.get("start") if "start" in raw else None,
+            overlap=_flag(own, "overlap") if "overlap" in raw else False,
         ))
     return out
 

@@ -33,10 +33,14 @@ def analysis():
             batch=1, input_tokens=64).analyze()
 
 
-def _node(uid, op, *sources, formula=None):
+def _node(uid, op, *sources, formula=None, dims_raw=None):
     return SimpleNamespace(
         uid=uid, op=op, local_formula=formula, inputs_obj=tuple(
-            SimpleNamespace(src=source) for source in sources))
+            SimpleNamespace(src=source) for source in sources),
+        children=(), display_path=str(uid), dims_raw=dict(dims_raw or {}),
+        declaration=(SimpleNamespace(implicit_score_scale=True)
+                     if op in OP_REGISTRY
+                     and OP_REGISTRY[op].implicit_score_scale else None))
 
 
 def _consumers_of(*nodes):
@@ -48,6 +52,10 @@ def _index_score(analysis):
     return next(n for n in analysis.program.nodes()
                 if (n.name or "").split(".")[-1] == "index_score"
                 and "qsa_attention" in n.display_path)
+
+
+def _analysis_of(*nodes):
+    return SimpleNamespace(program=SimpleNamespace(nodes=lambda: iter(nodes)))
 
 
 def test_only_the_three_attention_scores_carry_the_implicit_scale():
@@ -132,6 +140,18 @@ def test_a_scale_directly_on_the_chain_is_the_repeat():
     assert gate._reaches_selection(score, consumers) == (True, True)
 
 
+def test_a_scaled_path_beside_an_unscaled_one_is_still_the_repeat():
+    """D1 asks per path: reaching the selection unscaled on one branch does
+    not answer for the sibling that carries a `scale_const`."""
+    score = _node(1, "attention_score")
+    scale = _node(2, "scale_const", score)
+    relu = _node(3, "relu", score)
+    unscaled = _node(4, "topk", relu)
+    scaled = _node(5, "topk", scale)
+    consumers = _consumers_of(score, scale, relu, unscaled, scaled)
+    assert gate._reaches_selection(score, consumers) == (True, True)
+
+
 def test_a_chain_that_never_reaches_a_selection_is_not_an_indexer():
     score = _node(1, "attention_score")
     relu = _node(2, "relu", score)
@@ -151,4 +171,52 @@ def test_a_weighted_indexer_repeating_the_head_scale_is_an_audit_warning():
     reduced = _node(6, "sum_reduce", weighted)
     topk = _node(7, "topk", reduced)
     assert gate._weighted_repeat(score, _consumers_of(
-        score, relu, weights, weighted, reduced, topk)) is True
+        score, relu, weights, weighted, reduced, topk),
+        "d_indexer_head") is True
+
+
+def test_the_weights_audit_stops_at_a_weight_node():
+    """D2 walks back through the indexer's own chain alone: a `linear` owns a
+    weight, and what lies before it belongs to an earlier call."""
+    earlier = _node(1, "scale_const",
+                    formula="y = x / sqrt(d_indexer_head)")
+    linear = _node(2, "linear", earlier)
+    assert gate._branch_states_the_scale(linear, "d_indexer_head") is False
+    assert gate._branch_states_the_scale(earlier, "d_indexer_head") is True
+
+
+def test_a_weights_projection_does_not_reach_back_into_an_earlier_layer():
+    score = _node(1, "attention_score",
+                  dims_raw={"d_head": "d_indexer_head"})
+    relu = _node(2, "relu", score)
+    earlier = _node(3, "scale_const",
+                    formula="y = x / sqrt(d_indexer_head)")
+    linear = _node(4, "linear", earlier)
+    weighted = _node(5, "mul", relu, linear)
+    reduced = _node(6, "sum_reduce", weighted)
+    topk = _node(7, "topk", reduced)
+    assert gate._weighted_repeat(score, _consumers_of(
+        score, relu, earlier, linear, weighted, reduced, topk),
+        "d_indexer_head") is False
+
+
+def test_the_weights_audit_reads_the_score_dims_own_head_name():
+    """The head-dim name is the score's `d_head` declaration, not a name this
+    module picked, and both `^-0.5` and `sqrt(...)` state the scale."""
+    def warnings(head_dim, formula):
+        score = _node(1, "attention_score", dims_raw={"d_head": head_dim})
+        relu = _node(2, "relu", score)
+        weights = _node(3, "scale_const", _node(4, "linear"), formula=formula)
+        weighted = _node(5, "mul", relu, weights)
+        reduced = _node(6, "sum_reduce", weighted)
+        topk = _node(7, "topk", reduced)
+        return gate.run_score_scaling_check(
+            _analysis_of(score, relu, weights, weighted, reduced, topk))[1]
+
+    negative_half = warnings("d_foo", "w = w * d_foo^-0.5")
+    assert negative_half and "d_foo^-0.5" in negative_half[0].detail
+    assert warnings("d_foo", "w = w / sqrt(d_foo)")
+    # A formula naming the habitual variable is not the score's own name.
+    assert not warnings("d_other", "w = w * d_indexer_head^-0.5")
+    # A score that declares no `d_head` states nothing to read.
+    assert not warnings("", "w = w * d_indexer_head^-0.5")
