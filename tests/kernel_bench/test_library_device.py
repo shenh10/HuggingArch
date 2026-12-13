@@ -24,6 +24,16 @@ def test_vllm_ascend_declares_npu():
     assert get_library("vllm_ascend").device == "npu"
 
 
+def test_ascend_float_formats_stay_inside_the_dtype_vocabulary():
+    """The plugin's float interface is its own fact; the dtype table is the
+    gate that keeps those spellings meaningful as a KernelSignature slot."""
+    from backend.arch.dtypes import accepted_dtype_names
+    from kernel_bench.providers.ascend import _ASCEND_FLOAT
+
+    assert _ASCEND_FLOAT
+    assert set(_ASCEND_FLOAT) <= accepted_dtype_names()
+
+
 def test_torch_is_not_bound_to_one_accelerator():
     assert get_library("torch").device is None
 

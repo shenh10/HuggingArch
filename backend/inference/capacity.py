@@ -1846,6 +1846,7 @@ def _capacity_preparation(
         deployment=ServingDeployment.at(
             activation_dtype=resolved_precision.model_dtype,
             server_flags=knobs.framework_options),
+        card=card.environment,
     )
 
     artifacts = all_artifacts = basis.artifacts

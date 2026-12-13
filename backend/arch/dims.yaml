@@ -507,6 +507,15 @@ symbols:
       Part of the cell because it decides how many members share a node, and
       therefore which fabric the launch runs on — an 8-rank all-reduce inside
       one node is not the same measurement as one across eight.
+  n_comm_domain:
+    kind: whole
+    group: parallelism
+    meaning: >-
+      A collective group's physical reach as the ordered tier code
+      `comm_cost.COMM_REACH_NAMES` names: one chassis, the scale-up domain it
+      belongs to, or past it. A VARIANT axis: absent means the common
+      intra-host case, so a row measured before wider scale-up domains existed
+      keeps its canonical shape byte-for-byte.
   n_tokens:
     kind: whole
     group: moe_routing
@@ -868,6 +877,14 @@ symbols:
       Number of parallel hidden copies in the residual stream (a.k.a. `hc_mult`). V4-Pro
       default = 4.
     config: hc_mult
+  sinkhorn_repeat:
+    kind: whole
+    group: hyper_connections
+    meaning: >-
+      Sinkhorn normalisation rounds the hyper-connection pre-mix runs over its
+      cross-mix block. It is work, not an operand extent: two iteration counts
+      are two measurements of the same launch shape.
+    config: hc_sinkhorn_iters
   d_hc_mix:
     kind: whole
     group: hyper_connections

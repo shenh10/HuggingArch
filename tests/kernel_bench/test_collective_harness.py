@@ -192,18 +192,22 @@ def _skipped(signature: str, mine: "torch.Tensor", world: int) -> list:
                                        "reduce_scatter", "all_to_all"])
 @pytest.mark.parametrize("world", [2, 4])
 def test_each_oracle_is_the_exchange_and_not_its_absence(signature, world):
-    from kernel_bench.comm import rank_tensor
     from kernel_bench.refs import get_ref
-    gen = torch.Generator().manual_seed(7)
-    payload = torch.randn(4096, generator=gen)
-    inputs = {"payload": payload, "n_comm_ranks": world, "n_comm_stride": 1}
     spec = get_ref(signature)
-    assert spec.per_rank == ("payload",)
-    expected = spec.reference(inputs)
-    simulated = _simulate(signature, [rank_tensor(payload, r, world)
-                                      for r in range(world)])
-    torch.testing.assert_close(expected, simulated)
-    for wrong in _skipped(signature, payload, world):
+
+    # The group oracle owns its per-rank draw: `_collective_inputs`
+    # materializes the buffer for the rank named by `inv.rank`, from that
+    # rank's seed. `RefSpec.per_rank` stays empty so the group harness does
+    # not rotate a buffer that is already rank-specific.
+    assert spec.per_rank == ()
+    inv = _inv(signature=signature, ranks=world)
+    inputs = [spec.make_inputs(inv.at_rank(rank), "cpu", None)
+              for rank in range(world)]
+    expected = spec.reference(inputs[0])
+    simulated = _simulate(signature, [one["payload"] for one in inputs])
+    torch.testing.assert_close(expected, simulated.to(dtype=expected.dtype))
+    for wrong in _skipped(signature, inputs[0]["payload"], world):
+        wrong = wrong.to(dtype=expected.dtype)
         assert not torch.allclose(expected, wrong, atol=1e-2), (
             "the oracle agrees with a launch that never exchanged anything")
 

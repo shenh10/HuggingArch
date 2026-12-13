@@ -5498,8 +5498,11 @@ def _collective_reference(inputs: Dict[str, Any]):
     n_elems = int(payload.numel())
     device = payload.device
     payloads = [
-        _collective_payload(signature, n_elems, ranks, r, torch.float32,
-                            "cpu", seeds[r]).reshape(-1)
+        # At the cell's dtype first: the ranks the launch reads hold
+        # quantised operands, and an oracle that redraws them in fp32 sums
+        # buffers the kernel never saw. Then fp32 for the accumulation.
+        _collective_payload(signature, n_elems, ranks, r, dt,
+                            "cpu", seeds[r]).reshape(-1).float()
         for r in range(ranks)
     ]
     stacked = torch.stack(payloads, dim=0)

@@ -331,6 +331,9 @@ NAME_LIST_EXEMPT: Dict[Tuple[str, str], str] = {
     ("backend/inference/frontier.py", "AXES"): "sole declaration of phase x track -> (per_user, per_gpu) rate fields; pinned == CloudPhase with all 12 rate fields verified in real measured throughput_cloud points and frontier_view/line_view in tests/backend/inference/test_frontier.py",
     ("backend/inference/frontier.py", "LINE_AXES"): "sole declaration of line-view X axis -> cloud coordinate; line_view rejects unknown axes at runtime and pinned == LineAxis with values <= POINT_DIMS in tests/backend/inference/test_frontier.py",
     ("backend/api/sweep_runtime.py", "_COMPARE_VIEWS"): "sole declaration of Compare frontier view groupings; all grouping coordinates pinned <= SweepCloudDim and behaviorally verified through frontier_view in tests/backend/inference/test_frontier.py",
+    ("backend/inference/comm_cost.py", "COMM_REACH_NAMES"): "sole CLI spelling -> ordered physical-reach code mapping; values are checked against COMM_REACHES and round-tripped through comm_reach / driver._reach_code in tests/backend/inference/test_comm_cost.py and tests/kernel_bench/test_collective_group.py",
+    ("kernel_bench/device.py", "DEVICES"): "sole implemented-device-backend vocabulary; backend_named refuses a name outside it and tests/kernel_bench/test_device_backend.py plus test_library_device.py pin every library/device fact to it and to gpu_specs.sheet_devices",
+    ("kernel_bench/providers/ascend.py", "_ASCEND_FLOAT"): "sole declaration of vLLM-Ascend's float-format interface; every Ascend KernelSignature slot is built from it, and the fused-span provider tests pin its card-side meaning against the torch floor and CUDA wrappers",
 }
 
 _UPPER = re.compile(r"^_?[A-Z][A-Z0-9_]+$")

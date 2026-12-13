@@ -44,6 +44,7 @@ from typing import Any, Dict
 from ..invocation import Invocation
 from ..env import Env
 from . import (BenchCase, KernelSignature, Launch, Provider, register)
+from backend.arch.op_names import may_only_cover, op_names
 
 #: The paged-KV page vLLM-Ascend's attention backends actually run, from
 #: the binding (`framework_bindings/vllm_ascend.yaml` `kv_block_size`,
@@ -396,7 +397,7 @@ register(Provider(
 #: `vllm_ascend/utils.py:455-458` prepends exactly this to
 #: `ASCEND_CUSTOM_OPP_PATH`, and the plugin does it at import time —
 #: before anything touches a device.
-_CUSTOM_OPP_REL = ("_cann_ops_custom", "vendors", "custom_transformer")
+_CUSTOM_OPP_REL = "_cann_ops_custom/vendors/custom_transformer"
 
 #: `ASCEND_CUSTOM_OPP_PATH` as this process found it, read at import of this
 #: module — which is before any provider runs and before the first device
@@ -434,7 +435,7 @@ def _c_ascend():
     import vllm_ascend
 
     vendor = os.path.join(os.path.dirname(vllm_ascend.__file__),
-                          *_CUSTOM_OPP_REL)
+                          _CUSTOM_OPP_REL)
     # Judged against what the PROCESS inherited, not what is there now:
     # the `import vllm_ascend` two lines up added `vendor` to the live
     # variable whether or not CANN ever saw it.
@@ -1169,7 +1170,14 @@ def _hccl_build(op: str):
     return build
 
 
-for _op in ("all_reduce", "all_gather", "reduce_scatter", "all_to_all"):
+_HCCL_COLLECTIVES = tuple(op_names(
+    "all_reduce", "all_gather", "reduce_scatter", "all_to_all",
+    covers=may_only_cover(
+        "the group collectives HCCL serves; a point-to-point send is a "
+        "communication op but not one of these launches",
+        lambda _name, spec: spec.is_comm_op
+        and spec.collective_schedule != "point_to_point")))
+for _op in _HCCL_COLLECTIVES:
     register(Provider(
         library="vllm_ascend", signature=_op,
         kernel_impl=f"hccl_{_op}", import_name="torch_npu",

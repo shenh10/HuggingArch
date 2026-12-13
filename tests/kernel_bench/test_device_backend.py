@@ -14,6 +14,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.inference.benchmarks import TIMING_METHODS
+from backend.inference.gpu_specs import sheet_devices
 from kernel_bench.device import DEVICES, NoDeviceBackend, backend_named
 from kernel_bench.env import Env
 from kernel_bench.providers import Provider
@@ -21,6 +22,12 @@ from kernel_bench.timing import _method
 
 
 class TestEnvNamesOneDevice(unittest.TestCase):
+
+    def test_the_backend_vocabulary_is_the_sheet_device_vocabulary(self):
+        # The sheet names the platforms; this module names the backends it
+        # can actually reach. They must not fork: a new sheet device with no
+        # backend would pass through as a name and fail only inside a run.
+        self.assertEqual(set(DEVICES), sheet_devices())
 
     def test_cuda_available_is_derived_not_stored(self):
         # One stored fact. Two fields answering "which device" could differ,

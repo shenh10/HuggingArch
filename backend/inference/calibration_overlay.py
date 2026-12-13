@@ -1165,17 +1165,20 @@ def parallel_signature(parallel: Any) -> str:
 def resolve_framework_binding(
     *, framework: Optional[str],
     deployment: Optional[ServingDeployment] = None,
+    card: Any = None,
 ) -> tuple:
     """`(framework, binding)` an estimate runs under: the named framework's
     binding, or the default framework's (`DEFAULT_FRAMEWORK`) when none is
     named, deployed on `deployment`; no binding for `THEORY`, the engine's own
-    analysis. The one place a request's framework is resolved."""
+    analysis. The one place a request's framework is resolved. A caller that
+    knows the card passes it too: the binding and the card must agree on the
+    device before either prices anything."""
     fw = framework or DEFAULT_FRAMEWORK
     if fw == THEORY:
         return THEORY, None
     framework_binding = get_binding(fw)
     if framework_binding is not None and deployment is not None:
-        framework_binding = framework_binding.deployed(deployment)
+        framework_binding = framework_binding.deployed(deployment, card=card)
     return fw, framework_binding
 
 
@@ -1221,6 +1224,7 @@ def _resolve_overlay_context(
     measurement_scope: Any = None,
     calibration_rows: Optional[list] = None,
     deployment: Optional[ServingDeployment] = None,
+    card: Any = None,
 ) -> tuple:
     """Resolve the (framework, framework_binding, strategy,
     enable_measured_lookup) tuple once. Pulled out of the overlay walk so
@@ -1233,15 +1237,16 @@ def _resolve_overlay_context(
     once per estimate, for the keys its overlays ask (`OverlayWalk.keys`,
     `op_calibration.registry_for`).
 
-    The binding comes back `deployed` on `deployment` (GPU device,
-    activation dtype, server flags), so an entry whose framework runs its
-    kernel only under conditions is answered for this request."""
+    The binding comes back `deployed` on `deployment` (activation dtype,
+    server flags) and, when the caller names the card, its device, so an
+    entry whose framework runs its kernel only under conditions is answered
+    for this request."""
     reads = bool(measurement_scope is not None and measurement_scope.reads)
     enable_measured_lookup = (
         looks_up(selection_mode) and (reads or bool(calibration_rows)))
 
     fw, framework_binding = resolve_framework_binding(
-        framework=framework, deployment=deployment)
+        framework=framework, deployment=deployment, card=card)
 
     strategy = "envelope" if selection_mode == "envelope" else "latest"
     return (fw, framework_binding, strategy, enable_measured_lookup)

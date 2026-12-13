@@ -280,7 +280,8 @@ def _cmd_run(argv: List[str]) -> int:
                          "carries n_comm_stride; this is the box mapping")
     ap.add_argument("--comm-origin", type=int, default=0,
                     help="first die of a collective group (default 0)")
-    ap.add_argument("--comm-domain", choices=("host", "scaleup", "scaleout"),
+    from backend.inference.comm_cost import COMM_REACH_NAMES
+    ap.add_argument("--comm-domain", choices=tuple(COMM_REACH_NAMES),
                     default=None,
                     help="how far this run's collective groups PHYSICALLY "
                          "reach: one chassis, the scale-up domain it "

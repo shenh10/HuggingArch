@@ -15,7 +15,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch.layout.comm_volume import RouteFanout, ring_factor
 from backend.inference.comm_cost import (
     COMM_OPS, COMM_REACH_HOST, COMM_REACH_SCALEOUT, COMM_REACH_SCALEUP,
-    Fabric, PlacementLevel, collective_latency,
+    COMM_REACHES, COMM_REACH_NAMES, Fabric, PlacementLevel,
+    collective_latency,
     collective_per_rank_bytes, collective_phases, comm_reach,
     members_per_node, placement_levels, price_collective, routed_shares,
 )
@@ -1099,6 +1100,13 @@ class TheReachOfAGroup(unittest.TestCase):
             self.assertEqual(
                 comm_reach(world, base_stride=1, ranks_per_host=16),
                 COMM_REACH_HOST, world)
+
+    def test_the_person_spellings_name_the_ordered_codes(self):
+        """One spelling per tier, in reach order, with no code unnameable."""
+        self.assertEqual(
+            tuple(sorted(COMM_REACH_NAMES, key=COMM_REACH_NAMES.get)),
+            ("host", "scaleup", "scaleout"))
+        self.assertEqual(set(COMM_REACH_NAMES.values()), set(COMM_REACHES))
 
     def test_without_a_wider_domain_leaving_the_chassis_is_scaleout(self):
         """What the two-valued reading has always said, unchanged: a card

@@ -35,7 +35,7 @@ from backend.arch.eval.fusion import (FusedNode, Fusion, Framework,
                                       rebase_analysis)
 from backend.arch.eval.transforms import Deployment
 from backend.arch.schema.fusion import FusionOpSpec
-from backend.inference.framework_bindings import get_binding
+from backend.inference.framework_bindings import UNKNOWN_CARD, get_binding
 from backend.inference.fusion_plans import FUSION_SCHEMES
 from tests.snapshots import shared_program, shared_walk
 
@@ -227,7 +227,8 @@ class TestOneMemberTwoPorts(unittest.TestCase):
 class TestPlansPublishingOnlyMainOutputsAreUntouched(unittest.TestCase):
     def test_gpu_bindings_have_no_secondary_port_on_this_model(self):
         for name in ("vllm", "sglang"):
-            framework = Framework.of(get_binding(name), FUSION_SCHEMES)
+            framework = Framework.of(get_binding(name), FUSION_SCHEMES,
+                                     UNKNOWN_CARD)
             fused = shared_walk(_deployment().fused(framework))
             launches = [n for n in fused.program.nodes()
                         if isinstance(n, FusedNode)]
