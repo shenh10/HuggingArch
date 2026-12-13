@@ -232,7 +232,11 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/traffic.py::_activation_reads::zero-test",
     "backend/arch/eval/traffic.py::_activation_reads::zero-test#2",
     "backend/arch/eval/traffic.py::_activation_reads::zero-test#3",
-    "backend/arch/eval/traffic.py::_activation_reads::zero-test#4",
+    # `len(part.branch.parts) > 1` is a structural count of lineage records,
+    # never a magnitude: `ContextBranch.parts` is a tuple of dataclasses and
+    # Python's `len` returns an `int` before any extent in those records is
+    # read. The scan names it because the tuple's elements carry extents.
+    "backend/arch/eval/traffic.py::_activation_reads::order-decision",
     # `not branch.gathered` reads a field declared `bool` on
     # `_EdgeBranchRead`, set from `_activation_reads`'s own flag: whether
     # the evaluator says this reader gathers the branch, which no workload

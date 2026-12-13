@@ -1366,6 +1366,116 @@ def _split_context(elements: Extent, coverage: ContextCoverage,
     return _ContextSplit(parts=parts)
 
 
+def _branch_fresh_rows(branch: ContextBranch, program: Any, shapes: Any,
+                       frame_divisor: Any) -> Optional[Extent]:
+    """The fresh rows one positional branch's feature parts agree on.
+
+    A composite row has no scalar producer: its parts may come from different
+    launches. Co-positionality is the structural law that makes them one row,
+    so the branch asks every part's producer and refuses rather than silently
+    adopting the first producer's row count.
+    """
+    fresh: Optional[Extent] = None
+    where: Optional[str] = None
+    for part in branch.parts:
+        if part.producer is None:
+            return None
+        producer = program.by_uid(part.producer)
+        rows = cache.producer_fresh_rows(producer, shapes)
+        if rows is None:
+            return None
+        rows = rows / exact(frame_divisor)
+        if fresh is None:
+            fresh, where = rows, producer.display_path
+        elif not same_law(fresh, rows):
+            raise ValueError(
+                f"co-positional feature parts declare different fresh rows: "
+                f"{where!r} has {fresh!r}, {producer.display_path!r} has "
+                f"{rows!r}")
+    return fresh
+
+
+def _part_written(part: cache.KVPartLineage, program: Any,
+                  launch_of: Optional[Mapping[int, Any]],
+                  cached: Optional[Mapping[int, Any]], shapes: Any,
+                  ) -> Optional[Written]:
+    """One feature part's width and format.
+
+    A cached part carries its exact ``CachedTensor`` record. A live part is
+    resolved from the producer port it came from; when no declaration exists,
+    the structural format's plain element width is the only remaining fact.
+    """
+    source = part.source
+    if isinstance(source, cache.CachedTensor):
+        return Written(source.written_width, source.dtype, source)
+    node = (program.by_uid(part.producer)
+            if part.producer is not None else None)
+    if node is not None:
+        written = declared_output(
+            node, program, launch_of, port=part.port or "",
+            cached=cached, shapes=shapes)
+        if written is not None:
+            return written
+    fmt = part.spec.format
+    if fmt is None:
+        return None
+    return Written(fmt.bytes_per_element(part.spec.inner), fmt.dtype)
+
+
+def _feature_part_shares(branch_elements: Extent,
+                         branch: ContextBranch) -> Tuple[Extent, ...]:
+    """One positional branch's elements split over its feature parts.
+
+    The split is proportional to each part's declared element count. Position
+    ownership is shared; feature ownership is not.
+    """
+    specs = tuple(part.spec.elements or 0 for part in branch.parts)
+    total = sum(specs)
+    if same_law(total, 0):
+        if len(specs) == 1:
+            return (branch_elements,)
+        if same_law(branch_elements, 0):
+            return tuple(0 for _part in specs)
+        raise ValueError(
+            "a composite KV row has no per-part element counts to split "
+            f"{branch_elements!r} by")
+    return tuple(
+        ratio(branch_elements * elements, total, empty=0)
+        for elements in specs)
+
+
+def _feature_part_reads(
+        branch: ContextBranch, element_shares: Tuple[Extent, ...],
+        program: Any,
+        launch_of: Optional[Mapping[int, Any]],
+        cached: Optional[Mapping[int, Any]], shapes: Any,
+        ) -> Tuple[Tuple["_EdgePartRead", ...], Extent]:
+    """Price one positional branch's feature parts.
+
+    The caller supplies each part's element share so a mixed branch can clip
+    cached parts to their fresh rows while leaving live parts on the
+    activation path. Bytes are summed per part; the returned scalar width is
+    only a derived compatibility value.
+    """
+    records: List[_EdgePartRead] = []
+    bytes_read: Extent = 0
+    for part, elements in zip(branch.parts, element_shares, strict=True):
+        written = _part_written(part, program, launch_of, cached, shapes)
+        if written is None:
+            raise ValueError(
+                f"feature part {part.part_index} of branch "
+                f"{branch.rows!r} has no width declaration")
+        records.append(_EdgePartRead(
+            lineage=part,
+            elements=elements,
+            width=written.width,
+            dtype=written.dtype,
+            format=(written.format if written.format is not None
+                    else part.spec.format)))
+        bytes_read = bytes_read + elements * written.width
+    return tuple(records), bytes_read
+
+
 def derive(analysis: Any, *,
            geometry: Optional[TrafficGeometry] = None,
            program: Any = None,
@@ -2371,10 +2481,13 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
         if covered is not None and context_srcs[covered.uid].seeds:
             coverage = context_srcs[covered.uid]
             split = _split_context(elements, coverage)
+            frame_divisor = _cache_view_frame_divisor(
+                src, cache_view_frame_divisor,
+                cached_uids=cached_uids, edges=edges)
             if split is not None and all(
-                    cache.producer_fresh_rows(
-                        program.by_uid(part.branch.producer), shapes)
-                    is not None for part in split.parts):
+                    _branch_fresh_rows(part.branch, program, shapes,
+                                       frame_divisor) is not None
+                    for part in split.parts):
                 # A mixed sequence union is settled branch by branch. A live
                 # branch has no seed and stays activation for the rows its
                 # `KVLength` declares. A cache branch at a
@@ -2384,6 +2497,8 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                 # once — downstream — as persistent-cache rows.
                 branch_records: List[_EdgeBranchRead] = []
                 taken: Extent = 0
+                feature_records: List[_EdgePartRead] = []
+                feature_bytes: Extent = 0
                 # Both flags below are Python truths, not magnitudes, and
                 # the magnitude question in this block is `where`'s: whether
                 # a branch's fresh rows fall short of the rows it carries is
@@ -2397,49 +2512,54 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                 # exemption with the same reason.
                 gathering = gathered is not None and any(
                     seed in gathered for seed in split.seeds)
-                frame_divisor = _cache_view_frame_divisor(
-                    src, cache_view_frame_divisor,
-                    cached_uids=cached_uids, edges=edges)
                 for part in split.parts:
-                    producer = program.by_uid(part.branch.producer)
-                    # `exact(frame_divisor)`: the divisor is the view's cut
-                    # over the landed tensor's cut and is built as an exact
-                    # `Rational` (`physical_cost._cache_view_frame_divisors`),
-                    # except on the paths that return the literal `1`. Read
-                    # exactly, the quotient is SymPy's in either domain; `/`
-                    # on the bare `1` turned a decode row count into a float.
-                    fresh_rows = (
-                        cache.producer_fresh_rows(producer, shapes)
-                        / exact(frame_divisor))
+                    fresh_rows = _branch_fresh_rows(
+                        part.branch, program, shapes, frame_divisor)
                     reads_cache_branch = bool(part.branch.seeds)
                     cache_reads = (_always if gathering and reads_cache_branch
                                    else sp.Lt)
                     more = (fresh_rows, part.rows)
-                    if reads_cache_branch:
+                    shares = _feature_part_shares(
+                        part.elements, part.branch)
+                    settled_shares: List[Extent] = []
+                    for lineage, share in zip(
+                            part.branch.parts, shares, strict=True):
+                        if lineage.seed is None:
+                            # A live part's declared rows are the law; the
+                            # reader always spans the rows that arrived.
+                            settled_shares.append(share)
+                            continue
                         fresh_elements = ratio(
-                            part.elements * fresh_rows, part.rows, empty=0)
-                        branch_elements = where(
+                            share * fresh_rows, part.rows, empty=0)
+                        settled_shares.append(where(
                             cache_reads, more,
                             fresh_elements if uid in context_srcs else 0,
-                            part.elements)
+                            share))
                         if uid not in context_srcs:
-                            for seed in part.branch.seeds:
-                                seeds_read[seed] = _wider(
-                                    seeds_read.get(seed, 0),
-                                    where(cache_reads, more, 1, 0))
-                    else:
-                        # A live marker's declared rows are the law; the
-                        # union reader always spans the rows that arrived.
-                        branch_elements = part.elements
-                    branch_records.append(_EdgeBranchRead(
-                        producer=part.branch.producer,
-                        seeds=part.branch.seeds,
-                        rows=part.rows,
-                        law_node=part.branch.law_node,
-                        elements=branch_elements,
-                        spanned=same_law(branch_elements, part.elements),
-                        gathered=(gathered is not None
-                                  and not part.branch.seeds)))
+                            seeds_read[lineage.seed] = _wider(
+                                seeds_read.get(lineage.seed, 0),
+                                where(cache_reads, more, 1, 0))
+                    branch_elements = sum(settled_shares)
+                    branch_feature_records: Tuple[_EdgePartRead, ...] = ()
+                    if len(part.branch.parts) > 1:
+                        branch_feature_records, branch_part_bytes = (
+                            _feature_part_reads(
+                                part.branch, tuple(settled_shares), program,
+                                launch_of, writers, shapes))
+                        feature_records.extend(branch_feature_records)
+                        feature_bytes = feature_bytes + branch_part_bytes
+                    branch_records.append(
+                        _EdgeBranchRead(
+                            producer=part.branch.producer,
+                            seeds=part.branch.seeds,
+                            rows=part.rows,
+                            law_node=part.branch.law_node,
+                            elements=branch_elements,
+                            spanned=same_law(branch_elements, part.elements),
+                            gathered=(gathered is not None
+                                      and any(lineage.seed is None
+                                              for lineage in part.branch.parts)),
+                            parts=branch_feature_records))
                     taken = taken + branch_elements
                 branch = in_override
                 if branch is None and src is not None:
@@ -2451,18 +2571,27 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                     branch = Written(
                         produced_width(src, port, precision, program),
                         produced_dtype(src, port, precision, program))
-                branch_width = branch.width
-                reads = reads + taken * branch_width
+                if feature_records:
+                    branch_width = (ratio(feature_bytes, taken, empty=0)
+                                    if not same_law(taken, 0) else 0)
+                    reads = reads + feature_bytes
+                else:
+                    branch_width = branch.width
+                    reads = reads + taken * branch_width
                 edge_reads.append(_EdgeRead(
                     producer=None if src is None else src.uid,
                     port=(refs[index].port if index < len(refs) else ""),
-                    elements=taken, width=branch_width, dtype=branch.dtype,
+                    elements=taken, width=branch_width,
+                    dtype=(feature_records[0].dtype
+                           if feature_records and feature_records[0].dtype
+                           else branch.dtype),
                     inner=(dims[-1] if dims else None),
                     index=index, fanout=divided_by,
                     headless_store=headless_store,
                     spanned=all(record.spanned
                                 for record in branch_records),
-                    branches=tuple(branch_records)))
+                    branches=tuple(branch_records),
+                    parts=tuple(feature_records)))
                 continue
             if split is not None:
                 # The complement of the branch-by-branch settlement above:
@@ -2645,6 +2774,10 @@ class _EdgeRead:
     #: one term per input edge, while this records why a mixed edge is partly
     #: activation and partly cache.
     branches: Tuple["_EdgeBranchRead", ...] = ()
+    #: The feature parts of a logical composite row. Empty for an ordinary
+    #: one-part edge; when present, billing iterates parts rather than using a
+    #: scalar dtype/width.
+    parts: Tuple["_EdgePartRead", ...] = ()
 
 
 @dataclass(frozen=True)
@@ -2758,6 +2891,24 @@ class _EdgeBranchRead:
     gathered: bool = False
     #: The stream marker that stated `rows` (and a live gather's pairs).
     law_node: Optional[int] = None
+    #: The feature parts this branch carries, with their own byte records.
+    parts: Tuple["_EdgePartRead", ...] = ()
+
+
+@dataclass(frozen=True)
+class _EdgePartRead:
+    """One feature part's contribution to an edge read.
+
+    A composite logical row is not one dtype-wide tensor. This record keeps the
+    part's lineage and the bytes that part actually contributes, so traffic can
+    sum heterogeneous parts instead of averaging them.
+    """
+
+    lineage: cache.KVPartLineage
+    elements: Extent
+    width: Extent
+    dtype: Optional[str] = None
+    format: Any = None
 
 
 def _one_cache_law(reader: Identified, sources, cached_uids, context_srcs,
@@ -3167,8 +3318,9 @@ def _settle_gathered_live_reads(out: Dict[int, Traffic], *, analysis: Any,
     each spans. Settled after the walk; it stays activation traffic because
     these rows are not cached.
     """
-    groups: Dict[Tuple[int, int], List[Tuple[
-        int, "_EdgeRead", "_EdgeBranchRead", Extent, Extent]]] = {}
+    groups: Dict[Tuple[int, int, int], List[Tuple[
+        int, int, "_EdgeBranchRead", Optional["_EdgePartRead"], int, int,
+        Extent, Extent]]] = {}
     for uid, traffic in out.items():
         if not any(branch.gathered
                    for edge in traffic.in_edges
@@ -3177,12 +3329,12 @@ def _settle_gathered_live_reads(out: Dict[int, Traffic], *, analysis: Any,
         node = program.by_uid(uid)
         if node is None:
             continue
-        for edge in traffic.in_edges:
-            for branch in edge.branches:
+        for edge_position, edge in enumerate(traffic.in_edges):
+            for branch_index, branch in enumerate(edge.branches):
                 # `_EdgeBranchRead.gathered` is declared `bool` and is set
-                # from one (`gathered is not None and not …seeds` in
-                # `_activation_reads`): whether the evaluator says this
-                # reader gathers the branch, which no workload changes. The
+                # from one Python flag in `_activation_reads`: whether this
+                # reader gathers any live feature part, which no workload
+                # changes. The
                 # magnitudes of the branch are `elements` and `rows` below,
                 # and they are multiplied, never decided. So no expression
                 # reaches this truth test, and
@@ -3190,7 +3342,6 @@ def _settle_gathered_live_reads(out: Dict[int, Traffic], *, analysis: Any,
                 # exemption with the same reason.
                 if not branch.gathered:
                     continue
-                span = branch.elements * edge.width
                 law_node = branch.law_node or branch.producer
                 length = analysis.kv_lengths.get(law_node)
                 if length is None or length.pairs is None:
@@ -3205,33 +3356,85 @@ def _settle_gathered_live_reads(out: Dict[int, Traffic], *, analysis: Any,
                 selected_queries = (
                     ratio(length.pairs, branch.rows, empty=0)
                     * _query_share(analysis, node, shapes, program))
-                law = span * selected_queries
-                entry = (uid, edge, branch, span, law)
-                groups.setdefault((law_node, uid), []).append(entry)
+                live_parts = tuple(
+                    (part_slot, part) for part_slot, part
+                    in enumerate(branch.parts)
+                    if part.lineage.seed is None)
+                if live_parts:
+                    for part_slot, part in live_parts:
+                        span = part.elements * part.width
+                        law = span * selected_queries
+                        entry = (uid, edge_position, branch, part,
+                                 branch_index, part_slot, span, law)
+                        groups.setdefault(
+                            (law_node, part.lineage.part_index, uid),
+                            []).append(entry)
+                else:
+                    span = branch.elements * edge.width
+                    law = span * selected_queries
+                    entry = (uid, edge_position, branch, None,
+                             branch_index, -1, span, law)
+                    groups.setdefault((law_node, -1, uid), []).append(entry)
 
     for entries in groups.values():
-        law = entries[0][4]
+        law = entries[0][7]
         if any(expr_of(other) != expr_of(law)
-               for other in (entry[4] for entry in entries[1:])):
+               for other in (entry[7] for entry in entries[1:])):
             raise ValueError(
                 "one kernel gathers one live stream at different "
                 "query-by-row sizes on its edges; its read has no one law to "
                 "allocate over them")
-        total = sum(entry[3] for entry in entries)
+        total = sum(entry[6] for entry in entries)
         count = len(entries)
         for entry in entries:
-            uid, edge, branch, span, _law = entry
+            (uid, edge_position, branch, part, branch_index, part_slot,
+             span, _law) = entry
             share = where(_is_one, (count,), law, ratio(
                 law * span, total, empty=ratio(law, count, empty=0)))
-            allocated = ratio(share, edge.width, empty=0)
-            branches = tuple(
-                replace(other, elements=allocated,
-                        spanned=same_law(allocated, other.elements))
-                if other is branch else other
-                for other in edge.branches)
-            edges = tuple(
-                replace(other, branches=branches) if other is edge else other
-                for other in out[uid].in_edges)
+            current_edge = out[uid].in_edges[edge_position]
+            current_branch = current_edge.branches[branch_index]
+            if part is not None:
+                allocated = ratio(share, part.width, empty=0)
+                parts = list(current_branch.parts)
+                parts[part_slot] = replace(
+                    parts[part_slot], elements=allocated)
+                branch_elements = sum(record.elements for record in parts)
+                settled = replace(
+                    current_branch,
+                    parts=tuple(parts),
+                    elements=branch_elements,
+                    spanned=same_law(branch_elements,
+                                     current_branch.elements))
+            else:
+                allocated = ratio(share, edge.width, empty=0)
+                settled = replace(
+                    current_branch,
+                    elements=allocated,
+                    spanned=same_law(allocated, current_branch.elements))
+            branch_list = list(current_edge.branches)
+            branch_list[branch_index] = settled
+            branches = tuple(branch_list)
+            edge_parts = tuple(
+                record for record_branch in branches
+                for record in record_branch.parts)
+            edge_elements = sum(record_branch.elements
+                                for record_branch in branches)
+            edge_bytes = sum(
+                record.elements * record.width
+                for record in edge_parts)
+            edge_width = (ratio(edge_bytes, edge_elements, empty=0)
+                          if edge_parts
+                          and not same_law(edge_elements, 0)
+                          else current_edge.width)
+            settled_edge = replace(
+                current_edge,
+                branches=branches,
+                parts=edge_parts,
+                elements=edge_elements,
+                width=edge_width)
+            edge_list = list(out[uid].in_edges)
+            edge_list[edge_position] = settled_edge
+            edges = tuple(edge_list)
             out[uid] = replace(
                 out[uid],
                 act_reads=out[uid].act_reads - span + share,

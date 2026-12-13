@@ -1549,6 +1549,7 @@ _HANDLERS = op_keyed({
     "transpose": _geometry.transpose,
     "broadcast": _geometry.broadcast,
     "concat": _geometry.concat,
+    "kv_feature_concat": _geometry.concat,
     "scatter_rows_replace": _geometry.scatter_rows,
     "scatter_rows_add": _geometry.scatter_rows,
     "kv_stream_concat": _geometry.kv_stream_concat,

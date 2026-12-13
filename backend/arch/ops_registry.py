@@ -1324,6 +1324,29 @@ register_op(OpSpec("concat",
                 "`torch.cat` always allocates). is_view_op=False.",
 ))
 
+
+# A logical KV feature row: the consumer's kernel reads several
+# cache/activation records as one row without materialising a single tensor
+# at one dtype. This is not `concat`: `concat` writes one real tensor, while
+# this op is the algebra that says the operands are co-positional feature
+# parts. It is zero-copy and preserves each part's own format, width and
+# lineage; a caller that wants one contiguous tensor must cast and materialise
+# explicitly.
+register_op(OpSpec("kv_feature_concat",
+    inline_in_forward=True,
+    couples_on=("in_a", "in_b"),
+    shape_in=(("B", "s_ctx", "in_a"), ("B", "s_ctx", "in_b")),
+    shape_out=("B", "s_ctx", "out"),
+    shape_kind="axis_concat",
+    flops_fn=_zero,
+    params_fn=_zero,
+    is_view_op=True,
+    formula="kv_row = [kv_a, kv_b]   (logical feature parts; no copy, no cast)",
+    description="Logical KV feature-row join: co-positional operands become "
+                "one composite row schema. Zero-copy; each part keeps its own "
+                "dtype, format, width and lineage.",
+))
+
 # Pure view-split / view-merge ops. Decompose the per-head reshape
 # (B,s_ctx,n_heads·d_head) ↔ (B,n_heads,s_ctx,d_head) into two atomic steps:
 #   head-split  ≡  view_split (axis -1 → (n_heads, d_head))  →  transpose [0,2,1,3]

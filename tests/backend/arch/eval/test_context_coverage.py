@@ -102,10 +102,21 @@ def test_a_stated_seed_length_reaches_the_union_branch():
 
 def test_a_mixed_union_refuses_an_unstated_branch_share():
     coverage = cache_mod.ContextCoverage((
-        cache_mod.ContextBranch(seeds=frozenset((1,)), rows=64,
-                                producer=1),
-        cache_mod.ContextBranch(seeds=frozenset(), rows=None,
-                                producer=2),
+        cache_mod.ContextBranch(rows=64, parts=(
+            cache_mod.KVPartLineage(
+                part_index=0,
+                spec=cache_mod.KVPartSpec(),
+                producer=1,
+                seed=1,
+                law_node=1,
+            ),)),
+        cache_mod.ContextBranch(rows=None, parts=(
+            cache_mod.KVPartLineage(
+                part_index=0,
+                spec=cache_mod.KVPartSpec(),
+                producer=2,
+                law_node=2,
+            ),)),
     ), disjoint=True)
     with pytest.raises(ValueError, match="unstated"):
         traffic_mod._split_context(128, coverage)

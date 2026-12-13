@@ -149,6 +149,7 @@ _PAIR = AxisUse(SEPARABLE, plan=ATTENTION_KERNEL,
 #: op's couples_on drifts, the gate fires.
 GEOMETRY_COUPLES = op_keyed({
     "concat": ("in_a", "in_b"),
+    "kv_feature_concat": ("in_a", "in_b"),
     "kv_stream_concat": ("s_a", "s_b"),
     "slice": ("in", "out"),
     "view_split": ("in",),

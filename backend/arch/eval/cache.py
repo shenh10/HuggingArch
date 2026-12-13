@@ -1107,16 +1107,39 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
     program = edges.program
     if seeds is None:
         seeds = cached_node_uids(program)
+    tensor_by_seed: Dict[int, CachedTensor] = {}
+    if seeds:
+        for _holder, _entry, tensor in resident(edges.analysis).values():
+            tensor_by_seed[tensor.node] = tensor
     pedigree: Dict[int, ContextCoverage] = {
-        uid: ContextCoverage((
-            ContextBranch(seeds=frozenset((uid,)),
+        uid: ContextCoverage(
+            branches=(
+                ContextBranch(
                           # The evaluator's `KVLength` is authoritative when
                           # it has already stated one (a pooled latent); a
                           # plain projection leaves this unstated rather than
                           # inventing a cache law from its fresh shape.
                           rows=_kv_rows(edges.analysis, program.by_uid(uid)),
-                          producer=uid, law_node=uid),), disjoint=True)
-        for uid in seeds}
+                    parts=(
+                        KVPartLineage(
+                              part_index=0,
+                              spec=_part_spec_from_tensor(tensor_by_seed[uid])
+                              if uid in tensor_by_seed else
+                              _part_spec_from_node(
+                                  edges.analysis, program.by_uid(uid)),
+                              producer=uid,
+                              port="out",
+                              seed=uid,
+                              law_node=uid,
+                              source=tensor_by_seed.get(uid),
+                        ),
+                    ),
+                ),
+            ),
+            disjoint=True,
+        )
+        for uid in seeds
+    }
     # Every node, wrappers included: a reader's ref may point at the
     # `head_broadcast` COMPONENT rather than its leaf children (`_fanout`
     # crosses the same wrappers by op name), and the admission rule below
@@ -1154,6 +1177,19 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
                 if not all(s.uid in pedigree for found in sources
                            for s in found):
                     continue
+                operand_branches = [
+                    pedigree[source.uid].branches
+                    for found in sources for source in found
+                    if source.uid in pedigree]
+                schemas = [branch.schema
+                           for branches in operand_branches
+                           for branch in branches]
+                if schemas and any(
+                        not schemas[0].compatible(other)
+                        for other in schemas[1:]):
+                    raise ValueError(
+                        f"{node.display_path}: sequence-unions KV streams "
+                        "whose row schemas disagree")
                 branches: List[ContextBranch] = []
                 # Positional concatenation, in declared input order. A source
                 # that resolved to several stream producers is co-positional
@@ -1171,6 +1207,37 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
             elif is_join_name(node.op or ""):
                 if not all(s.uid in pedigree for found in sources
                            for s in found):
+                    continue
+                if node.op == "kv_feature_concat":
+                    operand_coverages = [
+                        pedigree[source.uid]
+                        for found in sources for source in found]
+                    if any(len(coverage.branches) != 1
+                           for coverage in operand_coverages):
+                        raise ValueError(
+                            f"{node.display_path}: logical feature rows join "
+                            "single positional streams; feature-joining "
+                            "positional unions is refused")
+                    rows = _one_row(operand_coverages[0])
+                    for operand in operand_coverages[1:]:
+                        other = _one_row(operand)
+                        if not same_law(rows, other):
+                            raise ValueError(
+                                f"{node.display_path}: logical feature rows "
+                                f"join operands with different row counts "
+                                f"{rows!r} and {other!r}")
+                    parts: List[KVPartLineage] = []
+                    for coverage in operand_coverages:
+                        for part in coverage.branches[0].parts:
+                            parts.append(replace(
+                                part,
+                                part_index=len(parts),
+                                law_node=node.uid))
+                    coverage = ContextCoverage(
+                        (ContextBranch(rows=rows, parts=tuple(parts)),),
+                        disjoint=False)
+                    pedigree[node.uid] = coverage
+                    changed = True
                     continue
                 # A feature JOIN reads co-positional branches: each input
                 # describes the same rows, so seeds (and feature ownership)
@@ -1216,11 +1283,36 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
                     live_producer = next(
                         (landed.uid for landed in landed_sources
                          if landed is not None), None)
-                    coverage = ContextCoverage((
-                        ContextBranch(seeds=frozenset(),
-                                      rows=_kv_rows(edges.analysis, node),
-                                      producer=live_producer,
-                                      law_node=node.uid),), disjoint=True)
+                    live_source = next(
+                        (landed for landed in landed_sources
+                         if landed is not None), None)
+                    live_port = (edges.port_read(node, 0, live_source)
+                                 if live_source is not None else "out")
+                    live_node = (program.by_uid(live_producer)
+                                 if live_producer is not None else node)
+                    coverage = ContextCoverage(
+                        branches=(
+                            ContextBranch(
+                            rows=_kv_rows(edges.analysis, node),
+                                parts=(
+                                    KVPartLineage(
+                                part_index=0,
+                                spec=_part_spec_from_node(
+                                    edges.analysis, live_node),
+                                producer=live_producer,
+                                port=live_port,
+                                seed=None,
+                                law_node=node.uid,
+                                source=EdgePort(
+                                    producer=live_producer
+                                    if live_producer is not None else node.uid,
+                                    port=live_port),
+                                    ),
+                                ),
+                            ),
+                        ),
+                        disjoint=True,
+                    )
                     pedigree[node.uid] = coverage
                     changed = True
                     continue
@@ -1235,7 +1327,12 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
                             # Keep the branch's landed producer: a marker's
                             # output shape can already state the reader's
                             # cache span, which is not its fresh-row count.
-                            replace(branch, rows=rows, law_node=node.uid)
+                            replace(
+                                branch,
+                                rows=rows,
+                                parts=tuple(replace(
+                                    part, law_node=node.uid)
+                                    for part in branch.parts))
                             for branch in coverage.branches), disjoint=True)
                 else:
                     # The several producers an inner stream names all hold
@@ -1252,6 +1349,48 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
             pedigree[node.uid] = coverage
             changed = True
     return pedigree
+
+
+def _part_spec_from_tensor(tensor: CachedTensor) -> KVPartSpec:
+    """The structural half of a cached feature part.
+
+    The byte law stays on the ``CachedTensor``; this record is the structural
+    schema a sequence union compares.
+    """
+    return KVPartSpec(
+        kind=tensor.kind,
+        elements=tensor.elements,
+        inner=tensor.inner,
+        rows=tensor.rows,
+        format=tensor.resolved_format,
+        positions_over=tensor.positions_over,
+    )
+
+
+def _part_spec_from_node(analysis: Any, node: Identified) -> KVPartSpec:
+    """The structural half of a live feature part.
+
+    Cached parts are richer because the cache derivation already resolved their
+    format and scale geometry. A live part still states its actual shape and a
+    plain format from the edge's dtype; a quantized live edge can carry its
+    activation format in ``KVPartLineage.source`` without collapsing it here.
+    """
+    shape = analysis.shapes.get(node.uid)
+    axes = tuple(shape.out or ()) if shape is not None else ()
+    elements = (_per_position_elements(node, shapes=analysis.shapes)
+                if shape is not None else None)
+    inner, rows = _row_split(axes)
+    dtype = ((node.output_dtype or {}).get("")
+             or analysis.resolved_precision.edge_dtype(
+                 node.role, analysis.program.stack_of(node)))
+    return KVPartSpec(
+        kind=None,
+        elements=elements,
+        inner=inner,
+        rows=rows,
+        format=CacheFormat.plain(dtype),
+        positions_over=1,
+    )
 
 
 def _kv_rows(analysis: Any, node: Identified) -> Any:
@@ -1321,21 +1460,101 @@ def covered_context_source(node: Optional[Identified],
 
 
 @dataclass(frozen=True)
+class EdgePort:
+    """One physical output port a KV feature part came from.
+
+    This is identity, not a weak copy of the tensor: traffic resolves the
+    authoritative width and quantization record from the producer port
+    (`declared_output`), so a quantized edge is never collapsed to a bare
+    dtype here.
+    """
+
+    producer: int
+    port: str = "out"
+
+
+@dataclass(frozen=True)
+class KVPartSpec:
+    """The structural half of one KV feature part.
+
+    This is what two streams must agree on before a sequence union can claim
+    they carry the same row schema. It deliberately excludes producer, seed,
+    law, and fusion port: those are branch-local lineage, not structure.
+    """
+
+    kind: Optional[str] = None
+    elements: Optional[Extent] = None
+    inner: Optional[Extent] = None
+    rows: Optional[int] = None
+    format: Any = None
+    positions_over: int = 1
+
+
+@dataclass(frozen=True)
+class KVRowSchema:
+    """The structure of one composite KV row.
+
+    A row is a tuple of feature parts. Sequence-union compatibility is part
+    order and geometry; kind and format are branch-local storage facts and are
+    deliberately not compared.
+    """
+
+    parts: Tuple[KVPartSpec, ...] = ()
+
+    def compatible(self, other: "KVRowSchema") -> bool:
+        if len(self.parts) != len(other.parts):
+            return False
+        return all(
+            same_law(left.elements, right.elements)
+            and same_law(left.inner, right.inner)
+            and left.rows == right.rows
+            and left.positions_over == right.positions_over
+            for left, right in zip(self.parts, other.parts, strict=True))
+
+
+@dataclass(frozen=True)
+class KVPartLineage:
+    """One feature part's lineage inside one positional branch."""
+
+    part_index: int
+    spec: KVPartSpec
+    producer: Optional[int] = None
+    port: Optional[str] = None
+    seed: Optional[int] = None
+    law_node: Optional[int] = None
+    source: Any = None
+
+
+@dataclass(frozen=True)
 class ContextBranch:
     """One positional branch of a context stream.
 
-    `seeds` is empty for a live branch. `producer` is where the branch's fresh
-    rows land (the seed, marker, or collective input that made the branch), so
-    structural checks can compare declared rows with actual producer rows
-    without billing anything. `law_node` is the stream marker that stated
-    those rows (and, for a gathered live marker, its pairs); it is the
-    producer unless a view restated the branch.
+    A branch carries the row count and one lineage record per feature part.
+    The legacy scalar views (`seeds`, `producer`, `law_node`) are derived for
+    callers that have not yet become part-aware; new code must read `parts`.
     """
 
-    seeds: FrozenSet[int]
     rows: Any
-    producer: Optional[int] = None
-    law_node: Optional[int] = None
+    parts: Tuple[KVPartLineage, ...] = ()
+
+    @property
+    def seeds(self) -> FrozenSet[int]:
+        return frozenset(
+            part.seed for part in self.parts if part.seed is not None)
+
+    @property
+    def producer(self) -> Optional[int]:
+        producers = {part.producer for part in self.parts}
+        return next(iter(producers)) if len(producers) == 1 else None
+
+    @property
+    def law_node(self) -> Optional[int]:
+        laws = {part.law_node for part in self.parts}
+        return next(iter(laws)) if len(laws) == 1 else None
+
+    @property
+    def schema(self) -> KVRowSchema:
+        return KVRowSchema(tuple(part.spec for part in self.parts))
 
 
 @dataclass(frozen=True)
@@ -1358,11 +1577,24 @@ class ContextCoverage:
 
     @property
     def mixed(self) -> bool:
-        """A sequence union of cache and live branches: some branch holds a
-        seed and some branch holds none, so the reader's span splits between
-        cache laws and this step's activations."""
-        return bool(self.disjoint and self.seeds
-                    and any(not branch.seeds for branch in self.branches))
+        """A context that mixes cache and live rows.
+
+        The mix may be positional (one sequence branch seeded, another live)
+        or feature-wise (one composite branch carrying a cached part beside a
+        live part). In both cases the reader's span must be settled part by
+        part rather than replaced by one cache law.
+        """
+        positional = self.disjoint and len(self.branches) > 1
+
+        def branch_is_live(branch: ContextBranch) -> bool:
+            if positional:
+                return not branch.seeds
+            return bool(branch.seeds) and any(
+                part.seed is None for part in branch.parts)
+
+        return bool(self.seeds
+                    and any(branch_is_live(branch)
+                            for branch in self.branches))
 
     @property
     def rows(self) -> Any:
@@ -1474,6 +1706,21 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
             producer_display=producer.display_path, rows=rows,
             fresh_rows=fresh, uncovered=uncovered, seeds=seeds)
 
+    def _producer_of(branch: ContextBranch) -> Identified:
+        producer_uid = branch.producer
+        if producer_uid is None:
+            for part in branch.parts:
+                if part.producer is not None:
+                    producer_uid = part.producer
+                    break
+        if (producer_uid is None and branch.parts
+                and isinstance(branch.parts[0].source, EdgePort)):
+            producer_uid = branch.parts[0].source.producer
+        if producer_uid is not None:
+            return program.by_uid(producer_uid)
+        landed = materialized(source, cached, edges=edges)
+        return landed if landed is not None else source
+
     out: List[ContextSpanGap] = []
     for reader in program.nodes():
         if reader.children or not edges.covers(reader):
@@ -1493,18 +1740,24 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
             rows = _input_rows(refs)
             if rows is None:
                 continue
-            if found is not None and found.disjoint and all(
+            if found is not None and all(
                     branch.rows is not None for branch in found.branches):
                 for branch in found.branches:
-                    producer = program.by_uid(branch.producer)
-                    out.append(_gap(
-                        reader, index, producer, branch.rows,
-                        producer_fresh_rows(producer, analysis.shapes),
-                        branch.seeds))
+                    for part in branch.parts:
+                        producer = _producer_of(
+                            replace(branch, parts=(part,)))
+                        seeds = (frozenset((part.seed,))
+                                 if part.seed is not None else frozenset())
+                        out.append(_gap(
+                            reader, index, producer, branch.rows,
+                            producer_fresh_rows(producer, analysis.shapes),
+                            seeds))
                 continue
-            producer = (program.by_uid(found.branches[0].producer)
-                        if found is not None and found.branches
-                        else materialized(source, cached, edges=edges))
+            producer = (_producer_of(found.branches[0])
+                        if found is not None and found.branches else None)
+            if producer is None:
+                landed = materialized(source, cached, edges=edges)
+                producer = landed if landed is not None else source
             out.append(_gap(
                 reader, index, producer,
                 found.rows if found is not None and found.rows is not None

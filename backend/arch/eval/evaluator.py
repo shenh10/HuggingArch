@@ -1838,7 +1838,7 @@ class Evaluator:
             joined = arriving is not None and arriving.listed is True
             if op.is_view_op is False and (selects or joined) is True:
                 walk.gathered.add(node.uid)
-        self._record_kv_length(node, op, walk, arriving, positions)
+        self._record_kv_length(node, op, walk, arriving, positions, carried)
 
         input_ports = self._binding_authoritative(
             self._primitive_input_shapes(node, carried),
@@ -2329,7 +2329,8 @@ class Evaluator:
 
     def _record_kv_length(self, node: Evaluable, op: OpRef, walk: Walk,
                           arriving: Optional[KVLength],
-                          positions: Any) -> None:
+                          positions: Any,
+                          carried: Sequence[Carried] = ()) -> None:
         """What this node's output carries onward.
 
         Four cases, and the third is the whole propagation. A union sums its
@@ -2386,6 +2387,11 @@ class Evaluator:
                                                  named=named,
                                                  listed=pairs is not None)
             return
+        if op.name == "kv_feature_concat":
+            length = self._feature_concat_kv_length(node, walk, carried)
+            if length is not None:
+                walk.kv_lengths[node.uid] = length
+            return
         own = None
         if positions is not None and positions.read is not None:
             recorded = walk.cache_positions.get(node.uid)
@@ -2406,6 +2412,66 @@ class Evaluator:
             return
         if own is not None:
             walk.kv_lengths[node.uid] = own
+
+    def _feature_concat_kv_length(
+            self, node: Evaluable, walk: Walk,
+            carried: Sequence[Carried]) -> Optional[KVLength]:
+        """The one law a logical feature row carries.
+
+        Every operand describes the same positions, one feature part each. If
+        any operand carries a KV law, every operand must; otherwise the row
+        would silently adopt whichever part happened to arrive first.
+        """
+        refs = tuple(node.inputs_obj or ())
+        lengths: List[Optional[KVLength]] = []
+        for index, ref in enumerate(refs):
+            if ref.src is not None:
+                lengths.append(walk.kv_lengths.get(ref.src.uid))
+            elif index < len(carried):
+                lengths.append(carried[index].kv_length)
+            else:
+                lengths.append(None)
+        if not any(length is not None for length in lengths):
+            return None
+        missing = [index for index, length in enumerate(lengths)
+                   if length is None]
+        if missing:
+            raise ValueError(
+                f"node {node.name!r} feature-concats KV tensors, but input(s) "
+                f"{missing} carry no KVLength; a feature join cannot invent "
+                "the positions its operands share")
+        first = lengths[0]
+        assert first is not None
+        for other in lengths[1:]:
+            assert other is not None
+            disagreements = []
+            if not same_law(first.read, other.read):
+                disagreements.append(f"read {first.read} != {other.read}")
+            if not same_law(first.symbolic, other.symbolic):
+                disagreements.append(
+                    f"symbolic {first.symbolic} != {other.symbolic}")
+            if (first.pairs is None) != (other.pairs is None):
+                disagreements.append(
+                    "one operand states live pairs and another does not")
+            elif (first.pairs is not None and other.pairs is not None
+                  and not same_law(first.pairs, other.pairs)):
+                disagreements.append(
+                    f"pairs {first.pairs} != {other.pairs}")
+            if (first.named is None) != (other.named is None):
+                disagreements.append(
+                    "one operand names its pair law and another does not")
+            elif (first.named is not None and other.named is not None
+                  and not same_law(first.named, other.named)):
+                disagreements.append(
+                    f"named pairs {first.named} != {other.named}")
+            if first.listed != other.listed:
+                disagreements.append(
+                    f"listed {first.listed} != {other.listed}")
+            if disagreements:
+                raise ValueError(
+                    f"node {node.name!r} feature-concats KV tensors whose "
+                    "laws disagree: " + "; ".join(disagreements))
+        return replace(first, dictates=True, stated_by=node.uid)
 
     @staticmethod
     def _stated_length(uid: Optional[int], op: OpRef, positions: Any,
