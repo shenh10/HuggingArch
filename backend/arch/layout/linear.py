@@ -341,6 +341,49 @@ def axis_reduce(rule: LayoutPropagation, node: SpecIRNode,
         state.layout[:axis] + state.layout[axis + 1:], pending,
         state.workload)
 
+
+def token_sample(rule: LayoutPropagation, node: SpecIRNode,
+                 states: List[Optional[EdgeState]],
+                 in_shapes: Sequence[Any]
+                 ) -> Tuple[List[EdgeState], EdgeState]:
+    """Reduce one whole vocabulary row to an integer token id.
+
+    The output keeps the sampled batch and row axes and drops the vocabulary
+    axis. A cut of that axis cannot be merged by a generic accumulator: the
+    sampler's selected id is not a sum, so the walk repairs it to whole first.
+    """
+    del in_shapes
+    _index, state = rule.sole(node, states)
+    if len(state.layout) != 3:
+        raise ValueError(
+            f"{node.display_path}: token_sample expects rank-3 logits")
+    use = AXIS_USE[node.op]["n_vocab"]
+    need = rule.whole_axis(
+        node, state, 2, use, "n_vocab sampler reduction")
+    required = list(states)
+    required[_index] = need
+    return required, EdgeState(
+        need.layout[:-1], None, need.workload, need.provenance)
+
+
+def token_block(rule: LayoutPropagation, node: SpecIRNode,
+                states: List[Optional[EdgeState]],
+                in_shapes: Sequence[Any]
+                ) -> Tuple[List[EdgeState], EdgeState]:
+    """Build `[B, out]` token ids from one `[B, 1]` seed.
+
+    The batch axis is the seed's. The constructed block axis is not cut by any
+    rank group: every rank that owns a batch row builds that row's whole
+    query block.
+    """
+    del in_shapes
+    _index, state = rule.sole(node, states)
+    if len(state.layout) != 2:
+        raise ValueError(
+            f"{node.display_path}: token_block expects rank-2 seed ids")
+    return list(states), EdgeState(
+        (state.layout[0], rule.replicated()), None, state.workload)
+
 def rmsnorm(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeState]],
              in_shapes: Sequence[Any]
              ) -> Tuple[List[EdgeState], EdgeState]:

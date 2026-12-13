@@ -115,5 +115,47 @@ class TestANameTheModelListDoesNotDeclareIsAnError(unittest.TestCase):
                     model_id="test_tied_nowhere"))
 
 
+class TestAnEmbeddingTieIsASecondLookupNotASecondInput(unittest.TestCase):
+    def test_a_draft_embedding_resolves_to_the_input_table(self):
+        yaml_text = textwrap.dedent("""\
+            match: { model_type: [test_tied_embedding], model_id: [test_tied_embedding] }
+            dims:
+              d_model: config.hidden_size
+              n_vocab: config.vocab_size
+            blocks:
+              fixed:
+                graph:
+                  n: { op: rmsnorm, in: x, dim: H }
+                outputs: [n]
+            model_inputs:
+              input_ids: { kind: tokens }
+            model:
+              - { name: embed, op: embedding, inputs: [input_ids],
+                  boundary_role: input_embedding,
+                  dims: { n_vocab: n_vocab, d_model: d_model } }
+              - { name: draft_embed, op: embedding, inputs: [input_ids],
+                  dims: { n_vocab: n_vocab, d_model: d_model },
+                  tied_weight: { to: embed } }
+              - { name: head, op: linear, boundary_role: output_head,
+                  inputs: [embed], dims: { in: d_model, out: n_vocab } }
+        """)
+        with tempfile.TemporaryDirectory() as d:
+            base = Path(d)
+            for sub in ("components/library", "components/adapters",
+                        "components/drafts", "models"):
+                (base / sub).mkdir(parents=True)
+            (base / "models" / "test_tied_embedding.yaml").write_text(yaml_text)
+            program = Program.of(SpecLoader(base_dir=str(base)).match(
+                {"model_type": "test_tied_embedding", "hidden_size": 8,
+                 "vocab_size": 16},
+                model_id="test_tied_embedding"))
+        embed, draft = (node for node in program.nodes()
+                        if node.op == "embedding")
+        self.assertEqual(draft.tied_to, "embed")
+        self.assertEqual(program.read_aliases,
+                         {draft.uid: {embed.uid: TiedRead(1, split=False)}})
+        self.assertEqual(program.lookups[draft.uid].table, embed.uid)
+
+
 if __name__ == "__main__":
     unittest.main()

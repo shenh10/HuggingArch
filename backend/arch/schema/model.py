@@ -1638,9 +1638,18 @@ class ModelLayer(BaseModel):
                 "boundary_role=input_embedding requires `op: embedding`")
         if self.boundary_role == "output_head" and self.op != "linear":
             raise ValueError("boundary_role=output_head requires `op: linear`")
-        if self.tied_weight is not None and self.boundary_role != "output_head":
-            raise ValueError(
-                "tied_weight is only valid on an explicitly declared output_head")
+        if self.tied_weight is not None:
+            if self.op == "embedding":
+                if self.boundary_role is not None:
+                    raise ValueError(
+                        "tied_weight on an embedding is a storage alias for "
+                        "another lookup site; it must not declare a model "
+                        "boundary_role (the target input_embedding remains "
+                        "the one global input boundary)")
+            elif self.op != "linear" or self.boundary_role != "output_head":
+                raise ValueError(
+                    "tied_weight is valid on an output_head `op: linear` or "
+                    "on a non-boundary `op: embedding`")
         if self.assignments is not None and self.repeat is None:
             raise ValueError("per_layer model stacks require a `repeat` extent")
         if self.streams and self.repeat is None:

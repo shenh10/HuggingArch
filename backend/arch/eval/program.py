@@ -81,6 +81,11 @@ from pydantic import BaseModel
 
 from backend.code_trace.memo import memo_property
 
+#: A lookup's ids need not begin at a model input: `token_sample` and
+#: `token_block` are the graph's own typed token producers.  The sentinel is
+#: internal — the public fact is `OpSpec.output_kind == "tokens"`.
+GENERATED_TOKENS = "__generated_tokens__"
+
 
 @dataclass(frozen=True)
 class BlockTemplate:
@@ -1203,10 +1208,13 @@ class Program:
         """Leaf uid → the row gather it makes (`OpSpec.lookup`), resolved
         to this graph: the port its ids arrive on, and the uid holding the
         table — the leaf itself for a lookup into its own weight, else the
-        stored parameter on its declared table port. Every reader of the
-        fact asks here: the model-input check (the ids port reads ids), the
-        storage kind (`as_stored`: a gathered tensor is a TABLE), and the
-        traffic law (`traffic._table_read_fractions`: the rows read)."""
+        stored parameter on its declared table port. A tied lookup executes
+        against its owner's table, so the site names that owner: storage is
+        one fact, the lookup's rows are billed to the reader. Every reader
+        of the fact asks here: the model-input check (the ids port reads
+        ids), the storage kind (`as_stored`: a gathered tensor is a TABLE),
+        and the traffic law (`traffic._table_read_fractions`: the rows
+        read)."""
         out: Dict[int, LookupSite] = {}
         for node in self.nodes():
             if node.children:
@@ -1232,6 +1240,8 @@ class Program:
                             "with `shape: [<rows>, <row width>]`",
                         node=node.display_path)
                 table = src.uid
+            if node.tied_to_uid is not None:
+                table = node.tied_to_uid
             out[node.uid] = LookupSite(ids=lookup.ids, table=table)
         return out
 
@@ -1505,11 +1515,12 @@ class Program:
 
         A table lookup reads ids: its id input is a model input with no
         width (token ids, audio codebook ids), followed through the
-        component formals that pass it. Any other reader that declares the
-        rank and row width it takes on that port (a patch projection's
-        `in`) takes the model input's own: `model_inputs.width` is what the
-        tensor is, and a reader that says otherwise is a wrong edge or a
-        wrong width.
+        component formals that pass it, or the output of an op that declares
+        `output_kind: tokens` (a sampled id, a constructed speculative query
+        block). Any other reader that declares the rank and row width it
+        takes on that port (a patch projection's `in`) takes the model
+        input's own: `model_inputs.width` is what the tensor is, and a
+        reader that says otherwise is a wrong edge or a wrong width.
 
         An isolated component's inputs are its call's formals
         (`ResolvedSpec.site`), which the model's own walk held to their
@@ -1521,6 +1532,8 @@ class Program:
         site = self.lookups.get(node.uid)
         if site is not None:
             origin = self._ids_read(node, site.ids, bound, arity)
+            if origin == GENERATED_TOKENS:
+                return
             if origin is None or inputs[origin].width is not None:
                 what = (f"model input {origin!r} of width "
                         f"{inputs[origin].width!r}" if origin is not None
@@ -1575,15 +1588,33 @@ class Program:
         """The model input of ids input `index` of `node` reads: directly,
         or through a one-input view op that only lays the same ids out
         again (MiMo's `pad_rows`, the processor repeating a clip's last
-        frame to a whole group)."""
+        frame to a whole group), or the internal marker for a token-producing
+        op."""
         if index >= arity.get(node.uid, 0):
             return None
         direct = bound[(node.uid, index)].model_input
         if direct is not None:
             return direct
+        reference = bound[(node.uid, index)]
+        sources = tuple(
+            source for _at, at_sources in reference.table
+            for source in at_sources)
+        declarations = tuple(
+            self.by_uid(source.occurrence.uid).declaration
+            for source in sources
+            if self.by_uid(source.occurrence.uid) is not node)
+        if (declarations
+                and all(isinstance(decl, OpSpec)
+                        and decl.output_kind == "tokens"
+                        for decl in declarations)):
+            return GENERATED_TOKENS
         refs = tuple(node.inputs_obj or ())
         src = refs[index].src if index < len(refs) else None
         decl = src.declaration if src is not None else None
+        if (src is not None and not src.children
+                and isinstance(decl, OpSpec)
+                and decl.output_kind == "tokens"):
+            return GENERATED_TOKENS
         if (src is not None and not src.children
                 and isinstance(decl, OpSpec) and decl.is_view_op
                 and len(tuple(src.inputs_obj or ())) == 1):

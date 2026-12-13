@@ -1680,15 +1680,38 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
     """Set `tied_to_uid` on every node whose `tied_to` names a layer in
     the model list, by the scope the schema gives the name
     (`ModelSpec` validation): an earlier top-level layer, else an earlier
-    sibling in the tied layer's group. A name is not an address — a
-    group's layer may share its name with a model-root layer — so the
-    target is found by `layer_path`. A name no scope declares is a spec
-    error."""
+    sibling in the tied layer's group. A graph node has no model-list path
+    of its own; the block invocation that contains it does, so its tie names
+    the one earlier top-level layer whose stored weight it reuses. A name is
+    not an address — a group's layer may share its name with a model-root
+    layer — so the target is found by `layer_path`. A name no scope declares
+    is a spec error."""
     by_path = {tuple(n.layer_path): n for n in tree.top_level
                if n.layer_path}
 
+    def _walk(nodes: List[SpecIRNode]):
+        for n in nodes:
+            yield n
+            yield from _walk(n.children or [])
+
+    block_paths: Dict[int, Tuple[int, ...]] = {}
+    for meta, block_roots in tree.blocks:
+        invocation = tuple(meta.layer_path)
+        for root in block_roots:
+            for node in _walk([root]):
+                block_paths.setdefault(node.uid, invocation)
+
     def target_of(node: SpecIRNode) -> Optional[SpecIRNode]:
         path = tuple(node.layer_path)
+        if not path:
+            invocation = block_paths.get(node.uid)
+            matches = [candidate for candidate in tree.top_level
+                       if invocation is not None
+                       and tuple(candidate.layer_path) < invocation
+                       and candidate.name == node.tied_to]
+            if len(matches) == 1:
+                return matches[0]
+            return None
         scopes = [((), path[:1])]
         if len(path) > 1:
             scopes.append((path[:-1], path[-1:]))
@@ -1698,11 +1721,6 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
                         and candidate.name == node.tied_to):
                     return candidate
         return None
-
-    def _walk(nodes: List[SpecIRNode]):
-        for n in nodes:
-            yield n
-            yield from _walk(n.children or [])
 
     roots = list(tree.top_level)
     for _meta, block_roots in tree.blocks:
@@ -1723,6 +1741,16 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
                 f"no earlier top-level layer and no earlier sibling in its "
                 f"group; the model list declares "
                 f"{sorted(n.name for n in by_path.values())}")
+        if node.op == "embedding" and target.op != "embedding":
+            raise ValueError(
+                f"{node.display_path}: an embedding may tie only to an "
+                f"earlier `op: embedding`, not {target.display_path}'s "
+                f"`op: {target.op}`")
+        if node.op == "linear" and target.op not in ("embedding", "linear"):
+            raise ValueError(
+                f"{node.display_path}: a tied output head may reuse an "
+                f"embedding or linear table, not {target.display_path}'s "
+                f"`op: {target.op}`")
         node.tied_to_uid = target.uid
         tied.append(node)
     # A target that is itself tied at this binding (its conditional tie is
@@ -2604,6 +2632,19 @@ class SpecTreeWalker:
         # DimMap reads it to derive their dim-correspondence.
         axis = node.axis
         axes = node.axes
+        tied_to = (
+            node.tied_weight.to
+            if node.tied_weight is not None
+            and (node.tied_weight.when is None
+                 or self._resolve_config_bool(node.tied_weight.when))
+            else None
+        )
+        checkpoint_copy_src = (
+            node.tied_weight.checkpoint_copy.src
+            if tied_to is not None
+            and node.tied_weight.checkpoint_copy is not None
+            else None
+        )
 
         # Resolve raw input refs to canonical spec_ids using the active
         # scope chain. Wrapper-input aliases walk up to the caller's
@@ -2678,6 +2719,8 @@ class SpecTreeWalker:
             axis=axis,
             axes=list(axes) if axes else None,
             has_bias=has_bias,
+            tied_to=tied_to,
+            checkpoint_copy_src=checkpoint_copy_src,
             boundary_role=node.boundary_role,
             # Phase A object-ref companion fields. `component_scope`
             # mirrors the value passed to `compose_child_spec_id` in

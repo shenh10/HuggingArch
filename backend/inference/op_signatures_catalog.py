@@ -2762,6 +2762,38 @@ register_signature(OpSignature(
 ))
 
 register_signature(OpSignature(
+    name="token_sample",
+    binds_ops=('token_sample',),
+    inputs=(
+        TensorLayout("logits", ("B", "s_sampled", "n_vocab")),
+    ),
+    engine_inputs=(
+        (0, TensorLayout("logits", ("B", "s_sampled", "n_vocab"))),
+    ),
+    dtype_slots=("activation",),
+    doc=("The logits-to-token boundary: one whole-vocabulary sampler "
+         "reduction per sampled row, writing int32 ids. No provider is "
+         "registered yet — the cell is an explicit unmeasured boundary, not "
+         "a silently absent signature."),
+))
+
+register_signature(OpSignature(
+    name="token_block",
+    binds_ops=('token_block',),
+    inputs=(
+        TensorLayout("seed", ("B", "s_seed"), role="metadata"),
+    ),
+    engine_inputs=(
+        (0, TensorLayout("seed", ("B", "s_seed"))),
+    ),
+    dtype_slots=("metadata",),
+    doc=("Construct a block-parallel speculative query block from one "
+         "int32 seed id and a config-time fill token. No provider is "
+         "registered yet — the cell is an explicit unmeasured boundary, "
+         "not a silently absent signature."),
+))
+
+register_signature(OpSignature(
     name="per_head_gemm",
     binds_ops=('per_head_linear',),
     inputs=(

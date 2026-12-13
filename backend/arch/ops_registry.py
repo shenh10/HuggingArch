@@ -170,6 +170,9 @@ register_op(OpSpec("embedding",
     shape_out=("B", "s_ctx", "d_model"),
     shape_kind="explicit",
     weight_shape=("n_vocab", "d_model"),
+    # A token edge is not an activation edge: the integer ids carry no dtype
+    # promotion and must not be billed at the deployment's activation width.
+    input_kinds=("tokens",),
     # The `(B, S)` input is token IDs — integers, not activations. int32 per
     # vLLM v1's input_ids buffer; see the OpSpec field for the sglang caveat.
     input_dtype="I32",
@@ -1281,6 +1284,50 @@ register_op(OpSpec("sample",
     shape_kind="axis_replace", out_key="s_sampled", axis_locked=1,
     description="View-op: select the sampled residual positions for the output head.",
     is_view_op=True,
+))
+
+# The boundary from a logits row to a sampled token id. The sampler's POLICY
+# (greedy, temperature, top-p, a seeded draw) is the runtime's; this op is the
+# typed boundary the graph can express. It reduces the vocabulary axis to one
+# integer per sampled row, so a vocabulary-parallel activation must be made
+# whole before the boundary runs.
+register_op(OpSpec("token_sample",
+    couples_on=("n_vocab",),
+    flops_fn=lambda d: d["B"] * d["s_sampled"] * d["n_vocab"],
+    params_fn=_zero,
+    input_rank_is_exact=True,
+    shape_in=("B", "s_sampled", "n_vocab"),
+    shape_out=("B", "s_sampled"),
+    shape_kind="explicit",
+    output_kind="tokens",
+    output_dtype="I32",
+    formula="ids[b, s] = sample(logits[b, s, :])",
+    description="Logits-to-token boundary: one one-pass vocabulary reduction "
+                "per sampled row, emitting int32 token ids. No sampler policy "
+                "is encoded here.",
+    required_dims=("n_vocab",),
+))
+
+# A block-parallel speculative query block: the scheduler gives the drafter
+# one seed/bonus id and fills the rest of the query window with a mask token.
+# Expressing that construction as a primitive keeps it out of a model input
+# and out of an opaque custom op.
+register_op(OpSpec("token_block",
+    flops_fn=lambda d: d["B"] * d["out"],
+    params_fn=_zero,
+    input_rank_is_exact=True,
+    shape_in=("B", "s_seed"),
+    shape_out=("B", "out"),
+    shape_kind="explicit",
+    input_kinds=("tokens",),
+    input_dtype="I32",
+    output_kind="tokens",
+    output_dtype="I32",
+    consts=("fill_token",),
+    formula="ids[b, 0] = seed[b]; ids[b, 1:] = fill_token",
+    description="Build a speculative query block from one seed id and a "
+                "config-time fill token.",
+    required_dims=("s_seed", "out"),
 ))
 
 register_op(OpSpec("concat",

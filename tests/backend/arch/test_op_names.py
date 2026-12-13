@@ -165,7 +165,8 @@ class TestDeclaredOpNames(unittest.TestCase):
                 "mamba2_scan", "permute", "reuse_target_topk_indices",
                 "softmax_with_sink", "swa_attention_apply",
                 "swa_attention_score", "swa_softmax_key0_bias",
-                "swa_softmax_with_sink", "unpad",
+                "swa_softmax_with_sink", "token_sample", "token_block",
+                "unpad",
             },
         )
         for forbidden in (*sorted(template_derived_explicit), "linear", "kv_cache_view"):

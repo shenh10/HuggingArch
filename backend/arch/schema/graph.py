@@ -17,7 +17,7 @@ from .claims import AxiomSet
 from .custom_ops import CustomOpSpec, resolve_op_declaration
 from .guards import (_check_quant_suffix_in_arch_spec,
                      _check_weight_dim_geometry)
-from .model import BoundaryRole, CheckpointAddress
+from .model import BoundaryRole, CheckpointAddress, TiedWeightSpec
 from .markers import (BINDING_ONLY, LOADER_DERIVED, OWN_NAME, _OwnName,
                        reject_retired_graph_node_naming)
 from .weights import (StoredSplitSpec, StoredWithoutGraphReaderSpec, WeightAxisSpec,
@@ -256,6 +256,12 @@ class GraphNode(BaseModel):
     # engine still classifies its subtree correctly. Takes precedence
     # over the component-declared role.
     role: Optional[str] = None
+    # Storage alias for a weight this graph node executes but does not own:
+    # a recurrence's draft embedding reuses the model's input table, and a
+    # component-local output head reuses the model head. Same grammar and
+    # storage-only meaning as a model layer's tie.
+    tied_weight: Optional[TiedWeightSpec] = Field(
+        default=None, exclude_if=lambda v: v is None)
 
     @field_validator("dims")
     @classmethod
@@ -439,6 +445,18 @@ class GraphNode(BaseModel):
                 "GraphNode.boundary_role is only `output_head`, on `op: linear`: "
                 "a component may own a logits head, but the input embedding "
                 "is the model's")
+        if self.tied_weight is not None:
+            if self.op == "embedding":
+                if self.boundary_role is not None:
+                    raise ValueError(
+                        "GraphNode.tied_weight on an embedding is a storage "
+                        "alias for another lookup site; it must not declare a "
+                        "boundary_role (the model's input_embedding remains "
+                        "the one global input boundary)")
+            elif self.op != "linear" or self.boundary_role != "output_head":
+                raise ValueError(
+                    "GraphNode.tied_weight is valid on an output_head "
+                    "`op: linear` or on a non-boundary `op: embedding`")
         if self.when is not None:
             if not self.when.strip():
                 raise ValueError("GraphNode.when must name a dim symbol")

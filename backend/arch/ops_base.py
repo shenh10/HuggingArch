@@ -78,12 +78,14 @@ ShapeKindLike = Union[ShapeKind, str]
 
 # Edge semantics vocabulary (7.1): what flows along an edge, not just its
 # shape. `activation` is the default — a tensor in the forward stream;
+# `tokens` is an integer id tensor produced or consumed at a model boundary;
 # `state` is a recurrent/cache state read or written; `mask` is a
 # selection (top-k indices, attention mask, position ids); `cache` is a
 # KV cache tensor. Declared on OpSpec (`input_kinds` per input position,
 # `output_kind` for the op's product); BlockGraph validation checks every
 # edge's producer kind against the consumer's expectation.
-EDGE_KIND_VOCABULARY = frozenset({"activation", "state", "mask", "cache"})
+EDGE_KIND_VOCABULARY = frozenset({
+    "activation", "tokens", "state", "mask", "cache"})
 
 # Parts an operand can play (OpSpec.input_roles). Attention: the score reads a
 # query `q` against keys `k`, optionally gated by a `select`ion; the apply

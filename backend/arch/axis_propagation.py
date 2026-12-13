@@ -977,6 +977,10 @@ _EXPLICIT_RANK = op_keyed({
     "combine": lambda ir, node: ir[0] if ir else None,
     "sum_reduce": lambda ir, node: ir[0] - 1 if ir and ir[0] else None,
     "max_reduce": lambda ir, node: ir[0] - 1 if ir and ir[0] else None,
+    # A logits row collapses to one integer token id.
+    "token_sample": lambda ir, node: ir[0] - 1 if ir and ir[0] else None,
+    # One seed row becomes one constructed query-block row.
+    "token_block": lambda ir, node: ir[0] if ir else None,
     "hc_split_sinkhorn": lambda ir, node: ir[0] if ir else None,
     "hc_mix": lambda ir, node: 4 if ir else None,
     "indexer_logits": lambda ir, node: 3 if ir else None,

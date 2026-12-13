@@ -1472,6 +1472,8 @@ _HANDLERS = op_keyed({
     "per_head_linear": _linear.per_head_linear,
     "sum_reduce": _linear.axis_reduce,
     "max_reduce": _linear.axis_reduce,
+    "token_sample": _linear.token_sample,
+    "token_block": _linear.token_block,
     "token_pool_compressor": _linear.unary,
     "hc_split_sinkhorn": _moe.hc_split_sinkhorn,
     "hc_mix": _moe.hc_mix,

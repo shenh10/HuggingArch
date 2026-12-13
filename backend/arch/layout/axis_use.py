@@ -237,6 +237,9 @@ AXIS_USE = op_keyed({
                                             "yields Partial(sum)")},
     "sum_reduce": {"in": _c("sum")},
     "max_reduce": {"in": _c("max")},
+    "token_sample": {"n_vocab": _n("sample",
+        "the selected id is not a mergeable sum; a vocabulary cut is "
+        "repaired to whole before the boundary")},
     "group_top2_sum": {"in": _c("top2_sum", "the axis disappears but the "
                                             "statistic is NOT plain sum: "
                                             "local-top2-then-sum of shards "
