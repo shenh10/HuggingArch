@@ -76,7 +76,8 @@ class TestAttentionKernelHalves(unittest.TestCase):
     def test_three_score_apply_pairs_are_declared(self):
         score = {o for o, s in OP_REGISTRY.items() if s.attention_kernel == "score"}
         apply = {o for o, s in OP_REGISTRY.items() if s.attention_kernel == "apply"}
-        self.assertEqual(score, {"attention_score", "swa_attention_score", "dsa_attention_score"})
+        self.assertEqual(score, {"attention_score", "attention_score_unscaled",
+                                 "swa_attention_score", "dsa_attention_score"})
         self.assertEqual(apply, {"attention_apply", "swa_attention_apply", "dsa_attention_apply"})
 
 

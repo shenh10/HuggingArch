@@ -159,7 +159,8 @@ class TestDeclaredOpNames(unittest.TestCase):
         self.assertEqual(
             template_derived_explicit,
             {
-                "attention_score", "combine", "embedding", "gated_delta_rule",
+                "attention_score", "attention_score_unscaled", "combine",
+                "embedding", "gated_delta_rule",
                 "hash_embedding", "hash_route", "hc_split_sinkhorn",
                 "mamba2_scan", "permute", "reuse_target_topk_indices",
                 "softmax_with_sink", "swa_attention_apply",

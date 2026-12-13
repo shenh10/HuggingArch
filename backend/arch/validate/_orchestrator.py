@@ -34,6 +34,9 @@ from ._cache_writes import run_cache_write_check
 from ._model_card import run_model_card_check
 from ._reuse import run_reuse_check
 from ._selection_reads import run_selection_read_check
+from ._score_scaling import run_score_scaling_check
+from ._selection_width import run_selection_width_check
+from ._slice_offsets import run_slice_offset_check
 from ._type_contracts import run_type_contract_checks
 from ._module_exec import run_module_exec_checks
 from ._axioms import run_axiom_checks
@@ -301,6 +304,40 @@ class _Checks:
         # corpus; gates under the `axiom` lever. See _selection_reads.py.
         self.selection_read_errors = self._run(
             "selection-read check", run_selection_read_check,
+            model_result.analysis)
+
+        # Sibling `slice`s state their offsets and tile the axis they cut: a
+        # gate repeated at 0 reads the same half twice (Qwen QSA's query /
+        # gate split) and no numeric anchor sees it. Graph-internal; the
+        # offset-completeness half warns while the library's legacy siblings
+        # still predate the declaration. See _slice_offsets.py.
+        slice_offsets = self._run(
+            "slice-offset check", run_slice_offset_check,
+            model_result.analysis)
+        if isinstance(slice_offsets, tuple):
+            self.slice_offset_errors, self.slice_offset_warnings = slice_offsets
+        else:
+            # A crashed check is one list of findings, and it gates.
+            self.slice_offset_errors, self.slice_offset_warnings = (
+                slice_offsets, [])
+
+        # An indexer's score carries the implicit `1/√d_head` or the chain
+        # applies it once — never both. Same FLOPs and bytes either way, so
+        # this is the only reader. See _score_scaling.py.
+        score_scaling = self._run(
+            "score-scaling check", run_score_scaling_check,
+            model_result.analysis)
+        if isinstance(score_scaling, tuple):
+            self.score_scaling_errors, self.score_scaling_warnings = score_scaling
+        else:
+            self.score_scaling_errors, self.score_scaling_warnings = (
+                score_scaling, [])
+
+        # A selection's expanded width is the `k` of the sparse score that
+        # reads it, and a pooled stream's ratio is the selection's expansion.
+        # See _selection_width.py.
+        self.selection_width_errors = self._run(
+            "selection-width check", run_selection_width_check,
             model_result.analysis)
 
         # Drafts that restate one another or a library component: the
@@ -573,6 +610,7 @@ def _gating_errors(checks, hf_data, model_result, unmatched_hf_list,
     # emit it. A graph whose tensors do not compose must not publish merely
     # because its checkpoint byte total happens to match.
     if not off("shape"):
+        errors.extend(_finding_text(w) for w in checks.slice_offset_errors)
         errors.extend(
             f"{m.kind} in "
             f"[{m.template or '?'}] {m.node or '?'} "
@@ -598,6 +636,8 @@ def _gating_errors(checks, hf_data, model_result, unmatched_hf_list,
         )
         errors.extend(_finding_text(w) for w in checks.type_contract_warnings)
         errors.extend(_finding_text(w) for w in checks.selection_read_errors)
+        errors.extend(_finding_text(w) for w in checks.score_scaling_errors)
+        errors.extend(_finding_text(w) for w in checks.selection_width_errors)
 
     # Cross-layer findings test the streams the spec declares: an anchor the
     # source lacks, a stream nobody produces or reads, a shape that disagrees.
@@ -668,10 +708,15 @@ def _ablate_warnings(checks, weight_fields, off):
         param_mismatches = []
     if off("shape"):
         checks.shape_mismatches = []
+        checks.slice_offset_errors = []
+        checks.slice_offset_warnings = []
     if off("axiom"):
         checks.axiom_warnings = []
         checks.selection_read_errors = []
         checks.type_contract_warnings = []
+        checks.score_scaling_errors = []
+        checks.score_scaling_warnings = []
+        checks.selection_width_errors = []
     if off("source"):
         checks.cross_layer_warnings = []
     if off("structural"):
@@ -952,10 +997,20 @@ def _evaluate_spec(model_id, spec_name, config, overlay_dir, hf_data, _off,
             "structural_warnings": [f.as_dict()
                                     for f in checks.structural_warnings],
             "shape_mismatches": [f.as_dict() for f in checks.shape_mismatches],
+            "slice_offset_errors": [f.as_dict()
+                                    for f in checks.slice_offset_errors],
+            "slice_offset_warnings": [f.as_dict()
+                                      for f in checks.slice_offset_warnings],
             "type_contract_warnings": [f.as_dict()
                                        for f in checks.type_contract_warnings],
             "selection_read_errors": [f.as_dict()
                                       for f in checks.selection_read_errors],
+            "score_scaling_errors": [f.as_dict()
+                                     for f in checks.score_scaling_errors],
+            "score_scaling_warnings": [f.as_dict()
+                                       for f in checks.score_scaling_warnings],
+            "selection_width_errors": [f.as_dict()
+                                       for f in checks.selection_width_errors],
             "reuse_warnings": [f.as_dict() for f in checks.reuse_warnings],
             "model_card_warnings": [f.as_dict()
                                     for f in checks.model_card_warnings],

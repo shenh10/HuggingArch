@@ -183,6 +183,12 @@ class CustomOpSpec(BaseModel):
         return False  # a compute kernel, never a precomputed buffer
 
     @property
+    def implicit_score_scale(self) -> bool:
+        return False  # a YAML op states its formula in `formula:`; the
+                      # implicit 1/√d_head is `attention_score`'s declaration
+                      # alone, and no custom op is that score
+
+    @property
     def processor_step(self) -> Optional[str]:
         return None  # a compute kernel, never a step of a media processor
 

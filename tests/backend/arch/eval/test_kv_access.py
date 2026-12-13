@@ -341,7 +341,7 @@ def test_the_marked_readers_of_known_layers():
     assert readers("deepseek-ai/DeepSeek-V4-Pro", "decode") == {
         ("attention_score", ("compressor.pooled_out", "kv_concat")),
         ("attention_apply", ("compressor.pooled_out", "kv_concat")),
-        ("attention_score", ("indexer.compressor.pooled_out",)),
+        ("attention_score_unscaled", ("indexer.compressor.pooled_out",)),
         ("mul", ("compressor.kv_state",)),
         ("mul", ("indexer.compressor.kv_state",)),
         ("softmax_act", ("compressor.score_state",)),
@@ -357,7 +357,7 @@ def test_the_marked_readers_of_known_layers():
     assert readers("zai-org/GLM-5.3-Flash", "decode") == {
         ("dsa_attention_score", ("kv_a_layernorm",)),
         ("dsa_attention_apply", ("kv_a_layernorm",)),
-        ("attention_score", ("index_kpool.pooled_out",)),
+        ("attention_score_unscaled", ("index_kpool.pooled_out",)),
         ("mul", ("index_kpool.key_state",)),
         ("softmax_act", ("index_kpool.gate_state",)),
         ("gated_delta_rule", ("recurrent_state",)),

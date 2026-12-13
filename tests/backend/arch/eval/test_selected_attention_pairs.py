@@ -312,7 +312,11 @@ class TestASelectionIsGatheredQueryByQuery(unittest.TestCase):
                    for name in ("key_concat", "v_split_heads"))
 
     def test_prefill_reads_its_pairs(self) -> None:
-        k = int(_resolved(self.MODEL).dim_values["n_topk_keys"])
+        # The selection's row is the expanded token width: the top
+        # `n_topk_keys // compress_ratio` blocks at `compress_ratio` tokens
+        # each, plus the pending block's causal tail.
+        dims = _resolved(self.MODEL).dim_values
+        k = int(dims["n_topk_keys"]) + int(dims["compress_ratio"]) - 1
         for prefix in (0, 1000):
             with self.subTest(prefix=prefix):
                 analysis = _analysis(self.MODEL, self.COMPONENT, prefix=prefix)
@@ -333,8 +337,9 @@ class TestASelectionIsGatheredQueryByQuery(unittest.TestCase):
         self.assertAlmostEqual(read, law, delta=1.0)
 
     def test_a_verify_step_reads_each_drafted_querys_selection(self) -> None:
-        k = int(_resolved(self.MODEL).dim_values["n_topk_keys"])
         resolved = _resolved(self.MODEL)
+        k = (int(resolved.dim_values["n_topk_keys"])
+             + int(resolved.dim_values["compress_ratio"]) - 1)
         analysis = Deployment(Program.of(isolate_resolved(
             resolved, self.COMPONENT, {},
             backbone_call(resolved, self.COMPONENT)))).at(

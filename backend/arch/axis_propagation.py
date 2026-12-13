@@ -49,6 +49,7 @@ class DimSourceKind(StrEnum):
     BROADCAST = "broadcast"
     NEW = "new"
     SELECT = "select"
+    SELECT_EXPAND = "select_expand"
     CONST = "const"
     CEIL_DIV = "ceil_div"
     DIV = "div"
@@ -76,6 +77,13 @@ class DimSource:
                    operand extent.
       "new"      — not derived from any input (rewritten linear feature, source).
       "select"   — new selection index, bounded by an input extent and a dim key.
+      "select_expand" — a selection whose output is the TOKEN indices of the
+                   blocks it picks: `min(input extent, dims[dim_key]) *
+                   dims["group_size"] + (group_size - 1) *
+                   dims["include_tail"]`. The index it selects along is the
+                   block axis; the width is the expansion's, which may exceed
+                   the block count (QSA: 512 blocks of 4 + a 3-token tail =
+                   2051 against ⌊s_kv/4⌋ blocks).
       "const"    — a written constant (`part`, default 1); `dim_key` is its name.
       "ceil_div" — `ceil(refs[0] / dims[dim_key]**exp)`; `part` is the exponent.
       "div"      — `refs[0] // dims[dim_key]**exp`.
@@ -487,6 +495,11 @@ class IndexSignature:
     #: index (a top-k picks positions of the axis it ranks) and its extent is
     #: min(input extent, dims[key])
     selects: Mapping[str, str] = field(default_factory=dict)
+    #: label → the dim key bounding a selection that EXPANDS the blocks it
+    #: picks into token indices (`group_size` / `include_tail` at the call
+    #: site). The output keeps the block index; its extent is the expansion's
+    #: (`select_expand` in `infer_shape`), not `min(input, key)`.
+    select_expands: Mapping[str, str] = field(default_factory=dict)
     #: label → the labels whose product it equals (a merge, or a split read the
     #: other way round)
     products: Mapping[str, Tuple[str, ...]] = field(default_factory=dict)
@@ -696,6 +709,24 @@ def _rewritten_axis(spec, node, rank: int) -> Optional[int]:
     return at if 0 <= at < rank else None
 
 
+def _expands_selection(spec: Any, node: Any) -> bool:
+    """Whether this selection's call site declares a block expansion.
+
+    Two declarations, one from each side: the op says its output may be the
+    blocks' token indices (`OpSpec.select_expands` — a window's narrowing
+    says no, so its call site's `dims:` is never read for this), and the call
+    site states the expansion in the two keys the op's
+    `call_site_dims_contract` validates. A node that declares neither is a
+    plain top-k (`select`), which is every non-pooled DSA model bit for bit;
+    a probe declares nothing and asks what the op does to a rank, so it keeps
+    the plain law too.
+    """
+    if not getattr(spec, "select_expands", False):
+        return False
+    raw = getattr(node, "dims_raw", None) or {}
+    return "group_size" in raw or "include_tail" in raw
+
+
 def _signature_from_template(spec, node, rank_out, raw):
     """One declared form's signature, or None when it does not fit.
 
@@ -726,6 +757,7 @@ def _signature_from_template(spec, node, rank_out, raw):
     sizes: Dict[str, str] = {}
     concat: set = set()
     selects: Dict[str, str] = {}
+    select_expands: Dict[str, str] = {}
 
     if kind is ShapeKind.PRESERVE:
         out_labels = in0
@@ -742,12 +774,18 @@ def _signature_from_template(spec, node, rank_out, raw):
             sizes[spec.out_key] = spec.out_key
     elif kind is ShapeKind.AXIS_SELECT:
         # A selection keeps the index it selects along — top-k's k picks are
-        # positions of the axis it ranks — at extent min(input axis, out_key).
+        # positions of the axis it ranks — at extent min(input axis, out_key),
+        # unless the call site declares the expansion (`group_size` /
+        # `include_tail`), where the output is the blocks' token indices and
+        # the extent is the expansion's.
         lp = _rewritten_axis(spec, node, len(in0))
         if not spec.out_key or lp is None:
             return None
         out_labels = in0
-        selects = {in0[lp]: spec.out_key}
+        if _expands_selection(spec, node):
+            select_expands = {in0[lp]: spec.out_key}
+        else:
+            selects = {in0[lp]: spec.out_key}
     elif kind is ShapeKind.AXIS_CONCAT:
         ax = _rewritten_axis(spec, node, len(in0))
         if ax is None:
@@ -810,7 +848,8 @@ def _signature_from_template(spec, node, rank_out, raw):
     if len(out_labels) != rank_out:
         return None
     return IndexSignature(ins=templates, out=out_labels, sizes=sizes,
-                          concat=frozenset(concat), selects=selects)
+                          concat=frozenset(concat), selects=selects,
+                          select_expands=select_expands)
 
 
 def dim_map_from_signature(sig: IndexSignature) -> Tuple[DimSource, ...]:
@@ -826,6 +865,9 @@ def dim_map_from_signature(sig: IndexSignature) -> Tuple[DimSource, ...]:
         size = sig.sizes.get(label)
         if not refs:
             out.append(DimSource("new", dim_key=size or label))
+        elif label in sig.select_expands:
+            out.append(DimSource("select_expand", refs,
+                                 dim_key=sig.select_expands[label]))
         elif label in sig.selects:
             out.append(DimSource("select", refs, dim_key=sig.selects[label]))
         elif label in sig.concat:
@@ -911,6 +953,7 @@ _EXPLICIT_RANK = op_keyed({
     # [B,n_heads,s_query,d_head]·[B,n_heads,s_kv,d_head] →
     # [B,n_heads,s_query,s_kv]: d_head contracted, s_kv appended.
     "attention_score": lambda ir, node: ir[0] if ir else None,
+    "attention_score_unscaled": lambda ir, node: ir[0] if ir else None,
     "swa_attention_score": lambda ir, node: ir[0] if ir else None,
     "swa_attention_apply": lambda ir, node: ir[0] if ir else None,
     # [B, S, C_in] → [B, ceil(S/stride^2), C_out]: sequence shrinks and channel
@@ -1133,7 +1176,9 @@ def _derive_dim_map(
         locked = (spec.axis_locked if spec.axis_locked is not None
                   else (node.axis if node.axis is not None else -1))
         lp = _norm(locked, rout)
-        selected = DimSource("select", ((0, lp),), dim_key=spec.out_key)
+        kind_name = ("select_expand"
+                     if _expands_selection(spec, node) else "select")
+        selected = DimSource(kind_name, ((0, lp),), dim_key=spec.out_key)
         return tuple(
             selected if j == lp else DimSource("from", ((0, j),))
             for j in range(rout))
@@ -1228,6 +1273,24 @@ def infer_shape(op, node, in_shapes, dims=None) -> Optional[Tuple]:
                 return None
             from backend.arch.eval.dim import minimum
             out.append(minimum(in_shapes[i][j], dims[src.dim_key]))
+        elif src.kind == "select_expand":
+            # The token indices of the blocks a selection picks: each of the
+            # `min(in_blocks, k)` chosen blocks expands to `group_size`
+            # indices, plus the current incomplete group's tail when the call
+            # site asks for it. The block axis is the input's; the width is
+            # the expansion's, which is why this is its own kind and not the
+            # `select` bound (2051 token indices from 512 blocks).
+            if (not src.refs or not dims or src.dim_key is None
+                    or src.dim_key not in dims):
+                return None
+            i, j = src.refs[0]
+            if i >= len(in_shapes) or j >= len(in_shapes[i]):
+                return None
+            from backend.arch.eval.dim import minimum
+            group = dims.get("group_size", 1)
+            tail = dims.get("include_tail", 0)
+            out.append(minimum(in_shapes[i][j], dims[src.dim_key]) * group
+                       + (group - 1) * tail)
         elif src.kind == "const":
             from backend.arch.eval.dim import Dim
             value = src.part if src.part else 1
@@ -1544,6 +1607,14 @@ def shape_consistency_errors(op, node, in_shapes, out_shape) -> List[str]:
                 errs.append(
                     f"dim {j}: selection from in[{ii}][{idx}]={v} "
                     f"grew to out={o}")
+        elif src.kind == "select_expand":
+            # The block index is bounded by the axis it ranks; the token
+            # indices it expands to are not (a block of `group_size` tokens is
+            # `group_size` indices, whatever the block count), so the plain
+            # selection's "did not grow" check does not apply. The width is
+            # the declared expansion's — `infer_shape` derived it from the
+            # same law, so re-deriving it here would compare a law with itself.
+            continue
     for (ii, idx), parts in split_groups.items():
         v = _in(ii, idx)
         if v is None or any(p is None for p in parts):

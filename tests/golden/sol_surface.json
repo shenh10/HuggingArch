@@ -11292,10 +11292,10 @@
             "weight_read_bytes_per_rank": 0
           },
           "dsa_topk_mask": {
-            "access_bytes_per_rank": 40894464,
-            "activation_bytes_per_rank": 40894464,
+            "access_bytes_per_rank": 78716928,
+            "activation_bytes_per_rank": 78716928,
             "activation_read_bytes_per_rank": 28311552,
-            "activation_write_bytes_per_rank": 12582912,
+            "activation_write_bytes_per_rank": 50405376,
             "convert_bytes_per_rank": 0,
             "count_per_step": 12,
             "flops_per_rank": 7077888,
@@ -11314,13 +11314,13 @@
             "weight_read_bytes_per_rank": 327680
           },
           "flash_dsa": {
-            "access_bytes_per_rank": 12916359168,
-            "activation_bytes_per_rank": 12916359168,
-            "activation_read_bytes_per_rank": 12906921984,
+            "access_bytes_per_rank": 12973056000,
+            "activation_bytes_per_rank": 12973056000,
+            "activation_read_bytes_per_rank": 12963618816,
             "activation_write_bytes_per_rank": 9437184,
             "convert_bytes_per_rank": 0,
             "count_per_step": 12,
-            "flops_per_rank": 38843449344,
+            "flops_per_rank": 38900348928,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 0
           },
@@ -11666,7 +11666,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "41b98a8b99f1891ded29bce06b5aec85ebd7171559ca87232bdfae82da945f0c",
+        "digest": "0be7175ba2a0976850fca387e9bcfe75c59397b443969f00c6f813a7962c80a6",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "lm_head.vocab_all_gather|all_gather": "012774886c17",
@@ -11708,7 +11708,7 @@
           "qwen_hc_full_block|mlp_hyper_connection.input_mix_weight_up|linear": "3f00c6c55890",
           "qwen_hc_full_block|mlp_lane__qwen_hc_full_block|hc_gate_mix": "1e77981b3fe7",
           "qwen_hc_full_block|mlp_mix_act__qwen_hc_full_block|hc_silu": "8396a7f8afc4",
-          "qwen_hc_full_block|self_attn.attn_apply__qwen_qsa_attention|flash_dsa": "3d57d4ddacfc",
+          "qwen_hc_full_block|self_attn.attn_apply__qwen_qsa_attention|flash_dsa": "ffad4a122634",
           "qwen_hc_full_block|self_attn.gate_merge_heads__qwen_qsa_attention|view_merge": "d6343dc435e1",
           "qwen_hc_full_block|self_attn.gate_merge_heads_t__qwen_qsa_attention|transpose": "92ebc154d97c",
           "qwen_hc_full_block|self_attn.gated_attn__qwen_qsa_attention|sigmoid_gate_mul": "c972c879a200",
@@ -11719,7 +11719,7 @@
           "qwen_hc_full_block|self_attn.index_q_rope__qwen_qsa_attention|qsa_index_q_norm_rope": "10dc0433da04",
           "qwen_hc_full_block|self_attn.index_reduce__qwen_qsa_attention|scale_const": "6ca0244c9ee0",
           "qwen_hc_full_block|self_attn.index_reduce_sum__qwen_qsa_attention|indexer_logits": "267143d3ebe9",
-          "qwen_hc_full_block|self_attn.index_topk__qwen_qsa_attention|dsa_topk_mask": "426a4e789df6",
+          "qwen_hc_full_block|self_attn.index_topk__qwen_qsa_attention|dsa_topk_mask": "bedf257c1106",
           "qwen_hc_full_block|self_attn.indexer.index_qk_proj|linear": "0a6fd9bbb7d3",
           "qwen_hc_full_block|self_attn.indexer.k_slice__qwen_qsa_attention|slice": "49cbd1fdcac6",
           "qwen_hc_full_block|self_attn.indexer.q_slice__qwen_qsa_attention|slice": "68e0600a818c",
@@ -11936,10 +11936,10 @@
             "weight_read_bytes_per_rank": 0
           },
           "dsa_topk_mask": {
-            "access_bytes_per_rank": 301989888,
-            "activation_bytes_per_rank": 301989888,
+            "access_bytes_per_rank": 604569600,
+            "activation_bytes_per_rank": 604569600,
             "activation_read_bytes_per_rank": 201326592,
-            "activation_write_bytes_per_rank": 100663296,
+            "activation_write_bytes_per_rank": 403243008,
             "convert_bytes_per_rank": 0,
             "count_per_step": 12,
             "flops_per_rank": 25153536,
@@ -11958,13 +11958,13 @@
             "weight_read_bytes_per_rank": 2621440
           },
           "flash_dsa_gated": {
-            "access_bytes_per_rank": 77649149952,
-            "activation_bytes_per_rank": 77649149952,
-            "activation_read_bytes_per_rank": 77573652480,
+            "access_bytes_per_rank": 78027190272,
+            "activation_bytes_per_rank": 78027190272,
+            "activation_read_bytes_per_rank": 77951692800,
             "activation_write_bytes_per_rank": 75497472,
             "convert_bytes_per_rank": 0,
             "count_per_step": 12,
-            "flops_per_rank": 233287372800,
+            "flops_per_rank": 233514860004,
             "metadata_read_bytes_per_rank": 0,
             "weight_read_bytes_per_rank": 0
           },
@@ -12310,7 +12310,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "825ee6558d51e5b1cdacdeb8db531f07aa55568b8244226bb55b2d18fa76c746",
+        "digest": "eeeaf21e57b462503e7a693cfe0a5829b424937e6f021be5f551e760bf43ca70",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "lm_head.vocab_all_gather|all_gather": "45dee1a26395",
@@ -12352,7 +12352,7 @@
           "qwen_hc_full_block|mlp_hyper_connection.input_mix_weight_up|linear": "2ceeadef6c68",
           "qwen_hc_full_block|mlp_lane__qwen_hc_full_block|hc_gate_mix": "0c944b44a0b8",
           "qwen_hc_full_block|mlp_mix_act__qwen_hc_full_block|hc_silu": "6bfba3442110",
-          "qwen_hc_full_block|self_attn.gated_attn__qwen_qsa_attention|flash_dsa_gated": "5b191e062035",
+          "qwen_hc_full_block|self_attn.gated_attn__qwen_qsa_attention|flash_dsa_gated": "3e446abb53e2",
           "qwen_hc_full_block|self_attn.index_k_bcast.expand__head_broadcast|broadcast": "312cdc46d76f",
           "qwen_hc_full_block|self_attn.index_k_bcast.permute__head_broadcast|transpose": "ec6e1824faba",
           "qwen_hc_full_block|self_attn.index_k_pool.index_k_usable__qwen_qsa_key_pool|slice": "c5cd1c91181f",
@@ -12361,7 +12361,7 @@
           "qwen_hc_full_block|self_attn.index_q_rope__qwen_qsa_attention|qsa_index_q_norm_rope": "30d5d1ab08fd",
           "qwen_hc_full_block|self_attn.index_reduce__qwen_qsa_attention|scale_const": "3f0c3a4e7a1a",
           "qwen_hc_full_block|self_attn.index_reduce_sum__qwen_qsa_attention|indexer_logits": "a42445e8bd75",
-          "qwen_hc_full_block|self_attn.index_topk__qwen_qsa_attention|dsa_topk_mask": "231c9510f207",
+          "qwen_hc_full_block|self_attn.index_topk__qwen_qsa_attention|dsa_topk_mask": "de7f6d4bc151",
           "qwen_hc_full_block|self_attn.indexer.index_qk_proj|linear": "c036b6ad5d86",
           "qwen_hc_full_block|self_attn.indexer.k_slice__qwen_qsa_attention|slice": "49cbd1fdcac6",
           "qwen_hc_full_block|self_attn.indexer.q_slice__qwen_qsa_attention|slice": "68e0600a818c",
@@ -12494,32 +12494,32 @@
     },
     "phases": {
       "decode": {
-        "access_bytes_per_rank": 78816395104,
-        "activation_bytes_per_rank": 46191849472,
-        "activation_read_bytes_per_rank": 31041560576,
-        "activation_write_bytes_per_rank": 15150288896,
+        "access_bytes_per_rank": 78910914400,
+        "activation_bytes_per_rank": 46286368768,
+        "activation_read_bytes_per_rank": 31098257408,
+        "activation_write_bytes_per_rank": 15188111360,
         "batch": 512,
-        "flops_per_step": 1609000018568,
+        "flops_per_step": 1609056918152,
         "kv_read_bytes_per_rank": null,
-        "mem_read_bytes": 63666106208,
-        "mem_write_bytes": 15150288896,
+        "mem_read_bytes": 63722803040,
+        "mem_write_bytes": 15188111360,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.025045808299473043,
+        "t_sol_s": 0.02507402301469692,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 32624545632
       },
       "prefill": {
-        "access_bytes_per_rank": 239364127856,
-        "activation_bytes_per_rank": 206734994704,
-        "activation_read_bytes_per_rank": 147806815872,
-        "activation_write_bytes_per_rank": 58928178832,
+        "access_bytes_per_rank": 240044747888,
+        "activation_bytes_per_rank": 207415614736,
+        "activation_read_bytes_per_rank": 148184856192,
+        "activation_write_bytes_per_rank": 59230758544,
         "batch": 1,
-        "flops_per_step": 12111241192072,
+        "flops_per_step": 12111468679276,
         "kv_read_bytes_per_rank": null,
-        "mem_read_bytes": 180435949024,
-        "mem_write_bytes": 58928178832,
+        "mem_read_bytes": 180813989344,
+        "mem_write_bytes": 59230758544,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.07671213053025938,
+        "t_sol_s": 0.07691530068906535,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 32629133152
       }
@@ -40683,9 +40683,9 @@
             "weight_read_bytes_per_rank": 262144
           },
           "flash_dsa": {
-            "access_bytes_per_rank": 5963251712,
-            "activation_bytes_per_rank": 5963251712,
-            "activation_read_bytes_per_rank": 5940183040,
+            "access_bytes_per_rank": 5971919360,
+            "activation_bytes_per_rank": 5971919360,
+            "activation_read_bytes_per_rank": 5948850688,
             "activation_write_bytes_per_rank": 23068672,
             "convert_bytes_per_rank": 0,
             "count_per_step": 11,
@@ -41013,10 +41013,10 @@
             "weight_read_bytes_per_rank": 0
           },
           "topk": {
-            "access_bytes_per_rank": 15859712,
-            "activation_bytes_per_rank": 15859712,
+            "access_bytes_per_rank": 24527360,
+            "activation_bytes_per_rank": 24527360,
             "activation_read_bytes_per_rank": 12976128,
-            "activation_write_bytes_per_rank": 2883584,
+            "activation_write_bytes_per_rank": 11551232,
             "convert_bytes_per_rank": 0,
             "count_per_step": 11,
             "flops_per_rank": 3244032,
@@ -41057,7 +41057,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "e849e95446709dc52690a4feb98e52651b679837e572dbd26c7305220b537a0e",
+        "digest": "4e619d3995e594584c5194f836563abbc1575827b5306d3f6fed7b4207c1a22d",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|attn_hc.mixes__hc_pre__seam@hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|mhc_fused_post_pre": "c55992239c1d",
@@ -41175,7 +41175,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|out.out.comm7__all_reduce__on__x_exp|all_reduce": "e0b7ad3b2f1b",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|post_attention_layernorm|mhc_pre_big_fuse": "a4ce0895ac8c",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|q_a_proj__cast|quantise_activation": "bb53f9df076c",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.attn_apply_latent__mla_dsa_kpool_nope_attention|flash_dsa": "70251d3b02a1",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.attn_apply_latent__mla_dsa_kpool_nope_attention|flash_dsa": "063014d30f11",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.gate_win__glm_kpool_compressor|view_split": "c4d4ad80dac9",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.indexer.index_kpool_compress_ape|parameter_tensor": "e30bb3d9d565",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.keys_win__glm_kpool_compressor|view_split": "6a2c18cf6d5b",
@@ -41190,7 +41190,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.q_split_heads.unflatten__head_split|view_split": "8c5e5fa0a714",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.reduced__mla_dsa_kpool_nope_attention|indexer_logits": "0fc2da3d2fd5",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.score__hadamard|fused_fwht128_quant": "eca1d1fd790d",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.topk_pools__mla_dsa_kpool_nope_attention|topk": "4cf5f000fbb4",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.topk_pools__mla_dsa_kpool_nope_attention|topk": "c1bb48205150",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_full__mla_dsa_kpool_nope_attention|broadcast": "dcaef7d152e1",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_heads__mla_dsa_kpool_nope_attention|transpose": "958766f67a98",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_proj|merged_column_parallel_linear": "2a0acf098b8c",
@@ -41303,9 +41303,9 @@
             "weight_read_bytes_per_rank": 4194304
           },
           "flash_dsa": {
-            "access_bytes_per_rank": 71732001792,
-            "activation_bytes_per_rank": 71732001792,
-            "activation_read_bytes_per_rank": 71362903040,
+            "access_bytes_per_rank": 71870684160,
+            "activation_bytes_per_rank": 71870684160,
+            "activation_read_bytes_per_rank": 71501585408,
             "activation_write_bytes_per_rank": 369098752,
             "convert_bytes_per_rank": 0,
             "count_per_step": 11,
@@ -41633,10 +41633,10 @@
             "weight_read_bytes_per_rank": 0
           },
           "topk": {
-            "access_bytes_per_rank": 230686720,
-            "activation_bytes_per_rank": 230686720,
+            "access_bytes_per_rank": 369369088,
+            "activation_bytes_per_rank": 369369088,
             "activation_read_bytes_per_rank": 184549376,
-            "activation_write_bytes_per_rank": 46137344,
+            "activation_write_bytes_per_rank": 184819712,
             "convert_bytes_per_rank": 0,
             "count_per_step": 11,
             "flops_per_rank": 46137344,
@@ -41677,7 +41677,7 @@
             "weight_read_bytes_per_rank": 0
           }
         },
-        "digest": "94bdf7aa02fd5439ffdbec77f19784caf73342f61f826b7d34dca08cd7393ed3",
+        "digest": "f8e2c6539d891de9d4ab255bb97c30be8329fb940a5cdfdbe1f30466942efb5a",
         "row_digests": {
           "hc_expand|broadcast": "56756927ea67",
           "hc_sinkhorn_pre_norm_block__attn-kda_perhead_decay_lowrank_gate_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|attn_hc.mixes__hc_pre|mhc_pre_gemm": "0b0b6cb701d4",
@@ -41797,7 +41797,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|out.out.y__hc_combine|mhc_post": "629765e226af",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|post_attention_layernorm|mhc_pre_big_fuse": "639c7f5a76a6",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|q_a_proj__cast|quantise_activation": "d89b3d8195e3",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.attn_apply_latent__mla_dsa_kpool_nope_attention|flash_dsa": "5199ecea0048",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.attn_apply_latent__mla_dsa_kpool_nope_attention|flash_dsa": "018f2a89ee60",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.gate_usable__glm_kpool_compressor|slice": "882b9dc62f8e",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.gate_win__glm_kpool_compressor|view_split": "c4d4ad80dac9",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.index_kpool.indexer.index_kpool_compress_ape|parameter_tensor": "e30bb3d9d565",
@@ -41814,7 +41814,7 @@
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.q_split_heads.unflatten__head_split|view_split": "8c5e5fa0a714",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.reduced__mla_dsa_kpool_nope_attention|indexer_logits": "f40d06c45ee1",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.score__hadamard|fused_fwht128_quant": "208a2b079dc7",
-          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.topk_pools__mla_dsa_kpool_nope_attention|topk": "f0e0f0504c8a",
+          "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.topk_pools__mla_dsa_kpool_nope_attention|topk": "231f2c4a243a",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_full__mla_dsa_kpool_nope_attention|broadcast": "dcaef7d152e1",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_heads__mla_dsa_kpool_nope_attention|transpose": "958766f67a98",
           "hc_sinkhorn_pre_norm_block__attn-mla_dsa_kpool_nope_attention_ffn-moe_ffn_gate_routing_bias_clamped_norm-rmsnorm|self_attn.indexer.weights_proj|merged_column_parallel_linear": "ec06b889170e",
@@ -41850,32 +41850,32 @@
     },
     "phases": {
       "decode": {
-        "access_bytes_per_rank": 63384678200,
-        "activation_bytes_per_rank": 23143378688,
-        "activation_read_bytes_per_rank": 15158809600,
-        "activation_write_bytes_per_rank": 7984569088,
+        "access_bytes_per_rank": 63402013496,
+        "activation_bytes_per_rank": 23160713984,
+        "activation_read_bytes_per_rank": 15167477248,
+        "activation_write_bytes_per_rank": 7993236736,
         "batch": 256,
         "flops_per_step": 1340107867168,
         "kv_read_bytes_per_rank": null,
-        "mem_read_bytes": 55400109112,
-        "mem_write_bytes": 7984569088,
+        "mem_read_bytes": 55408776760,
+        "mem_write_bytes": 7993236736,
         "metadata_read_bytes_per_rank": 9389312,
-        "t_sol_s": 0.019982090517014925,
+        "t_sol_s": 0.019984677874626867,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 40231910200
       },
       "prefill": {
-        "access_bytes_per_rank": 237186694328,
-        "activation_bytes_per_rank": 196941462656,
-        "activation_read_bytes_per_rank": 147079832384,
-        "activation_write_bytes_per_rank": 49861630272,
+        "access_bytes_per_rank": 237464059064,
+        "activation_bytes_per_rank": 197218827392,
+        "activation_read_bytes_per_rank": 147218514752,
+        "activation_write_bytes_per_rank": 50000312640,
         "batch": 1,
         "flops_per_step": 20175590358264,
         "kv_read_bytes_per_rank": null,
-        "mem_read_bytes": 187325064056,
-        "mem_write_bytes": 49861630272,
+        "mem_read_bytes": 187463746424,
+        "mem_write_bytes": 50000312640,
         "metadata_read_bytes_per_rank": 9389312,
-        "t_sol_s": 0.08012589141586185,
+        "t_sol_s": 0.08020868685944395,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 40235842360
       }

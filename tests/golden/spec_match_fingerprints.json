@@ -13,7 +13,7 @@
   "Qwen__Qwen3.5-35B-A3B": "583f93b5669e4ff6af5924a310b665fbc6c0fe6788fc2c6288b6f7000730bca4",
   "Qwen__Qwen3.8-2.4T-A95B": "129e9ead93d56d053197987df16be0260d253152a08af1d85b27dcb39ebdb6e6",
   "Qwen__Qwen3.8-27B": "3f1ccfc50de4d7fd74a83837fc4d8b43912b153c4d2d4933a65e1d3d9a91ea55",
-  "Qwen__Qwen3.8-Flash-Next": "7028ddd5187ea070e06be01dff73a77e6bc7753d23535836f11e465623ae71f3",
+  "Qwen__Qwen3.8-Flash-Next": "968b622494981c5c2d3b3bd4ed07bb0235e1785327ff6ad84856cacdc5ce8d4c",
   "THUDM__glm-4-9b": "40d4bcd5203d69c30330173c73cec759eac829f225dcc3677e663a7431ceef7d",
   "THUDM__glm-4-9b-chat": "40d4bcd5203d69c30330173c73cec759eac829f225dcc3677e663a7431ceef7d",
   "XiaomiMiMo__MiMo-7B-RL": "1452e635749575bbdc50627dea141c500c05752b448a0607545267ce90e0f44f",
@@ -28,9 +28,9 @@
   "deepseek-ai__DeepSeek-V3.1": "c733caebd139a1baeebc123eaf25f99f700f1da6bbcdf8ec7c898365e4606038",
   "deepseek-ai__DeepSeek-V3.2": "a393aaa3cb527080aff85ad11489e06d55398663b5120db8b2dfc0e5938b4a3f",
   "deepseek-ai__DeepSeek-V3.2-Exp": "a393aaa3cb527080aff85ad11489e06d55398663b5120db8b2dfc0e5938b4a3f",
-  "deepseek-ai__DeepSeek-V4-Flash": "d9b765098ec9dc05660b9d9c2cd1226df6b235a7c827b1dcb48afa78d0c99e74",
-  "deepseek-ai__DeepSeek-V4-Pro": "ae5e3819156a3151a4141262e4f9f9a78955b170229f1ef136a8d18858b35711",
-  "deepseek-ai__DeepSeek-V4.1-Flash": "35516178dd88b9c9ef5164843a15634c7d0e13f277bd316235c6931e09fa08a8",
+  "deepseek-ai__DeepSeek-V4-Flash": "cd2196fe302e36deecaf0ef2b2c1fd48c5e1f4ed5527b4968d5119145f31327d",
+  "deepseek-ai__DeepSeek-V4-Pro": "1f8bc0542b2fc7608ee603e7b791e322bbbec1f1cf608e91d49f52b7985dc724",
+  "deepseek-ai__DeepSeek-V4.1-Flash": "c7dadb67702e4c82063f8787da20c1289c7687ccdb726d6685d41458a6b8fbf0",
   "google__gemma-2-27b": "d3aaacc770b60d7d1bda4d59eab3a935cf5ebd774fe1703c52b2dbcb748facbb",
   "google__gemma-2-9b": "d3aaacc770b60d7d1bda4d59eab3a935cf5ebd774fe1703c52b2dbcb748facbb",
   "google__gemma-4-12B-it": "d597b0c0ea43c3b77f0295f03ec864fb8bccf525c7efd6bbc702cabe3a2fefec",
@@ -51,7 +51,7 @@
   "nvidia__NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16": "5e13290d903c4417ca14c090f7466ecfb9fdb64ca2ae5ae599fb3377eed353cc",
   "openai__gpt-oss-20b": "c8f0ab4a392eac77c4734b668cab85953d8db37ca9fda0104a6c57bd14a405e8",
   "stepfun-ai__Step-3.7-Flash": "13cc5388f73ded78729d630ff0ec0f8c7e28f36b9d16c7e8dda98f46268e94bb",
-  "stepfun-ai__Step-5-Preview": "aa260c8514cb0f57ce65b2bf981532bb7b90c2caea52014205ada24c44d89fa2",
+  "stepfun-ai__Step-5-Preview": "709b3938878d050b81d18e57c9f048cd0abc472694abb65fa5043ef83833e184",
   "tencent__HunyuanOCR": "d2d813ecc6ea544e2fa64062dbb38fdfac39feed04f896c8475804cdf2a946cb",
   "tencent__Hy3": "8e4e9f15d4c108cf45fab086ebcee3665e3de12f7facc652333197f71e241361",
   "tencent__Hy4-preview": "ca0237cfffa87b1d958a7fb5a83d8fe639c61190b8cdb65fbab552c56621dfe5",
@@ -61,5 +61,5 @@
   "zai-org__GLM-5.1": "961a9face593b4ddcd731cbd6be8f841feafec00bbb995092b3da67e6d9db103",
   "zai-org__GLM-5.2": "961a9face593b4ddcd731cbd6be8f841feafec00bbb995092b3da67e6d9db103",
   "zai-org__GLM-5.3": "1ee7aac0b9dec87734d2d14f7e2d0b5ff62d1ed4542588448461a8a5a1137d7a",
-  "zai-org__GLM-5.3-Flash": "2d37fb76ef399a18210e7a00328e8c1a7f65953f9cc0355a4a9ef6abd35ca075"
+  "zai-org__GLM-5.3-Flash": "5504aeed28f9710eb1c62c9095ba444c36373a2f74543fb93d6e8624ce251313"
 }

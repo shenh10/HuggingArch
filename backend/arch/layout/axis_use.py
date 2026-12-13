@@ -266,6 +266,10 @@ AXIS_USE = op_keyed({
     # ---- attention pairing + online chain --------------------------------
     "attention_score": {"d_head": _c("sum"), "s_query": _PAIR,
                         "s_kv": _PAIR},
+    # The unscaled score is the same contraction over the same axes; only the
+    # constant inside the formula differs.
+    "attention_score_unscaled": {"d_head": _c("sum"), "s_query": _PAIR,
+                                 "s_kv": _PAIR},
     "attention_apply": {
         "s_kv": AxisUse(CONTRACT, "online_attention",
                         plan=ATTENTION_KERNEL,

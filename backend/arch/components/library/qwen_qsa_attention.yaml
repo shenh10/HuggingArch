@@ -33,8 +33,8 @@ graph:
   # --- main GQA projections: fused Q+gate, K, V ---
   q_proj:          { op: linear, in: x, dims: { in: d_model, out: "2 * n_heads * d_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   q_gate_split_heads: { op: head_split, in: q_proj, dims: { n_heads: n_heads, d_head: "2 * d_head" } }
-  q_slice:         { op: slice, in: q_gate_split_heads, dims: { in: "2 * d_head", out: d_head } }
-  gate_slice:      { op: slice, in: q_gate_split_heads, dims: { in: "2 * d_head", out: d_head } }
+  q_slice:         { op: slice, in: q_gate_split_heads, dims: { in: "2 * d_head", out: d_head, start: "0" } }
+  gate_slice:      { op: slice, in: q_gate_split_heads, dims: { in: "2 * d_head", out: d_head, start: d_head } }
   k_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
   v_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
   k_split_heads:   { op: head_split, in: k_proj, dims: { n_heads: n_kv_heads, d_head: d_head } }
@@ -43,10 +43,10 @@ graph:
   # :152-173): weight initialised to zeros (:156), output = norm(x) · (1 + w) (:171).
   q_norm:          { op: rmsnorm_one_plus, in: q_slice, dim: d_head, weight_axes: [{ replicated: true }] }
   k_norm:          { op: rmsnorm_one_plus, in: k_split_heads, dim: d_head, weight_axes: [{ replicated: true }] }
-  q_pe_slice:      { op: slice, in: q_norm, dims: { in: d_head, out: d_rope } }
-  q_nope_slice:    { op: slice, in: q_norm, dims: { in: d_head, out: d_nope } }
-  k_pe_slice:      { op: slice, in: k_norm, dims: { in: d_head, out: d_rope } }
-  k_nope_slice:    { op: slice, in: k_norm, dims: { in: d_head, out: d_nope } }
+  q_pe_slice:      { op: slice, in: q_norm, dims: { in: d_head, out: d_rope, start: "0" } }
+  q_nope_slice:    { op: slice, in: q_norm, dims: { in: d_head, out: d_nope, start: d_rope } }
+  k_pe_slice:      { op: slice, in: k_norm, dims: { in: d_head, out: d_rope, start: "0" } }
+  k_nope_slice:    { op: slice, in: k_norm, dims: { in: d_head, out: d_nope, start: d_rope } }
   # Every rotation here — the attention's q/k and the indexer's q and pooled
   # k — takes the text model's one rotary output, which reads three position
   # streams: Qwen4ExpTextRotaryEmbedding.forward expands positions to (3, ...)
@@ -59,15 +59,15 @@ graph:
   key_concat:      { op: concat, in: [k_pe_rope, k_nope_slice], dims: { in_a: d_rope, in_b: d_nope, out: d_head } }
   # --- fused-QK lightning indexer: index_qk_proj -> [ n_indexer_heads*d_indexer_head (q) | d_indexer_head (k) ] ---
   indexer.index_qk_proj: { op: linear, in: x, dims: { in: d_model, out: "n_indexer_heads * d_indexer_head + d_indexer_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
-  indexer.q_slice: { op: slice, in: indexer.index_qk_proj, dims: { in: "n_indexer_heads * d_indexer_head + d_indexer_head", out: "n_indexer_heads * d_indexer_head" } }
-  indexer.k_slice: { op: slice, in: indexer.index_qk_proj, dims: { in: "n_indexer_heads * d_indexer_head + d_indexer_head", out: d_indexer_head } }
+  indexer.q_slice: { op: slice, in: indexer.index_qk_proj, dims: { in: "n_indexer_heads * d_indexer_head + d_indexer_head", out: "n_indexer_heads * d_indexer_head", start: "0" } }
+  indexer.k_slice: { op: slice, in: indexer.index_qk_proj, dims: { in: "n_indexer_heads * d_indexer_head + d_indexer_head", out: d_indexer_head, start: "n_indexer_heads * d_indexer_head" } }
   # Source: modeling_qwen4_exp.py Qwen4ExpTextQSAIndexer.forward (:706-764).
   indexer.q_split: { op: head_split, in: indexer.q_slice, dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   # q_layernorm / k_layernorm: same Qwen4ExpTextRMSNorm, y = norm · (1 + w) (:171)
   indexer.q_layernorm:        { op: rmsnorm_one_plus, in: indexer.q_split, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
   # :714 — q = rope(q_layernorm(q)); partial rotary (cos width d_rope, rest passes through)
-  index_q_pe:      { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: d_rope } }
-  index_q_nope:    { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope" } }
+  index_q_pe:      { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: d_rope, start: "0" } }
+  index_q_nope:    { op: slice, in: indexer.q_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope", start: d_rope } }
   index_q_pe_rope: { op: mrope, in: index_q_pe, dims: { dim: d_rope } }
   index_q_rope:    { op: concat, in: [index_q_pe_rope, index_q_nope], dims: { in_a: d_rope, in_b: "d_indexer_head - d_rope", out: d_indexer_head } }
   # The index keys are cached POOLED: one normed, block-first-roped key per
@@ -87,7 +87,13 @@ graph:
   index_k_bcast:   { op: head_broadcast, in: index_k_read, dims: { n_heads: n_indexer_heads } }
   # Scores are over the ⌊s_kv / compress_ratio⌋ complete key BLOCKS, not
   # tokens: the length the cached stream it reads carries.
-  index_score:     { op: attention_score, in: [index_q_rope, index_k_bcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
+  # The QK matmul is UNSCALED (modeling_qwen4_exp.py:755 scores the rotated
+  # query against the pooled key with a plain matmul); the one division by
+  # sqrt(index_head_dim) is `index_reduce` below, after the ReLU and the head
+  # sum. sglang's prefill runs exactly that pass in fp32
+  # (srt/layers/attention/qsa/mqa.py:355 `logits.div_`), which
+  # `test_key_reads_billed_width` pins.
+  index_score:     { op: attention_score_unscaled, in: [index_q_rope, index_k_bcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   # :755 — relu(scores).sum(heads) / sqrt(index_head_dim)
   index_relu:      { op: relu, in: index_score, dim: n_indexer_heads }
   index_reduce_sum: { op: sum_reduce, in: index_relu, axis: 1, dims: { in: n_indexer_heads } }
@@ -99,11 +105,17 @@ graph:
   # above produced: vLLM sizes its logits row cdiv(max_seq_len,
   # compress_ratio) wide (qwen4_exp/nvidia/ops/qsa_indexer.py:611), sglang
   # top-ks the pooled-key logits (layers/attention/qsa/qsa_indexer.py:458-470).
-  index_topk:      { op: dsa_topk_mask, in: index_reduce, dims: { k: "n_topk_keys // compress_ratio" } }
+  # `group_size` / `include_tail` state the expansion the SAME launch writes:
+  # it emits each chosen block's compress_ratio token indices and appends the
+  # pending block's causal tail, so the index row is
+  # n_topk_keys + compress_ratio - 1 = 2051 wide (vLLM `qsa_indexer.py:211-213`
+  # `output_width = token_topk + compress_ratio - 1`) — never a 512-wide block
+  # list that a second launch would have to expand.
+  index_topk:      { op: dsa_topk_mask, in: index_reduce, dims: { k: "n_topk_keys // compress_ratio", group_size: compress_ratio, include_tail: "1" } }
   # --- sparse main attention over selected top-K positions ---
-  qk_score:        { op: dsa_attention_score, in: [query_concat, key_concat, index_topk], dims: { n_heads: n_heads, d_head: d_head, k: n_topk_keys } }
-  softmax:         { op: dsa_softmax, in: qk_score, dims: { n_heads: n_heads, k: n_topk_keys } }
-  attn_apply:      { op: dsa_attention_apply, in: [softmax, v_split_heads], dims: { n_heads: n_heads, d_head: d_head, k: n_topk_keys } }
+  qk_score:        { op: dsa_attention_score, in: [query_concat, key_concat, index_topk], dims: { n_heads: n_heads, d_head: d_head, k: "n_topk_keys + compress_ratio - 1" } }
+  softmax:         { op: dsa_softmax, in: qk_score, dims: { n_heads: n_heads, k: "n_topk_keys + compress_ratio - 1" } }
+  attn_apply:      { op: dsa_attention_apply, in: [softmax, v_split_heads], dims: { n_heads: n_heads, d_head: d_head, k: "n_topk_keys + compress_ratio - 1" } }
   # The two head merges are written out as the two views `head_merge` is
   # (transpose [0, 2, 1, 3], then view_merge) rather than called as the
   # sub-component, so the output gate sits in this component's scope with

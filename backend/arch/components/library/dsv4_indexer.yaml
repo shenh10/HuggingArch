@@ -78,7 +78,10 @@ graph:
   # decode (compute 2·B·n_indexer_heads·s_query·⌊s_kv/ratio⌋·d_indexer_head
   # and the ⌊s_kv/ratio⌋ key read both follow it). Writing it as
   # `s_query // ratio` would collapse the scan to ⌊1/4⌋=0 at decode.
-  score:        { op: attention_score, in: [q_rotate, k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
+  # Unscaled: the source's einsum is a plain dot product and BOTH positive
+  # constants (d_indexer_head^-0.5 and n_indexer_heads^-0.5) are folded into
+  # the head weights below, which is where the serving stacks apply them.
+  score:        { op: attention_score_unscaled, in: [q_rotate, k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   # weights_proj is [B,S,H], while attention_score is [B,H,S,T]. The
   # source's weights[..., None]: a unit axis the multiply broadcasts, rather
   # than an invalid trailing broadcast between those two shapes.

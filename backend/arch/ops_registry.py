@@ -523,6 +523,10 @@ register_op(OpSpec("attention_score",
     input_roles=("q", "k", "select"),
     label="Q @ K^T",
     attention_kernel="score",
+    # The formula below is the op: the `1/√d_head` is inside it. An indexer
+    # whose source scores an unscaled dot product declares the other op
+    # (`attention_score_unscaled`, registered next) rather than dividing twice.
+    implicit_score_scale=True,
     # `d_head` is the contraction. The two sequence axes are each separable
     # ALONE — a rank holding all of K can score its own queries — and not
     # separable together: cut both and a rank holds one diagonal block of the
@@ -592,6 +596,32 @@ register_op(OpSpec("attention_score",
     # CSA is the caller: dense over a union whose compressed half the indexer
     # has already cut to `n_topk_keys`.
     input_kinds=("activation", "activation", "mask"),
+))
+
+# The same score with the `1/√d_head` left out: `A = Q · Kᵀ`. Every lightning
+# indexer's QK matmul is this — QSA's `torch.matmul(q.float(), k.T.float())`
+# divides once, after the ReLU and head sum (`modeling_qwen4_moe.py:1356-1357`,
+# and sglang's prefill runs that one division as its own fp32 `logits.div_`
+# pass, `srt/layers/attention/qsa/mqa.py:355`); DSv4, CSA2 and GLM's k-pool
+# indexers fold their `d_indexer_head^-0.5` into the head weights instead
+# (`dsv4_indexer.yaml`, `csa2_index_score.yaml`,
+# `mla_dsa_kpool_nope_attention{,_absorbed}.yaml`). Cost, shapes, layout, KV
+# reads and the optional selection are `attention_score`'s exactly — the two
+# differ in one constant the numeric anchors cannot see, which is why the
+# difference needs a declaration (`implicit_score_scale`) and a gate
+# (`validate/_score_scaling`) rather than a second formula.
+register_op(dataclasses.replace(OP_REGISTRY["attention_score"],
+    name="attention_score_unscaled",
+    label="Q @ K^T (unscaled)",
+    implicit_score_scale=False,
+    formula="A = Q · Kᵀ",
+    description=(
+        "Unscaled dot-product attention scores (pre-softmax): the QK matmul "
+        "with no `1/√d_head` inside, for the lightning indexers whose source "
+        "divides once downstream (after the ReLU / head sum, or folded into "
+        "the head weights). Same FLOPs, HBM bytes, shapes and KV reads as "
+        "`attention_score`; the scale is the only difference, and it is the "
+        "caller's to apply exactly once."),
 ))
 
 register_op(OpSpec("attention_apply",
@@ -1900,7 +1930,61 @@ register_op(OpSpec("parameter_tensor",
 # `sum_reduce` and `normalize_sum_one` are the matching shape-reducing /
 # normalizing helpers that round out a routing pipeline.
 
+# A selection that EXPANDS what it selects. A block-sparse indexer top-ks
+# pooled key BLOCKS, and its one launch writes each chosen block's
+# `group_size` token indices, optionally followed by the current incomplete
+# group's causal tail (`include_tail`). Declared on `topk` and
+# `dsa_topk_mask` because the output width is the op's to state
+# (`shape_out`'s `k`), and the axis the expansion rides is the ranked block
+# axis the op already selects along: vLLM's `qsa_select_paged_*` and sglang's
+# `topk_transform` write the token indices in that single launch, so no
+# separate expand node exists to carry the fact.
+#
+# The width law is `axis_propagation`'s `select_expand` DimSource:
+#
+#   out_k = min(in_blocks, k) * group_size + (group_size - 1) * include_tail
+#
+# — 2051 for QSA (512 blocks x 4 + 3; vLLM `qsa_indexer.py:211-213`
+# `output_width = token_topk + compress_ratio - 1`), `n_topk_blocks *
+# s_sparse_block` for MiniMax-M3's per-head block max, and
+# `(n_topk_blocks + 1) * compress_ratio` for Step-5's region append (its
+# selection row is `topk + 1` region slots: the query's own region is
+# appended unconditionally, `kernel.py:_append_current_region_kernel`).
+def _select_expand_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    """The `dims:` a block-expanding selection may declare.
+
+    `group_size` is how many token indices each selected block expands to;
+    `include_tail` appends the current incomplete group's causal tail (up to
+    `group_size - 1` tokens) after the selected blocks. A tail is a tail of a
+    group, so the flag needs the group; a group of one has no tail to append.
+    """
+    tail = dims.get("include_tail")
+    tail_on = tail is not None and str(tail).strip() == "1"
+    if tail is not None and str(tail).strip() not in ("0", "1"):
+        return ("`include_tail` is a flag: \"1\" appends the current "
+                "incomplete group's causal tail after the selected blocks, "
+                "\"0\" (the default) selects blocks alone")
+    if "group_size" not in dims:
+        if tail_on:
+            return ("`include_tail: \"1\"` appends the tail of the group the "
+                    "selection expands, so it declares `group_size` too "
+                    "(the tail is up to `group_size - 1` tokens)")
+        return None
+    raw = dims["group_size"]
+    is_num, value = _parse_int_literal(raw)
+    if is_num and (value is None or value <= 0):
+        return ("`group_size` is how many token indices each selected block "
+                f"expands to, a positive integer — got {raw!r}")
+    if tail_on and is_num and value is not None and value <= 1:
+        return (f"`include_tail: \"1\"` with `group_size` {value} appends no "
+                "tail (`group_size - 1` tokens); declare the group the "
+                "selection expands, or drop the flag")
+    return None
+
+
 register_op(OpSpec("topk",
+    call_site_dims_contract=_select_expand_dims,
+    select_expands=True,
     # Ranking is over all of `in`.
     couples_on=("in",),
     # Partial selection: O(in) for the typical in ≫ k case (heap-based partial sort).
@@ -2741,6 +2825,8 @@ register_op(OpSpec("indexer_logits",
 # bound, and vLLM's `persistent_topk` / sglang's `topk_transform` make a
 # single pass over the logits row to extract the n_topk_keys best.
 register_op(OpSpec("dsa_topk_mask",
+    call_site_dims_contract=_select_expand_dims,
+    select_expands=True,
     inline_in_forward=True,
     dsa=True,
     label="DSA Top-K Indices",
@@ -2849,6 +2935,9 @@ register_op(OpSpec("dsa_attention_score",
     dsa=True,
     label="Q @ K^T (sparse)",
     attention_kernel="score",
+    # The sparse score keeps the dense formula's `1/√d_head`: it is the main
+    # attention's QK matmul, read under a selection.
+    implicit_score_scale=True,
     couples_on=("s_query", "s_kv", "d_head"),
     # Rank is a contract here: a rank-3 query is a mis-wired edge.
     input_rank_is_exact=True,
@@ -3018,6 +3107,9 @@ register_op(OpSpec("swa_attention_score",
     input_roles=("q", "k"),
     windowed=True,
     attention_kernel="score",
+    # The windowed score is the dense formula over a band: the
+    # `1/√d_head` is inside it.
+    implicit_score_scale=True,
     couples_on=("s_query", "s_kv", "d_head"),
     # Rank is a contract here: a rank-3 query is a mis-wired edge.
     input_rank_is_exact=True,

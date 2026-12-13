@@ -198,11 +198,17 @@ graph:
   # and `dsa_topk_mask` has no head axis. Its cost law ranks every region
   # rather than the causally visible ones, which at prefill bills the
   # selection up to 2x — a few MFLOPs a layer beside the GFLOPs of the score.
+  # `k` is the width of the selection ROW the launch writes — `topk + 1`
+  # region slots, the appended current region included
+  # (`_append_current_region_kernel` "widen ... to topk + 1 slots") — and
+  # `group_size` states that each region id expands to `compress_ratio` token
+  # indices, so the row's token width is exactly the `n_topk_keys` the sparse
+  # attention reads (513 · 8 = 4104).
   index_topk:
     op: topk
     in: index_logits
-    dims: { k: n_topk_blocks }
-    formula: "region_ids[b, g, q] = TopK_n_topk_blocks(logits[b, g, q, :]) over ⌊s_kv/m⌋ regions, ties by ascending region id (kernel.py:_radix_topk_threshold, :605-672)"
+    dims: { k: "n_topk_blocks + 1", group_size: compress_ratio }
+    formula: "region_ids[b, g, q] = TopK_n_topk_blocks(logits[b, g, q, :]) over ⌊s_kv/m⌋ regions, ties by ascending region id (kernel.py:_radix_topk_threshold, :605-672), then the query's own region appended unconditionally — a row of n_topk_blocks + 1 region slots, each compress_ratio token indices"
 
   # ---------------- sparse attention over the selected regions -------------
   # `sparse_attention_{prefill,decode}` (kernel.py:1047-1200, :1250-1420):

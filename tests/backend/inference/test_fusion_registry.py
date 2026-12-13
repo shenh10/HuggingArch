@@ -240,7 +240,10 @@ class TestShippedSchemesLoad(unittest.TestCase):
             {name: (node.op, node.optional)
              for name, node in nodes.items()},
             {
-                "score": ("attention_score", False),
+                # `op_choices`, not `op`: a lightning indexer's matmul is the
+                # unscaled one (QSA / DSv4 / CSA2 / GLM kpool), and a caller
+                # that keeps the implicit scale (Step-5) still matches.
+                "score": (None, False),
                 "relu": ("relu", False),
                 "score_weighted": ("mul", True),
                 "heads_last": ("transpose", True),
@@ -248,6 +251,9 @@ class TestShippedSchemesLoad(unittest.TestCase):
                 "head_sum": ("sum_reduce", False),
                 "logits": ("transpose", True),
             })
+        self.assertEqual(
+            nodes["score"].op_choices,
+            ["attention_score_unscaled", "attention_score"])
         self.assertEqual(pattern.io_mapping["output"], "logits.out")
         flat = {name: i for i, name in
                 enumerate(("score", "relu", "score_weighted", "head_sum"))}

@@ -563,7 +563,7 @@ def _score_pair(rule: LayoutPropagation, node: Any,
                        query_heads, kv_heads)
     rule.attention.pairing_whole(node, query.layout[2], "s_query")
     pending = rule.contract(
-        node, query.layout[3], AXIS_USE["attention_score"]["d_head"],
+        node, query.layout[3], AXIS_USE[node.op or "attention_score"]["d_head"],
         "d_head contraction")
     provenance = rule.value_provenance(node, query=0, key=1)
     form = (AttentionForm.CONTEXT_GATHER if uses_indexer_heads(rule, node)
@@ -976,4 +976,3 @@ def attn_res_combine(rule: LayoutPropagation, node: Any, states: List[Optional[E
                for weight in (norm_w, proj_w)]
     return [prefix_need, stack_need, *weights], EdgeState(
         prefix_need.layout, None, prefix.workload)
-

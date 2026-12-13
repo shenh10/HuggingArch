@@ -22,7 +22,8 @@ STYLE_BY_OP: Dict[str, str] = op_keyed({
     "rmsnorm": "norm", "rmsnorm_one_plus": "norm", "layernorm": "norm",
     "linear": "op", "embedding": "embed", "add": "res",
     "mul": "op", "rope": "op",
-    "softmax": "attn", "attention_score": "attn", "attention_apply": "attn",
+    "softmax": "attn", "attention_score": "attn",
+    "attention_score_unscaled": "attn", "attention_apply": "attn",
     "concat": "view",
     # MoE boundary ops — index-permute / weighted-reduce. Conceptually
     # view-like (permute does no arithmetic, combine does a weighted

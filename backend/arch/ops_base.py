@@ -859,6 +859,10 @@ class OpView(Protocol):
     carries_recurrent_state: bool
     input_roles: Any
     input_rank_is_exact: bool
+    #: Whether the score's formula divides by `√d_head` (`attention_score`,
+    #: `dsa_attention_score`, `swa_attention_score`); False everywhere else,
+    #: as the custom-op property states.
+    implicit_score_scale: bool
     is_view_op: bool
     is_buffer: bool
     processor_step: Optional[str]
@@ -1340,6 +1344,26 @@ class OpSpec:
     #: share one kernel (dense, sliding-window, sparse). Replaced two
     #: name-prefix sets in `layout/attention.py`.
     attention_kernel: Optional[str] = None
+    #: The op's score carries an implicit `1/√d_head` scale — `attention_score`
+    #: is `A = Q·Kᵀ/√d_head`, and an indexer whose source scores an UNSCALED
+    #: dot product must not use it and then divide again (`Qwen QSA:
+    #: modeling_qwen4_moe.py:1356-1357`, DSv4 / CSA2 / GLM kpool indexers).
+    #: Declared on the op because the formula is the author's: nothing about
+    #: shapes, roles or `attention_kernel` separates the scaled score from the
+    #: unscaled one, and a second division by `√d_head` is invisible to every
+    #: numeric anchor (FLOPs, bytes and params are identical). Read by
+    #: `validate/_score_scaling` (the double-scaling gate); False for every
+    #: other op, including a YAML custom op, which declares no implicit scale.
+    implicit_score_scale: bool = False
+    #: This selection's output may be the TOKEN indices of the blocks it
+    #: picks, when the call site declares the expansion (`group_size` /
+    #: `include_tail`, validated by the op's `call_site_dims_contract`).
+    #: `topk` and `dsa_topk_mask` declare it: a block-sparse indexer's one
+    #: launch writes the expanded indices. Every other AXIS_SELECT op (a
+    #: sliding window's narrowing) selects positions and never expands, so
+    #: its call site's `dims:` is not read for the expansion at all. Read by
+    #: `axis_propagation._expands_selection`.
+    select_expands: bool = False
     #: A pointwise nonlinearity — an FFN gate, a router scoring function.
     #:
     #: Declared rather than derived, and that is not laziness: every

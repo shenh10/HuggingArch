@@ -54,8 +54,8 @@ graph:
   indexer.k_layernorm:        { op: rmsnorm_one_plus, in: index_k_pooled, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
   # Roped at the block's first-token position (:745-750), with the text
   # model's three-stream rotation.
-  index_k_pe:      { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: d_rope } }
-  index_k_nope:    { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope" } }
+  index_k_pe:      { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: d_rope, start: "0" } }
+  index_k_nope:    { op: slice, in: indexer.k_layernorm, dims: { in: d_indexer_head, out: "d_indexer_head - d_rope", start: d_rope } }
   index_k_pe_rope: { op: mrope, in: index_k_pe, dims: { dim: d_rope } }
   index_k_rope:    { op: concat, in: [index_k_pe_rope, index_k_nope], dims: { in_a: d_rope, in_b: "d_indexer_head - d_rope", out: d_indexer_head } }
   pooled_out:

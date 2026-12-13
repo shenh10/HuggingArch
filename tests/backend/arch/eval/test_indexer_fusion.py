@@ -193,7 +193,10 @@ def test_the_unweighted_qsa_indexer_is_one_mqa_logits_launch(framework):
     fused = shared_walk(deployment.fused(_framework(framework)))
     absorbed = _absorbed_ops(fused, walked, "indexer_logits")
     assert absorbed
-    assert set(absorbed) == {("attention_score", "relu", "sum_reduce")}
+    # The matmul is the UNSCALED one (the source divides once, after the
+    # ReLU and the head sum — the `scale_const` that stays live below).
+    assert set(absorbed) == {
+        ("attention_score_unscaled", "relu", "sum_reduce")}
     live = {n.op for n in fused.program.walked_nodes()
             if not n.children and (n.name or "").endswith("index_reduce")}
     assert live == {"scale_const"}
@@ -206,7 +209,8 @@ def test_the_weighted_dsa_indexer_still_absorbs_its_head_weights():
     fused = shared_walk(deployment.fused(_framework("vllm")))
     absorbed = _absorbed_ops(fused, walked, "indexer_logits")
     assert absorbed
-    assert set(absorbed) == {("attention_score", "mul", "relu", "sum_reduce")}
+    assert set(absorbed) == {
+        ("attention_score_unscaled", "mul", "relu", "sum_reduce")}
 
 
 # -- MiniMax-M3 MSA: per-head block max, per-head block top-k ---------------
@@ -238,8 +242,12 @@ def test_msa_selects_blocks_per_index_head(msa):
     assert pooled.op == "group_max" and picked.op == "topk"
     assert tuple(int(a) for a in analysis.shapes.values[pooled.uid].out) == (
         1, heads, 4096, 4096 // block)
+    # The selection's output is the expanded token indices the per-head
+    # attention reads: each picked block is `s_sparse_block` tokens wide, so
+    # the row is topk * s_sparse_block = n_topk_keys (no tail: the forced
+    # init / local blocks are boosted inside the top-k).
     assert tuple(int(a) for a in analysis.shapes.values[picked.uid].out) == (
-        1, heads, 4096, topk)
+        1, heads, 4096, topk * block)
     # one max per score element
     assert int(analysis.cost.values[pooled.uid].flops) == heads * 4096 * 4096
     in_indexer = {n.op for n in analysis.program.walked_nodes()
@@ -272,4 +280,3 @@ def test_msa_per_head_selection_is_laid_out_with_the_kv_heads():
                  if any(ref.src is not None and ref.src.uid == picked.uid
                         for ref in n.inputs_obj or ())]
     assert {n.op for n in consumers} == {"dsa_attention_score"}
-

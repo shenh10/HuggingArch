@@ -63,6 +63,7 @@ def test_labels_cover_what_the_render_table_used_to_spell():
             and labels["attention_score"] == "Q @ K^T")
     assert set(labels) == {"rmsnorm", "rmsnorm_one_plus", "layernorm", "embedding", "linear", "add", "mul", "rope",
                            "rope_emb", "rope_emb_inverse", "mrope", "rope_2d", "xdrope", "hash_embedding", "softmax", "attention_score", "attention_apply",
+                           "attention_score_unscaled",
                            "hadamard_transform", "indexer_logits", "dsa_topk_mask",
                            "dsa_attention_score",
                            "dsa_attention_apply", "dsa_softmax"}

@@ -19,6 +19,11 @@ UNPLACED_DIM_SOURCE_KINDS = frozenset({
     DimSourceKind.CONCAT,
     DimSourceKind.BROADCAST,
     DimSourceKind.SELECT,
+    # A block-expanding selection is placed by its op's own hand-written law
+    # (`layout.attention.dsa_topk_mask`, `layout.moe.topk`), which requires
+    # the ranked block axis whole and replicates the token-index axis — the
+    # same reason `select` is unplaced here.
+    DimSourceKind.SELECT_EXPAND,
     DimSourceKind.CONST,
     DimSourceKind.EXTEND,
 })

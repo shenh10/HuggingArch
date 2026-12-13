@@ -39,7 +39,9 @@ graph:
   # — the key axis is the COMPRESSED CACHE length the caller's keys carry,
   # never the query length (writing `s_query // ratio` collapses the scan to
   # ⌊1/ratio⌋ = 0 at decode).
-  score:        { op: attention_score, in: [q_roped, k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
+  # Unscaled: the source's einsum is a plain dot product, and the softmax
+  # scale it multiplies the weights by (:553) is the head weights' below.
+  score:        { op: attention_score_unscaled, in: [q_roped, k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   weights_proj: { op: linear, role: attention_indexer, in: x, dims: { in: d_model, out: n_indexer_heads }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # source/model.py:553 `weights = self.weights_proj(x) * (self.softmax_scale
   # * self.n_heads**-0.5)` — both positive constants fold into the [B, S, H]

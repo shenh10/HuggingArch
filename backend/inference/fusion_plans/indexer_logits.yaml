@@ -67,7 +67,11 @@
 fused_op: indexer_logits
 naive_pattern:
   nodes:
-    score:          { op: attention_score,  inputs: [external.q, external.k] }
+    # Both scores: a lightning indexer's QK matmul is unscaled in the source
+    # (QSA / DSv4 / CSA2 / GLM kpool), and a caller that keeps the implicit
+    # `1/√d_head` (Step-5's weighted-ReLU logits) still matches — the plan
+    # reads the score's declaration, never which of the two a model wrote.
+    score:          { op_choices: [attention_score_unscaled, attention_score], inputs: [external.q, external.k] }
     relu:           { op: relu,             inputs: [score.out] }
     score_weighted: { op: mul,              inputs: [relu.out, external.w], optional: true }
     # The grouped form's view shell around the head sum (Step-5): heads

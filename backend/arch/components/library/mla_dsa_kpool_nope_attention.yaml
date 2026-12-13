@@ -155,7 +155,9 @@ graph:
   # The candidate axis is the POOL count of the CACHED keys, the length the
   # pooled stream carries — not the query length. At decode s_query = 1 while s_kv is the whole
   # history, and `s_query // compress_ratio` would collapse the scan to 0.
-  indexer.score:         { op: attention_score, in: [indexer.q_split_heads, indexer.k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
+  # Unscaled: the source's einsum is a plain dot product; the softmax_scale
+  # (`d_indexer_head^-0.5`) is folded into the head weights below.
+  indexer.score:         { op: attention_score_unscaled, in: [indexer.q_split_heads, indexer.k_broadcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   # :829 `scores = F.relu(scores * self.softmax_scale)` — the relu is part of
   # the logits the fused kernel computes, so it is a node.
   indexer.score_relu:    { op: relu, in: indexer.score, dim: n_indexer_heads }
@@ -170,8 +172,12 @@ graph:
   indexer.weighted:      { op: mul, in: [indexer.score_relu, indexer.weights_full], dim: n_indexer_heads }
   # Sum over the index heads (axis 1 of [B, n_indexer_heads, s_query, P]) → [B, s_query, P].
   indexer.reduced:       { op: sum_reduce, in: indexer.weighted, axis: 1, dims: { in: n_indexer_heads } }
-  # Budget in POOLS: `select_k = index_topk // index_kpool` (:850).
-  indexer.topk_pools:    { op: topk, in: indexer.reduced, dims: { in: n_indexer_heads, k: "n_topk_keys // compress_ratio" } }
+  # Budget in POOLS: `select_k = index_topk // index_kpool` (:850). The one
+  # launch writes each chosen pool's compress_ratio token indices and appends
+  # the incomplete pool's visible tail (:870-872), so `group_size` /
+  # `include_tail` state the expansion and the row comes out
+  # n_topk_keys + compress_ratio - 1 wide.
+  indexer.topk_pools:    { op: topk, in: indexer.reduced, dims: { in: n_indexer_heads, k: "n_topk_keys // compress_ratio", group_size: compress_ratio, include_tail: "1" } }
 
   # ===================== Sparse attention over the selected tokens =====================
   # Each selected pool expands back to `compress_ratio` raw token indices

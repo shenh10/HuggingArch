@@ -92,7 +92,11 @@ graph:
   # main attention below is unchanged.
   index_score:     { op: attention_score, in: [index_query_concat, index_k_bcast], dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
   index_block_max: { op: group_max, in: index_score, dims: { in: s_kv, out: "ceiling(s_kv / s_sparse_block)" }, formula: "block_scores[b,h,s,j] = max_{t ∈ block j} index_score[b,h,s,t]   (amax over s_sparse_block keys)" }
-  index_topk:      { op: topk, in: index_block_max, dims: { in: "ceiling(s_kv / s_sparse_block)", k: n_topk_blocks }, formula: "topk_indices[b,h,s] = TopK_n_topk_blocks(block_scores[b,h,s,:])   (per index head)" }
+  # `group_size` states the expansion the selection launch writes: each chosen
+  # block is s_sparse_block token indices, so the row a head's attention reads
+  # is n_topk_blocks * s_sparse_block = n_topk_keys wide (no tail: the forced
+  # init / local blocks are boosted INSIDE the top-k, HF :586-590).
+  index_topk:      { op: topk, in: index_block_max, dims: { in: "ceiling(s_kv / s_sparse_block)", k: n_topk_blocks, group_size: s_sparse_block }, formula: "topk_indices[b,h,s] = TopK_n_topk_blocks(block_scores[b,h,s,:])   (per index head, each block expanded to s_sparse_block token indices)" }
   # --- sparse main attention over the selected top-K positions ---
   qk_score:        { op: dsa_attention_score, in: [query_concat, key_concat, index_topk], dims: { n_heads: n_heads, d_head: d_head, k: n_topk_keys } }
   softmax:         { op: dsa_softmax, in: qk_score, dims: { n_heads: n_heads, k: n_topk_keys } }

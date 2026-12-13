@@ -1530,6 +1530,7 @@ _HANDLERS = op_keyed({
     "stack_append": _geometry.stack_append,
     "position_table_add": _attention.position_table_add,
     "attention_score": _attention.attention_score,
+    "attention_score_unscaled": _attention.attention_score,
     "swa_attention_score": _attention.attention_score,
     "dsa_attention_score": _attention.dsa_attention_score,
     "attention_apply": _attention.attention_apply,
