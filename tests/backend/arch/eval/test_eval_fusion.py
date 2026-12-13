@@ -2493,7 +2493,14 @@ class TestFusedKernelCarriesItsConstants(unittest.TestCase):
                 spec, {"d_model": 32, "d_ffn": 64, "n_vocab": 64, "clamp_limit": 10.0},
                 cfg, {},
             )
-            analysis = Deployment(Program.of(resolved)).at(batch=1, input_tokens=8).analyze()
+            analysis = own_walk(
+                Deployment(Program.of(resolved)).at(batch=1, input_tokens=8),
+                why=(
+                    "synthetic counterfactual ArchSpec built inline to vary "
+                    "gate_op/up_op between `clamp` and `clamp_max`, not a "
+                    "shared corpus snapshot"
+                ),
+            )
             fused, rewrite = _framework("vllm").rewrite(analysis.program, analysis)
             rebased = rebase_analysis(analysis, fused, rewrite)
             return (

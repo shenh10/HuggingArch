@@ -77,6 +77,16 @@ NOT_YET_A_CELL = {
     # (`OpSpec.consts`) but no cell carries it, the way
     # `silu_and_mul_with_clamp` carries `clamp_limit` as a kernel param.
     "clamp": "the cell does not carry `clamp_limit` yet",
+    # Same origin as `clamp`: upper-only `min(x, clamp_limit)` names
+    # `clamp_limit` in `OpSpec.consts`, and standalone activation cells do not
+    # carry `clamp_limit` yet (unlike `silu_and_mul_with_clamp`, which carries
+    # it as a kernel param). 5/6 clamped models fuse `clamp_max` into
+    # `silu_and_mul_with_clamp`; Step-5-Preview's post-SiLU path
+    # (`silu -> clamp_max -> mul`) survives unfused.
+    "clamp_max": "same as `clamp`: standalone activation cells do not carry "
+                 "`clamp_limit` yet (5/6 models fuse into "
+                 "`silu_and_mul_with_clamp`; Step-5 post-SiLU path survives "
+                 "unfused)",
     # HY-V4's hyper-connection gates add `hc_eps` and no plan absorbs it, so
     # the launch is real — but the op declares no NAME for its constant, so
     # the cell cannot state what is added and no oracle can agree with it.

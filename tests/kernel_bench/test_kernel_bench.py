@@ -1670,8 +1670,8 @@ class TestLibraryModelsAreSweepable:
     #: primitives that survive an unmatched fused span and still have no
     #: measurement of their own
     KNOWN_UNMEASURED_OPS = frozenset({
-        "add_const", "clamp", "exp", "group_mask_apply", "group_max",
-        "l2norm", "rope", "scatter_rows_add",
+        "add_const", "clamp", "clamp_max", "exp", "group_mask_apply",
+        "group_max", "l2norm", "rope", "scatter_rows_add",
     })
     #: fusion launches with neither an op binding nor a measurement route
     KNOWN_UNMEASURED_FUSED_OPS = frozenset({
