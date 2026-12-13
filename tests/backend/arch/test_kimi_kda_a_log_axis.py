@@ -12,29 +12,43 @@ sglang `kimi_k3.py:1560-1586`):
     TRANSPOSE of the real gate (varying by channel, constant across heads).
 
 These gates pin the component declaration, evaluated shapes/FLOPs/TP sharding
-under both `when:` branches (`gate_lower_bound` set and unset), real Kimi-K3
-and Kimi-K3.1-pro publication validation, and counterfactual mutations that
-revert `A_log` back to the channel axis or drop the head-last transpose.
+under both `when:` branches (`gate_lower_bound` set and unset), TP=8 fused
+KDA plans, self-contained Kimi-K3.1-like reuse, real Kimi-K3 publication
+validation (`@pytest.mark.regression`), and counterfactual mutations that
+revert `A_log` back to the channel axis, drop the head-last transpose, or
+violate the `n_lin_v_heads <= d_lin_k_head` prefix-slice boundary.
 """
 from __future__ import annotations
 
-import json
-import os
+import copy
 from pathlib import Path
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Tuple
 
 import pytest
 import yaml
 
 from backend.arch.eval.dim import value_of
-from backend.arch.eval.fusion import Fusion
+from backend.arch.eval.fusion import Framework, Fusion, rebase_analysis, rebase_shapes
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import DECODE, Deployment
 from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.loader import SpecLoader, overlay_kwargs
+from backend.inference.framework_bindings import (
+    CardEnvironment,
+    ServingDeployment,
+    get_binding,
+)
 from backend.inference.fusion_plans import FUSION_SCHEMES
+from backend.inference.gpu_specs import get_gpu
 from backend.inference.validate import validate as publication_validate
-from tests.snapshots import resolve_snapshot, shared_loader, snapshot_config
+from tests.snapshots import (
+    own_walk,
+    resolve_snapshot,
+    shared_loader,
+    shared_program,
+    shared_walk,
+    snapshot_config,
+)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 KDA_COMPONENT_PATH = (
@@ -42,11 +56,51 @@ KDA_COMPONENT_PATH = (
     / "kimi_k3_kda_attention.yaml"
 )
 KIMI_K3_MODEL = "moonshotai/Kimi-K3"
-KIMI_K3_1_PRO_MODEL = "moonshotai/Kimi-K3.1-pro"
+KIMI_K3_STEM = "moonshotai__Kimi-K3"
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _offline_hf_hub():
+    """Keep HF Hub offline for every test without mutating worker-global env."""
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setenv("HF_HUB_OFFLINE", "1")
+        yield
+
+
+@pytest.fixture(scope="module")
+def _unbounded_kimi_k3_program() -> Program:
+    """Cached Kimi-K3 program with `gate_lower_bound` removed (softplus branch)."""
+    resolve_snapshot(KIMI_K3_MODEL)
+    cfg = _unbounded_kimi_k3_config(snapshot_config(KIMI_K3_MODEL))
+    return Program.of(shared_loader().match(cfg, model_id=KIMI_K3_MODEL))
+
+
+def _kda_only_framework(fw: Framework) -> Framework:
+    """Restrict `fw` to its KDA fusion plans in original priority order."""
+    kda_plans = frozenset({"fused_kda_decode", "fused_recurrent_kda", "fused_kda_gate"})
+    kept = tuple(f for f in fw.fusions if f.scheme_name in kda_plans)
+    return Framework(fw.name, kept, card=fw.card)
 
 
 def _int_shape(dims: Tuple[Any, ...]) -> Tuple[int, ...]:
     return tuple(int(value_of(d)) for d in dims)
+
+
+def _unbounded_kimi_k3_config(cfg: dict) -> dict:
+    """Return a copy of Kimi-K3 config with `gate_lower_bound` removed."""
+    unbounded = copy.deepcopy(cfg)
+    unbounded["text_config"]["linear_attn_config"].pop("gate_lower_bound", None)
+    return unbounded
+
+
+def _assert_no_decay_collectives(analysis: Any, op_name: str = "kimi_k3_kda_attention") -> None:
+    comp, _ = _kda_children(analysis.program, op_name=op_name)
+    comm_on_decay = [
+        n for n in comp.children
+        if n.op in ("all_gather", "all_reduce", "reduce_scatter", "all_to_all")
+        and any(tag in n.name for tag in ("A_log", "exp_A", "g_rate", "g_decay"))
+    ]
+    assert comm_on_decay == []
 
 
 def _kda_children(program: Program, op_name: str = "kimi_k3_kda_attention"
@@ -187,7 +241,13 @@ def assert_kda_a_log_per_head_contract(
     )
 
 
-def _write_counterfactual_overlay(tmp_path: Path, mutated_component: dict) -> Tuple[Path, dict]:
+def _write_counterfactual_overlay(
+    tmp_path: Path,
+    mutated_component: dict,
+    *,
+    num_heads: int = 96,
+    head_dim: int = 128,
+) -> Tuple[Path, dict]:
     """Write a minimal single-layer KDA model using `mutated_component` as a draft."""
     draft_name = "kimi_k3_kda_counterfactual"
     (tmp_path / "components" / "drafts").mkdir(parents=True, exist_ok=True)
@@ -242,24 +302,13 @@ def _write_counterfactual_overlay(tmp_path: Path, mutated_component: dict) -> Tu
         "vocab_size": 163840,
         "num_hidden_layers": 1,
         "linear_attn_config": {
-            "num_heads": 96,
-            "head_dim": 128,
+            "num_heads": num_heads,
+            "head_dim": head_dim,
             "short_conv_kernel_size": 4,
             "gate_lower_bound": -5.0,
         },
     }
     return tmp_path, config
-
-
-def _find_local_kimi_k3_1_pro_overlay() -> Optional[Path]:
-    """Locate a local `~/.huggingarch/user_specs/*/moonshotai__Kimi-K3.1-pro` overlay."""
-    root = Path.home() / ".huggingarch" / "user_specs"
-    if not root.is_dir():
-        return None
-    for candidate in sorted(root.glob("*/moonshotai__Kimi-K3.1-pro")):
-        if (candidate / "models" / "moonshotai__Kimi-K3.1-pro.yaml").is_file():
-            return candidate
-    return None
 
 
 def test_component_yaml_contract_and_comment_hygiene():
@@ -273,6 +322,7 @@ def test_component_yaml_contract_and_comment_hygiene():
     graph = doc["graph"]
     assert graph["A_log"]["op"] == "parameter_vector"
     assert graph["A_log"]["dim"] == "d_lin_k_head"
+    assert graph["A_log"]["weight_axes"] == [{"replicated": True}]
     assert graph["A_log_heads"] == {
         "op": "slice",
         "in": "A_log",
@@ -294,65 +344,129 @@ def test_component_yaml_contract_and_comment_hygiene():
     }
 
 
-def test_kimi_k3_kda_a_log_axis_bounded_and_unbounded():
+def test_kimi_k3_kda_a_log_axis_bounded_and_unbounded(
+    _unbounded_kimi_k3_program: Program,
+):
     """Both `when:` branches (bounded sigmoid and unbounded softplus) slice
     the leading `n_lin_v_heads=96` prefix and broadcast on the head axis."""
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    resolve_snapshot(KIMI_K3_MODEL)
-    cfg = snapshot_config(KIMI_K3_MODEL)
-    loader = shared_loader()
-
-    bounded_prog = Program.of(loader.match(cfg, model_id=KIMI_K3_MODEL))
-    bounded_walk = Deployment(bounded_prog).at(batch=2, input_tokens=64).analyze()
+    bounded_prog = shared_program(KIMI_K3_STEM)
+    bounded_walk = shared_walk(Deployment(bounded_prog).at(batch=2, input_tokens=64))
     assert_kda_a_log_per_head_contract(
         bounded_walk, n_heads=96, d_head=128, batch=2, seq_len=64, bounded=True
     )
 
-    unbounded_cfg = dict(cfg)
-    unbounded_text = dict(cfg["text_config"])
-    unbounded_text["linear_attn_config"] = {
-        k: v for k, v in cfg["text_config"]["linear_attn_config"].items()
-        if k != "gate_lower_bound"
-    }
-    unbounded_cfg["text_config"] = unbounded_text
-    unbounded_prog = Program.of(loader.match(unbounded_cfg, model_id=KIMI_K3_MODEL))
-    unbounded_walk = Deployment(unbounded_prog).at(batch=2, input_tokens=64).analyze()
+    unbounded_walk = own_walk(
+        Deployment(_unbounded_kimi_k3_program).at(batch=2, input_tokens=64),
+        why="the unbounded gate is a different program than the shared snapshot",
+    )
     assert_kda_a_log_per_head_contract(
         unbounded_walk, n_heads=96, d_head=128, batch=2, seq_len=64, bounded=False
     )
 
 
-def test_kimi_k3_kda_a_log_axis_under_tp8():
+def test_kimi_k3_kda_a_log_axis_under_tp8(_unbounded_kimi_k3_program: Program):
     """Under attention TP=8 (96 -> 12 local heads, d_head=128 unsharded),
-    `g_rate` broadcasts the rank's 12 head rates over all 128 key channels
-    with zero collectives on the decay branch."""
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    resolve_snapshot(KIMI_K3_MODEL)
-    cfg = snapshot_config(KIMI_K3_MODEL)
-    prog = Program.of(shared_loader().match(cfg, model_id=KIMI_K3_MODEL))
-    walk = Deployment(prog, config=ParallelConfig(tp_attention=8)).at(
+    both bounded and unbounded `when:` branches broadcast the rank's 12 head
+    rates over all 128 key channels with zero collectives on the decay branch."""
+    tp8 = ParallelConfig(tp_attention=8)
+
+    bounded_walk = shared_walk(Deployment(shared_program(KIMI_K3_STEM), config=tp8).at(
         batch=2, input_tokens=64
-    ).analyze()
+    ))
     assert_kda_a_log_per_head_contract(
-        walk, n_heads=96, d_head=128, batch=2, seq_len=64, tp_attention=8,
+        bounded_walk, n_heads=96, d_head=128, batch=2, seq_len=64, tp_attention=8,
         bounded=True,
     )
-    comp, _ = _kda_children(walk.program)
-    # Zero collectives inside the decay-gate branch (A_log is replicated and
-    # locally sliced to the rank's 12 heads at mul).
-    comm_on_decay = [
-        n for n in comp.children
-        if n.op in ("all_gather", "all_reduce", "reduce_scatter", "all_to_all")
-        and any(tag in n.name for tag in ("A_log", "exp_A", "g_rate", "g_decay"))
-    ]
-    assert comm_on_decay == []
+    _assert_no_decay_collectives(bounded_walk)
+
+    unbounded_walk = own_walk(
+        Deployment(_unbounded_kimi_k3_program, config=tp8).at(
+            batch=2, input_tokens=64
+        ),
+        why="the unbounded gate is a different program than the shared snapshot",
+    )
+    assert_kda_a_log_per_head_contract(
+        unbounded_walk, n_heads=96, d_head=128, batch=2, seq_len=64, tp_attention=8,
+        bounded=False,
+    )
+    _assert_no_decay_collectives(unbounded_walk)
+
+
+def test_kimi_k3_kda_tp8_fused_plans_absorb_a_log_slice():
+    """Under attention TP=8 (12 local heads), all three KDA fusion plans
+    (`fused_kda_gate`, `fused_recurrent_kda`, `fused_kda_decode`) and both
+    vLLM / sglang framework dispatches absorb `A_log_heads` cleanly and keep
+    the sharded 12-head local layout after rebasing."""
+    prog = shared_program(KIMI_K3_STEM)
+    tp8 = ParallelConfig(tp_attention=8)
+    prefill = shared_walk(Deployment(prog, config=tp8).at(batch=2, input_tokens=64))
+    decode_plain = shared_walk(Deployment(prog, config=tp8).at(
+        batch=2, input_tokens=64, s_verify=1
+    ).during(DECODE, cache_len=256))
+    decode_spec = shared_walk(Deployment(prog, config=tp8).at(
+        batch=2, input_tokens=64, s_verify=3
+    ).during(DECODE, cache_len=256))
+
+    # 1. Direct plan rewrites at TP=8: every KDA plan fires, absorbs
+    #    `A_log_heads` + `exp_A` + `g_rate`, leaves no orphan `A_log_heads`
+    #    slice outside the launch, and rebases cleanly to 12 local heads.
+    for plan_name, walk, want_local_out, want_a_log_in in (
+        ("fused_kda_gate", prefill, (2, 12, 64, 128), (128,)),
+        ("fused_recurrent_kda", decode_plain, (2, 12, 1, 128), (128,)),
+        ("fused_kda_decode", decode_plain, (2, 12, 1, 128), (128,)),
+    ):
+        fused, rw = Fusion.named(plan_name, FUSION_SCHEMES).rewrite(walk.program, walk)
+        matches = [n for n in fused.nodes() if n.op == plan_name]
+        assert matches, f"{plan_name} did not fire at TP=8"
+        for fused_node in matches:
+            origin_names = {walk.program.by_uid(u).name for u in fused_node.origins}
+            assert {"A_log_heads", "exp_A", "g_rate"}.issubset(origin_names), (
+                f"{plan_name} at TP=8 missed decay-prefix members: {origin_names}"
+            )
+        assert not any(
+            n.op == "slice" and n.name == "A_log_heads" for n in fused.nodes()
+        ), f"orphan A_log_heads slice survived {plan_name} at TP=8"
+        rebased = rebase_analysis(walk, fused, rw)
+        assert rebased.program is fused
+        local_shapes = rebase_shapes(walk.program, walk.physical_shapes(), fused, rw).values
+        fused_local = local_shapes[matches[0].uid]
+        assert _int_shape(fused_local.out) == want_local_out
+        assert want_a_log_in in [_int_shape(s) for s in fused_local.ins]
+
+    # 2. Framework dispatch at TP=8 (BF16): vLLM and sglang bind the right
+    #    KDA launches across prefill / plain decode / speculative verify and
+    #    absorb `A_log_heads` on every fused cell.
+    deployment = ServingDeployment.at(activation_dtype="BF16")
+    for framework, sku, walk, expected_op, full_fw in (
+        ("vllm", "H100-SXM", decode_plain, "fused_kda_decode", True),
+        ("vllm", "H100-SXM", prefill, "fused_recurrent_kda", False),
+        ("vllm", "H100-SXM", decode_spec, "fused_recurrent_kda", False),
+        ("sglang", "H100-SXM", prefill, "fused_kda_gate", False),
+        ("sglang", "B200", prefill, "fused_recurrent_kda", False),
+        ("sglang", "H100-SXM", decode_plain, "fused_kda_decode", False),
+    ):
+        binding = get_binding(framework)
+        assert binding is not None
+        card = CardEnvironment.of(get_gpu(sku))
+        fw = Framework.of(binding.deployed(deployment), FUSION_SCHEMES, card)
+        if not full_fw:
+            fw = _kda_only_framework(fw)
+        fused, rw = fw.rewrite(walk.program, walk)
+        matches = [n for n in fused.nodes() if n.op == expected_op]
+        assert matches, (
+            f"{framework}/{sku} at TP=8 did not fire {expected_op}; "
+            f"got {sorted({n.op for n in fused.nodes() if 'kda' in n.op})}"
+        )
+        assert not any(
+            n.op == "slice" and n.name == "A_log_heads" for n in fused.nodes()
+        ), f"{framework}/{sku} left unabsorbed A_log_heads at TP=8"
+        rebase_analysis(walk, fused, rw)
 
 
 def test_counterfactual_channel_axis_binding_turns_red(tmp_path):
     """Counterfactual 1: mutating the component back to channel-axis binding
     (`A_log [128]` -> `exp_A [128]` -> `mul(f_heads, exp_A)` on `d_lin_k_head`)
     MUST fail both the per-head axis contract AND every KDA fusion plan."""
-    os.environ["HF_HUB_OFFLINE"] = "1"
     base_doc = yaml.safe_load(KDA_COMPONENT_PATH.read_text(encoding="utf-8"))
 
     # Positive control on the exact same single-layer overlay: unmutated
@@ -360,10 +474,16 @@ def test_counterfactual_channel_axis_binding_turns_red(tmp_path):
     ctrl_overlay, ctrl_cfg = _write_counterfactual_overlay(tmp_path / "control", base_doc)
     ctrl_loader = SpecLoader(**overlay_kwargs(str(ctrl_overlay)))
     ctrl_prog = Program.of(ctrl_loader.match(ctrl_cfg, model_id="test/kda-counterfactual"))
-    ctrl_pre = Deployment(ctrl_prog).at(batch=1, input_tokens=16).analyze()
-    ctrl_dec = Deployment(ctrl_prog).at(batch=1, input_tokens=16).during(
-        DECODE, cache_len=64
-    ).analyze()
+    ctrl_pre = own_walk(
+        Deployment(ctrl_prog).at(batch=1, input_tokens=16),
+        why="the counterfactual overlay is a private spec, not a shared snapshot",
+    )
+    ctrl_dec = own_walk(
+        Deployment(ctrl_prog).at(batch=1, input_tokens=16).during(
+            DECODE, cache_len=64
+        ),
+        why="the counterfactual overlay is a private spec, not a shared snapshot",
+    )
     assert_kda_a_log_per_head_contract(
         ctrl_pre, n_heads=96, d_head=128, batch=1, seq_len=16,
         op_name="kimi_k3_kda_counterfactual",
@@ -406,15 +526,22 @@ def test_counterfactual_channel_axis_binding_turns_red(tmp_path):
     overlay, cfg = _write_counterfactual_overlay(tmp_path / "mutated", doc)
     loader = SpecLoader(**overlay_kwargs(str(overlay)))
     prog = Program.of(loader.match(cfg, model_id="test/kda-counterfactual"))
-    walk_pre = Deployment(prog).at(batch=1, input_tokens=16).analyze()
-    walk_dec = Deployment(prog).at(batch=1, input_tokens=16).during(
-        DECODE, cache_len=64
-    ).analyze()
+    walk_pre = own_walk(
+        Deployment(prog).at(batch=1, input_tokens=16),
+        why="the counterfactual overlay is a private spec, not a shared snapshot",
+    )
+    walk_dec = own_walk(
+        Deployment(prog).at(batch=1, input_tokens=16).during(
+            DECODE, cache_len=64
+        ),
+        why="the counterfactual overlay is a private spec, not a shared snapshot",
+    )
 
     # Sanity check that the counterfactual genuinely produced channel-axis
     # broadcast shapes [(1, 96, 16, 128), (128,)] before the gate rejects it.
     _, mut_children = _kda_children(walk_pre.program, op_name="kimi_k3_kda_counterfactual")
     mut_g_rate = mut_children["g_rate"]
+    assert mut_g_rate.dim_raw == "d_lin_k_head"
     assert [_int_shape(s) for s in walk_pre.shapes.values[mut_g_rate.uid].ins] == [
         (1, 96, 16, 128), (128,)
     ]
@@ -458,18 +585,98 @@ def test_counterfactual_sliced_rate_without_head_last_transpose_fails_broadcast(
     doc["graph"] = graph
 
     overlay, cfg = _write_counterfactual_overlay(tmp_path, doc)
-    os.environ["HF_HUB_OFFLINE"] = "1"
     loader = SpecLoader(**overlay_kwargs(str(overlay)))
     prog = Program.of(loader.match(cfg, model_id="test/kda-counterfactual"))
     with pytest.raises(ValueError, match=r"broadcast|128|96"):
-        Deployment(prog).at(batch=1, input_tokens=16).analyze()
+        own_walk(
+            Deployment(prog).at(batch=1, input_tokens=16),
+            why="the counterfactual overlay is a private spec, not a shared snapshot",
+        )
 
 
+def test_counterfactual_n_heads_exceeds_d_head_fails_slice_bounds(tmp_path):
+    """Counterfactual 3 (extension boundary): `A_log_heads` slices the leading
+    `n_lin_v_heads` entries from `[d_lin_k_head]`. A model with
+    `n_lin_v_heads > d_lin_k_head` MUST fail loudly at the `slice` bounds door
+    (`transfer_table._require_args`), while the exact upper boundary
+    `n_lin_v_heads == d_lin_k_head` succeeds cleanly (including at TP=8)."""
+    base_doc = yaml.safe_load(KDA_COMPONENT_PATH.read_text(encoding="utf-8"))
+
+    bad_overlay, bad_cfg = _write_counterfactual_overlay(
+        tmp_path / "overflow", base_doc, num_heads=160, head_dim=128
+    )
+    bad_loader = SpecLoader(**overlay_kwargs(str(bad_overlay)))
+    bad_prog = Program.of(bad_loader.match(bad_cfg, model_id="test/kda-counterfactual"))
+    # LayoutPropagation runs `transfer_table._require_args` on parallel
+    # deployments (tp > 1), refusing `stop > extent` loudly at the SLICE door.
+    for tp in (2, 8):
+        with pytest.raises(ValueError, match=r"bad interval \[0, 160\) of 128"):
+            own_walk(
+                Deployment(
+                    bad_prog, config=ParallelConfig(tp_attention=tp)
+                ).at(batch=1, input_tokens=16),
+                why="the counterfactual overlay is a private spec, not a shared snapshot",
+            )
+
+    # Exact boundary: n_lin_v_heads == d_lin_k_head (zero padding) succeeds.
+    eq_overlay, eq_cfg = _write_counterfactual_overlay(
+        tmp_path / "exact_eq", base_doc, num_heads=128, head_dim=128
+    )
+    eq_loader = SpecLoader(**overlay_kwargs(str(eq_overlay)))
+    eq_prog = Program.of(eq_loader.match(eq_cfg, model_id="test/kda-counterfactual"))
+    for tp in (1, 8):
+        walk = own_walk(
+            Deployment(
+                eq_prog, config=ParallelConfig(tp_attention=tp)
+            ).at(batch=1, input_tokens=16),
+            why="the counterfactual overlay is a private spec, not a shared snapshot",
+        )
+        _, by_name = _kda_children(walk.program, op_name="kimi_k3_kda_counterfactual")
+        assert _int_shape(walk.shapes.values[by_name["A_log_heads"].uid].out) == (128,)
+        local_ins = [
+            _int_shape(s) for s in walk.physical_shapes().values[by_name["g_rate"].uid].ins
+        ]
+        assert local_ins == [(1, 16, 128, 128 // tp), (128 // tp,)]
+
+
+def test_kimi_k3_1_like_in_repo_fixture_reuses_kda_contract(tmp_path):
+    """Self-contained in-repo Kimi-K3.1-like derivative (reusing `base: kimi_k3`
+    without any host-local `~/.huggingarch/user_specs` dependency) satisfies the
+    per-head `A_log` contract under TP=1 and TP=8."""
+    fixture_id = "moonshotai/Kimi-K3.1-pro-fixture"
+    (tmp_path / "models").mkdir(parents=True, exist_ok=True)
+    (tmp_path / "models" / "moonshotai__Kimi-K3.1-pro-fixture.yaml").write_text(
+        yaml.safe_dump(
+            {"base": "kimi_k3", "match": {"model_id": [fixture_id]}},
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    resolve_snapshot(KIMI_K3_MODEL)
+    cfg = copy.deepcopy(snapshot_config(KIMI_K3_MODEL))
+    cfg["architectures"] = ["KimiK31ForConditionalGeneration"]
+
+    loader = SpecLoader(**overlay_kwargs(str(tmp_path)))
+    prog = Program.of(loader.match(cfg, model_id=fixture_id))
+    for tp in (1, 8):
+        walk = own_walk(
+            Deployment(
+                prog, config=ParallelConfig(tp_attention=tp)
+            ).at(batch=1, input_tokens=32),
+            why="the in-repo Kimi-K3.1-like fixture is a private spec, not a shared snapshot",
+        )
+        assert_kda_a_log_per_head_contract(
+            walk, n_heads=96, d_head=128, batch=1, seq_len=32,
+            tp_attention=tp, bounded=True,
+        )
+        _assert_no_decay_collectives(walk)
+
+
+@pytest.mark.regression
 def test_real_kimi_k3_validate_passes():
     """Full publication validation (`backend.inference.validate`) on the in-repo
     `moonshotai/Kimi-K3` checkpoint passes storage, structure, and all replay
     deployments with zero errors and zero refusals."""
-    os.environ["HF_HUB_OFFLINE"] = "1"
     resolve_snapshot(KIMI_K3_MODEL)
     report = publication_validate(KIMI_K3_MODEL)
     assert report["valid"] is True, report.get("errors")
@@ -479,34 +686,3 @@ def test_real_kimi_k3_validate_passes():
     deployments = report["analysis_replay"]["deployments"]
     assert deployments
     assert all(d["refusals"] == [] for d in deployments), deployments
-
-
-def test_real_kimi_k3_1_pro_validate_and_a_log_axis():
-    """Full publication validation + per-head `A_log` axis gate on the real
-    `moonshotai/Kimi-K3.1-pro` record when installed locally."""
-    overlay = _find_local_kimi_k3_1_pro_overlay()
-    if overlay is None:
-        pytest.skip("local Kimi-K3.1-pro user_specs overlay not installed on this machine")
-
-    os.environ["HF_HUB_OFFLINE"] = "1"
-    report = publication_validate(KIMI_K3_1_PRO_MODEL, overlay_dir=str(overlay))
-    assert report["valid"] is True, report.get("errors")
-    assert report["errors"] == []
-    assert report["analysis"] == "passed"
-    assert report["analysis_refusals"] == []
-    deployments = report["analysis_replay"]["deployments"]
-    assert len(deployments) >= 6
-    assert all(d["refusals"] == [] for d in deployments), deployments
-
-    cfg_path = overlay / "snapshots" / "moonshotai__Kimi-K3.1-pro.json"
-    cfg = json.loads(cfg_path.read_text(encoding="utf-8"))["config"]
-    loader = SpecLoader(**overlay_kwargs(str(overlay)))
-    prog = Program.of(loader.match(cfg, model_id=KIMI_K3_1_PRO_MODEL))
-    for tp in (1, 8):
-        walk = Deployment(prog, config=ParallelConfig(tp_attention=tp)).at(
-            batch=1, input_tokens=32
-        ).analyze()
-        assert_kda_a_log_per_head_contract(
-            walk, n_heads=96, d_head=128, batch=1, seq_len=32,
-            tp_attention=tp, bounded=True,
-        )

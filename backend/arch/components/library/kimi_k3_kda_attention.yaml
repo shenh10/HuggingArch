@@ -126,6 +126,20 @@ graph:
   # leading n_lin_v_heads entries (96) — and broadcasts each head's scalar
   # rate over its d_lin_k_head key channels (vLLM kimi_k3/nvidia/kda.py:92-114,
   # :818-821; sglang kimi_k3.py:1560-1586).
+  #
+  # TP placement tradeoff: frameworks narrow and shard A_log at weight-load
+  # time (`local_num_heads` per rank), whereas here `A_log` stays
+  # `replicated: true` (512 B/layer) because a `Segmented(heads, pad)` axis
+  # forbids zero-extent segments when `n_lin_v_heads == d_lin_k_head`.
+  # `A_log_heads` and `exp_A` therefore evaluate replicated on
+  # `(n_lin_v_heads,)` and locally slice to `(local_heads,)` at `g_rate` with
+  # zero collectives (and are absorbed into all three KDA fusion plans on
+  # fused paths).
+  #
+  # Extension boundary: this padded-prefix slice requires
+  # `n_lin_v_heads <= d_lin_k_head` (violating it fails loudly at `slice`
+  # bounds). Future models storing an unpadded `[n_lin_v_heads]` checkpoint
+  # vector require a separate unpadded `A_log` declaration.
   A_log:       { op: parameter_vector, dim: d_lin_k_head, weight_axes: [{ replicated: true }] }
   A_log_heads: { op: slice, in: A_log, dims: { in: d_lin_k_head, out: n_lin_v_heads, start: "0" } }
   exp_A:       { op: exp, in: A_log_heads, dim: n_lin_v_heads }

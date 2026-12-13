@@ -403,8 +403,10 @@ op_implementations:
   # `fused_recurrent_gated_delta_rule_fwd_kernel` (fused_recurrent.py:44),
   # from models/glm5next/common/kda.py:760 (compute_gate=True,
   # sigmoid_beta=True, use_qk_l2norm_in_kernel=True). Both Glm5Next classes
-  # run it (model_executor/models/registry.py:121, :423). Kimi-K3's decode
-  # is the two entries below.
+  # run it (model_executor/models/registry.py:121, :423). Kimi-K3 shares
+  # this `fused_recurrent_kda` plan (second item below) for FlashKDA prefill
+  # and fallback decode, with its whole-mixer decode in `fused_kda_decode`
+  # below.
   # ... and the same span in PREFILL, where it is FlashKDA's chunked
   # forward, exactly as Kimi-K3's is below: `_flashkda_prefill`
   # (models/glm5next/common/kda.py:385-425, called :710) hands
@@ -468,7 +470,8 @@ op_implementations:
   # `fused_recurrent_kda_packed_decode` (ops/third_party/kda/fused_recurrent
   # .py:582, from kda.py:1338) after the packed conv, with the gated norm
   # apart (:1372); the speculative path's `fused_recurrent_kda` (:1136) has
-  # the same span, which is what the per-channel entry below bills.
+  # the same span, which is what Kimi-K3's `fused_recurrent_kda` entry above
+  # bills.
   # Speculative decode on SM10x is billed on that same default path, not as
   # a whole mixer: vLLM would run FlashInfer's `packed_fused_kda_decode`
   # (:219-244, call :951-982) over the whole span, but only when the

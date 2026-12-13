@@ -1895,8 +1895,8 @@ register(Provider(
 # ---------------------------------------------------------------------------
 # Kimi-K3's KDA decode, two spans (v0.32.0 / v0.5.22):
 #
-#   fused_recurrent_kda (the per-channel plan binds this cell too — see the
-#   signature): vLLM's Kimi-K3 copy `fused_recurrent_kda_packed_decode`
+#   fused_recurrent_kda: vLLM's Kimi-K3 copy
+#   `fused_recurrent_kda_packed_decode`
 #   (models/kimi_k3/nvidia/ops/third_party/kda/fused_recurrent.py:582, kernel
 #   :487), as kda.py:1338-1356 calls it on the packed post-conv q|k|v rows.
 #   sglang runs the kernel already registered above for GLM.

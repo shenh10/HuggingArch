@@ -314,7 +314,7 @@ op_implementations:
   # gate, beta and BOTH q/k l2norms into the recurrence itself
   # (`use_qk_l2norm_in_kernel=True`, `use_gate_in_kernel=True`,
   # `beta_is_logit=True`, kernels/kda_flashinfer_prefill.py:117-133). That
-  # whole span is the `fused_recurrent_kda` prefill entries
+  # whole span is the `fused_recurrent_kda` prefill entry
   # below; this gate-only launch is what the Triton chunk path runs
   # elsewhere.
   fused_kda_gate:
@@ -331,10 +331,10 @@ op_implementations:
   # `n_verify: [1]` on decode, and `fused_kda_decode` winning at TP 8 where
   # the whole mixer runs).
   #
-  # The second entry is PREFILL on SM100 / SM103, where the same span — the
-  # two l2norms, the gate, beta and the recurrence — is one FlashInfer
-  # launch (`FlashInferKDAPrefillKernel.extend` ->
-  # `flashinfer.kda.recurrent_kda`, srt/layers/attention/linear/kernels/
+  # The second entry is PREFILL on SM100 / SM103 (shared by GLM-5.3-Flash and
+  # Kimi-K3), where the same span — the two l2norms, the gate, beta and the
+  # recurrence — is one FlashInfer launch (`FlashInferKDAPrefillKernel.extend`
+  # -> `flashinfer.kda.recurrent_kda`, srt/layers/attention/linear/kernels/
   # kda_flashinfer_prefill.py:117-133, which passes
   # `use_qk_l2norm_in_kernel`, `use_gate_in_kernel` and `beta_is_logit`).
   # sglang takes it by its own default on those two capabilities
@@ -346,27 +346,18 @@ op_implementations:
   fused_recurrent_kda:
     - source_anchor: "sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent.fused_sigmoid_gating_delta_rule_update(is_kda=True), from python/sglang/srt/layers/attention/linear/kda_backend.py:981 via python/sglang/srt/layers/attention/linear/kernels/kda_triton.py:141"
       when:
-        phase: [decode]
-        architectures: [Glm5NextForConditionalGeneration]
+        - phase: [decode]
+          architectures: [Glm5NextForConditionalGeneration]
+        - phase: [decode]
+          architectures: [KimiK3ForConditionalGeneration]
+          dims: { n_verify: [1] }
     - source_anchor: "flashinfer.kda.recurrent_kda, from FlashInferKDAPrefillKernel.extend (python/sglang/srt/layers/attention/linear/kernels/kda_flashinfer_prefill.py:117-133), sglang's own prefill default on SM100/SM103 (python/sglang/srt/layers/attention/linear/kda_backend.py:74-95, selected at python/sglang/srt/layers/attention/attention_registry.py:452-456)"
       when:
         phase: [prefill]
         device: [cuda]
         min_compute_capability: "10.0"
         below_compute_capability: "11.0"
-        architectures: [Glm5NextForConditionalGeneration]
-    - source_anchor: "sglang.kernels.ops.attention.fla.fused_sigmoid_gating_recurrent.fused_sigmoid_gating_delta_rule_update(is_kda=True), from python/sglang/srt/layers/attention/linear/kda_backend.py:981 via python/sglang/srt/layers/attention/linear/kernels/kda_triton.py:141"
-      when:
-        phase: [decode]
-        architectures: [KimiK3ForConditionalGeneration]
-        dims: { n_verify: [1] }
-    - source_anchor: "flashinfer.kda.recurrent_kda, from FlashInferKDAPrefillKernel.extend (python/sglang/srt/layers/attention/linear/kernels/kda_flashinfer_prefill.py:117-133), sglang's own prefill default on SM100/SM103 (python/sglang/srt/layers/attention/linear/kda_backend.py:74-95, selected at python/sglang/srt/layers/attention/attention_registry.py:452-456)"
-      when:
-        phase: [prefill]
-        device: [cuda]
-        min_compute_capability: "10.0"
-        below_compute_capability: "11.0"
-        architectures: [KimiK3ForConditionalGeneration]
+        architectures: [Glm5NextForConditionalGeneration, KimiK3ForConditionalGeneration]
   # Kimi-K3 KDA decode, plain (non-speculative) steps. The whole mixer is
   # one JIT launch, `kda_fused_decode` (kernels/ops/attention/
   # kda_fused_decode.py:112, `covered()` :54-109 — heads and shapes :63-86,
@@ -375,8 +366,8 @@ op_implementations:
   # for 12 local heads of 128 on CUDA (srt/models/kimi_k3.py:1906-2003);
   # `covered()` takes the kernel's conv width 4 as a 3-token conv state
   # (:39, :86). Elsewhere a plain step runs the gate + beta + l2norm +
-  # recurrence as one Triton launch (the per-channel entry) between the
-  # packed conv and the gated norm.
+  # recurrence as one Triton launch (Kimi-K3's `fused_recurrent_kda` decode
+  # entry above) between the packed conv and the gated norm.
   #
   # A SPECULATIVE step (target verify) is claimed by neither entry, and
   # both ask `dims: {n_verify: [1]}` to say so. sglang pins
@@ -389,9 +380,9 @@ op_implementations:
   # verifier to roll back (kernels/ops/attention/kda_decode_mtp.py:150-157,
   # :530-600, :804-812), state no node of the graph declares, so the plan's
   # boundary is not that launch's and claiming it would under-bill those
-  # writes. Below capability 10.x the verify falls back to the per-channel
-  # Triton span, which this entry also does not claim: one `when:` is a
-  # conjunction, and separating "a plain step" from "a verify below SM100"
+  # writes. Below capability 10.x the verify falls back to the
+  # `fused_recurrent_kda` Triton span, which this entry also does not claim:
+  # one `when:` is a conjunction, and separating "a plain step" from "a verify below SM100"
   # would take two. Both cells are billed unfused: more launches than the
   # framework runs, never a fusion it does not run.
   fused_kda_decode:
