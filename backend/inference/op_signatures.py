@@ -628,12 +628,10 @@ PAGE_AXIS = "kv_block_size"
 #: one chassis (`comm_cost.comm_reach`: `scaleup` / `scaleout`). A VARIANT
 #: axis on every collective signature, so it identifies by presence and a
 #: group inside one host — the default, and every row measured so far —
-#: keys exactly as it did before the axis existed. Unlike `PAGE_AXIS`, the
-#: symbol is registered in `dims.yaml`; like `PAGE_AXIS`, no model binds
-#: it. The deployment's placement states the runtime value, which rides
-#: beside the model's dims on `Invocation.comm_domain` / `RowIdentity`.
-#: Its one derivation is `RowIdentity`, off the card's domain sizes and the
-#: group's own world and stride.
+#: keys exactly as it did before the axis existed. Like `PAGE_AXIS` it is
+#: no `dims.yaml` symbol: the deployment's placement states it, not the
+#: model. Its one derivation is `RowIdentity`, off the card's domain sizes
+#: and the group's own world and stride.
 COMM_DOMAIN_AXIS = "n_comm_domain"
 
 

@@ -507,15 +507,6 @@ symbols:
       Part of the cell because it decides how many members share a node, and
       therefore which fabric the launch runs on — an 8-rank all-reduce inside
       one node is not the same measurement as one across eight.
-  n_comm_domain:
-    kind: whole
-    group: parallelism
-    meaning: >-
-      A collective group's physical reach as the ordered tier code
-      `comm_cost.COMM_REACH_NAMES` names: one chassis, the scale-up domain it
-      belongs to, or past it. A VARIANT axis: absent means the common
-      intra-host case, so a row measured before wider scale-up domains existed
-      keeps its canonical shape byte-for-byte.
   n_tokens:
     kind: whole
     group: moe_routing

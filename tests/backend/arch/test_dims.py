@@ -198,6 +198,11 @@ def test_all_op_signature_axes_registered_in_dims():
         "mamba2_scan": frozenset({"ssm_chunk_size"}),
     }
     expected_unregistered_variant = {
+        "all_reduce": frozenset({op_signatures.COMM_DOMAIN_AXIS}),
+        "all_gather": frozenset({op_signatures.COMM_DOMAIN_AXIS}),
+        "reduce_scatter": frozenset({op_signatures.COMM_DOMAIN_AXIS}),
+        "all_to_all": frozenset({op_signatures.COMM_DOMAIN_AXIS}),
+        "send_recv": frozenset({op_signatures.COMM_DOMAIN_AXIS}),
         "fused_qk_norm_partial_rope": frozenset({
             op_signatures.PAGE_AXIS,
             "n_index_heads",
