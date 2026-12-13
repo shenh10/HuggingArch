@@ -12,9 +12,10 @@ contract; in short:
 * A provider's `build` is ONE rank's launch (it asks torch.distributed
   which rank it is). `Group.case` builds it on every rank: rank 0 from the
   driver's inputs, each peer the same provider, found in the registry by its
-  `kernel_impl`, from the cell's canonical inputs regenerated from the
-  cell's own seed. The inputs each rank holds its own copy of
-  (`RefSpec.per_rank`) are turned by `rank_tensor`.
+  `kernel_impl`, from the cell's inputs regenerated at that rank's seed
+  (`Invocation.at_rank`). Flat collectives keep `RefSpec.per_rank` empty and
+  carry rank seeds; the fused all-reduce seam is the route that turns the
+  inputs named by `RefSpec.per_rank` with `rank_tensor`.
 * Every rank makes the same calls the same number of times: the case's
   `run` is one untimed launch on every rank, and `Group.timed` puts every
   rank into the one clock (`timing.time_callable(..., group=)`), whose
@@ -54,8 +55,10 @@ _POLL = timedelta(seconds=2)
 
 
 def rank_tensor(t: Any, rank: int, world: int) -> Any:
-    """Rank `rank`'s copy of a canonical buffer in a group of `world`: the
-    same values, rotated along the flattened buffer. Different data on every
+    """The fused-seam route: rank `rank`'s copy of a canonical buffer in a
+    group of `world`.
+
+    The same values, rotated along the flattened buffer. Different data on every
     rank — so a kernel that skipped the exchange does not agree with the
     oracle — and rebuildable by rank 0 from its own copy, which is what lets
     the oracle compute every rank's contribution locally. Rank 0's is the

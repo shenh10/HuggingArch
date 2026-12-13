@@ -45,9 +45,13 @@ class RefSpec:
     #: For a launch over a group (`n_comm_ranks`): the inputs every rank
     #: holds its OWN copy of — the contributions an exchange moves — as
     #: opposed to the ones every rank holds alike (a replicated residual, a
-    #: weight). Rank r's copy is rank 0's turned by `comm.rank_tensor`, so a
-    #: reference that reads only rank 0's inputs can rebuild every rank's and
-    #: compute what the exchange must produce. Empty for a one-process cell.
+    #: weight). This is the FUSED-SEAM route: rank r's copy is rank 0's
+    #: turned by `comm.rank_tensor`, so a reference that reads only rank 0's
+    #: inputs can rebuild every rank's and compute what the exchange must
+    #: produce. The flat collective family is rank-seeded instead
+    #: (`Invocation.seed_for_rank` / `at_rank`), keeps this field empty, and
+    #: its oracle rebuilds every rank from the carried rank seeds. Empty for
+    #: a one-process cell.
     per_rank: Tuple[str, ...] = ()
 
 

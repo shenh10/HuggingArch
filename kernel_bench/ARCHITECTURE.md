@@ -487,15 +487,16 @@ which fact.
   all-reduce aligns the ranks on the GPU, outside the window; after the
   loop each sample is the max over ranks. A collective has finished when
   its last rank has, and that is what a step waits for.
-* **The oracle is a second route, and it is the signature's.** The inputs
-  each rank holds its own copy of are declared on the signature's oracle
-  (`RefSpec.per_rank`: the payload; for the fused seam `x`, not the
-  replicated residual). Rank r's copy is rank 0's rotated by a
-  rank-dependent offset (`comm.rank_tensor`), so the ranks hold different
-  data and no two send the same shard, and rank 0 can rebuild all of them.
-  The oracle computes the exchange from those copies in fp32 (the sum, the
-  concatenation, the slice); the check compares it with what came over the
-  fabric. A launch that skipped the exchange no longer agrees.
+* **The oracle is a second route, and it is the signature's.** The flat
+  collective family is rank-seeded: each rank's inputs are drawn at
+  `Invocation.seed_for_rank` (`at_rank`), so no rank's payload is another
+  rank's rotation. Rank 0's oracle carries the rank seeds, rebuilds each
+  rank at the cell dtype, and accumulates in fp32 (the sum, the
+  concatenation, the slice). The fused all-reduce seam keeps the older
+  `RefSpec.per_rank` / `comm.rank_tensor` route for its replicated-residual
+  seam: that field says which route a signature's oracle owns. In either
+  case the check compares the exchange with what came over the fabric, and
+  a launch that skipped the exchange no longer agrees.
 * **Both cards, exclusively.** A collective is timed with both cards' memory
   and copy engines; another run on either card would be in the number. A
   `run` locks every card it can see — all or none, in UUID order — and a

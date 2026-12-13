@@ -7,11 +7,12 @@ NVLink), and without it both hand the tensor to NCCL. The measured number
 is that launch.
 
 A `build` here is ONE rank's launch: it asks torch.distributed which rank it
-is, and its inputs are already that rank's (`RefSpec.per_rank`). The group
-runs it on every rank (`comm.Group.case`), and the signature's oracle
-(`refs`) computes the exchange from rank 0's copy. `kernel_bench/
-ARCHITECTURE.md`, "How a collective is measured", says why it is shaped this
-way.
+is, and its inputs are already that rank's because the group opens the cell
+at that rank's seed (`Invocation.at_rank`). Flat collectives keep
+`RefSpec.per_rank` empty; the signature's oracle (`refs`) rebuilds every
+rank from the carried rank seeds. The fused all-reduce seam is the separate
+`RefSpec.per_rank` / `rank_tensor` route. `kernel_bench/ARCHITECTURE.md`,
+"How a collective is measured", says why this is shaped this way.
 """
 from __future__ import annotations
 
