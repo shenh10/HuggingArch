@@ -26,6 +26,8 @@ from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.dim_resolution import config_path_value
 from backend.arch.schema.model import (LayerMap, NearestLayer, PassRead,
                                        StreamLayerRef, relative_distance)
+from backend.arch.schema.guards import (
+    _tied_weight_shape, _validate_tied_weight_geometry)
 
 from .nodes import (
     BlockMeta, InputRef, SpecIRNode, SpecIRTree, SpineEntry, StackReads,
@@ -1722,6 +1724,16 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
                     return candidate
         return None
 
+    def validate_geometry(node: SpecIRNode, target: SpecIRNode) -> None:
+        own_shape = _tied_weight_shape(
+            node.op, node.declaration, node.dims_raw, node.dim_raw,
+            node.shape_raw)
+        target_shape = _tied_weight_shape(
+            target.op, target.declaration, target.dims_raw, target.dim_raw,
+            target.shape_raw)
+        _validate_tied_weight_geometry(
+            node.display_path, target.display_path, own_shape, target_shape)
+
     roots = list(tree.top_level)
     for _meta, block_roots in tree.blocks:
         roots.extend(block_roots)
@@ -1751,6 +1763,7 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
                 f"{node.display_path}: a tied output head may reuse an "
                 f"embedding or linear table, not {target.display_path}'s "
                 f"`op: {target.op}`")
+        validate_geometry(node, target)
         node.tied_to_uid = target.uid
         tied.append(node)
     # A target that is itself tied at this binding (its conditional tie is

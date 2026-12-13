@@ -1308,6 +1308,20 @@ register_op(OpSpec("token_sample",
     required_dims=("n_vocab",),
 ))
 
+
+def _token_block_contract(shapes: Sequence[Sequence[Any]],
+                          dims: Dict[str, Any]) -> Optional[str]:
+    """`token_block` reads one seed id per batch row, never a seed axis."""
+    if len(shapes) != 1 or len(shapes[0]) != 2:
+        return "token_block reads one [B, 1] seed-id tensor"
+    for value in (shapes[0][1], dims.get("s_seed", 1)):
+        number = value_of(value)
+        if isinstance(number, (int, Integer)) and number != 1:
+            return (f"token_block reads one [B, 1] seed-id tensor, got a "
+                    f"seed axis of {number}")
+    return None
+
+
 # A block-parallel speculative query block: the scheduler gives the drafter
 # one seed/bonus id and fills the rest of the query window with a mask token.
 # Expressing that construction as a primitive keeps it out of a model input
@@ -1324,10 +1338,11 @@ register_op(OpSpec("token_block",
     output_kind="tokens",
     output_dtype="I32",
     consts=("fill_token",),
-    formula="ids[b, 0] = seed[b]; ids[b, 1:] = fill_token",
+    input_contract=_token_block_contract,
+    formula="ids[b, 0] = seed[b, 0]; ids[b, 1:] = fill_token",
     description="Build a speculative query block from one seed id and a "
                 "config-time fill token.",
-    required_dims=("s_seed", "out"),
+    required_dims=("out",),
 ))
 
 register_op(OpSpec("concat",

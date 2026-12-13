@@ -23,7 +23,7 @@ from backend.arch.eval.transforms import Deployment
 from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.layout.axis_use import AXIS_USE
-from backend.inference.op_signatures import op_signature
+from backend.inference.op_signatures import get_signature, op_signature
 
 
 VOCAB = 120832
@@ -32,7 +32,8 @@ BLOCK = 7
 TABLE_BYTES = VOCAB * WIDTH * 2
 
 
-def _spec(*, tied: bool = True, target: str = "embed") -> str:
+def _spec(*, tied: bool = True, target: str = "embed",
+          graph_width: str = "d_model", seed_extent: str = "1") -> str:
     tie = f"tied_weight: {{ to: {target} }}" if tied else ""
     return textwrap.dedent(f"""\
         match:
@@ -41,6 +42,7 @@ def _spec(*, tied: bool = True, target: str = "embed") -> str:
         dims:
           n_vocab: config.vocab_size
           d_model: config.hidden_size
+          d_head: config.head_dim
           n_verify: config.n_verify
         blocks:
           draft_step:
@@ -49,7 +51,7 @@ def _spec(*, tied: bool = True, target: str = "embed") -> str:
               prev_embed:
                 op: embedding
                 in: draft_ids
-                dims: {{ n_vocab: n_vocab, d_model: d_model }}
+                dims: {{ n_vocab: n_vocab, d_model: {graph_width} }}
                 {tie}
             outputs: [prev_embed]
         model_inputs:
@@ -72,7 +74,7 @@ def _spec(*, tied: bool = True, target: str = "embed") -> str:
           - name: draft_ids
             op: token_block
             inputs: [sampled]
-            dims: {{ s_seed: "1", out: "7", fill_token: "0" }}
+            dims: {{ s_seed: "{seed_extent}", out: "7", fill_token: "0" }}
           - name: draft
             template: draft_step
             inputs: [draft_ids]
@@ -92,6 +94,7 @@ def _program(spec: str) -> Program:
                 "model_id": "test_token_boundary",
                 "vocab_size": VOCAB,
                 "hidden_size": WIDTH,
+                "head_dim": 4,
                 "n_verify": BLOCK,
                 "torch_dtype": "bfloat16",
             },
@@ -118,11 +121,19 @@ class TestTokenBoundary(unittest.TestCase):
         self.assertEqual(block.shape_in, ("B", "s_seed"))
         self.assertEqual(block.shape_out, ("B", "out"))
         self.assertEqual(block.consts, ("fill_token",))
+        self.assertEqual(block.required_dims, ("out",))
+        self.assertIsNotNone(block.input_contract)
         self.assertEqual(block.output_kind, "tokens")
         self.assertEqual(block.output_dtype, "I32")
         self.assertIn("sample", AXIS_USE["token_sample"]["n_vocab"].param)
         self.assertEqual(op_signature("token_sample"), "token_sample")
         self.assertEqual(op_signature("token_block"), "token_block")
+        signature = get_signature("token_block")
+        self.assertEqual(signature.inputs[0].axes, ("B", 1))
+        self.assertIn("out", signature.cell_dims)
+        self.assertIn("out", signature.identity_dims)
+        self.assertNotIn("s_seed", signature.cell_dims)
+        self.assertNotIn("s_seed", signature.identity_dims)
 
     def test_the_boundary_emits_i32_tokens_without_an_activation_cast(self):
         program = _program(_spec())
@@ -180,6 +191,17 @@ class TestTokenBoundary(unittest.TestCase):
         with self.assertRaisesRegex(
                 Exception, "may tie only to an earlier `op: embedding`"):
             _program(_spec(target="head"))
+
+    def test_token_block_refuses_more_than_one_seed(self):
+        with self.assertRaisesRegex(
+                Exception, "seed axis of 2"):
+            Deployment(_program(_spec(seed_extent="2"))).at(
+                batch=1, input_tokens=1).analyze()
+
+    def test_a_graph_embedding_tie_refuses_mismatched_geometry(self):
+        with self.assertRaisesRegex(
+                Exception, "weight shape .* cannot tie"):
+            _program(_spec(graph_width="d_head"))
 
 
 if __name__ == "__main__":

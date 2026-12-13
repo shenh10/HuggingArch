@@ -2780,11 +2780,13 @@ register_signature(OpSignature(
 register_signature(OpSignature(
     name="token_block",
     binds_ops=('token_block',),
+    structural_axes=("out",),
+    output_axes=("out",),
     inputs=(
-        TensorLayout("seed", ("B", "s_seed"), role="metadata"),
+        TensorLayout("seed", ("B", 1), role="metadata"),
     ),
     engine_inputs=(
-        (0, TensorLayout("seed", ("B", "s_seed"))),
+        (0, TensorLayout("seed", ("B", 1))),
     ),
     dtype_slots=("metadata",),
     doc=("Construct a block-parallel speculative query block from one "

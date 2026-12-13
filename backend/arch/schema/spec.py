@@ -19,7 +19,8 @@ from .custom_ops import (CustomOpSpec, CustomOpsTable,
                          check_custom_op_callsite_dims,
                          resolve_op_declaration)
 from .guards import (_check_quant_suffix_in_arch_spec,
-                     _check_weight_dim_geometry)
+                     _check_weight_dim_geometry, _same_tied_axis,
+                     _tied_weight_shape, _tied_weight_shapes_agree)
 from .graph import BlockGraph, resolve_block_input_ports
 from .model import (CheckpointAddress, HISTORY_AXIS, LayerMap, ModelInputSpec,
                      ModelLayer, StreamLayerRef, StreamSpec)
@@ -286,38 +287,13 @@ class ArchSpec(BaseModel):
                     f"(`config.<field>`), got {bad!r} in {binding!r}")
 
     def _weight_shape(self, layer: "ModelLayer") -> Optional[Tuple[str, ...]]:
-        if layer.op == "parameter_tensor" and layer.shape:
-            return tuple(str(axis) for axis in layer.shape)
         declaration = self._op_declaration(layer.op)
-        if declaration is None:
-            return None
-        template = tuple(declaration.weight_shape or ())
-        if not template:
-            return None
-        bindings = {key: str(value) for key, value in layer.dims.items()}
-        if layer.dim is not None:
-            bindings["dim"] = str(layer.dim)
-
-        def _bind(axis: Any) -> str:
-            text = str(axis)
-            if text in bindings:
-                return bindings[text]
-            for key in sorted(bindings, key=len, reverse=True):
-                text = re.sub(
-                    rf"\b{re.escape(key)}\b", f"({bindings[key]})", text)
-            return text
-
-        return tuple(_bind(axis) for axis in template)
+        return _tied_weight_shape(
+            layer.op, declaration, layer.dims, layer.dim, layer.shape)
 
     @staticmethod
     def _same_axis(left: str, right: str) -> bool:
-        if re.sub(r"\s+", "", left) == re.sub(r"\s+", "", right):
-            return True
-        try:
-            import sympy as sp
-            return bool(sp.simplify(read_law(left) - read_law(right)) == 0)
-        except (TypeError, ValueError, SyntaxError):
-            return False
+        return _same_tied_axis(left, right)
 
     def _validate_tie(self, layer: "ModelLayer", target: "ModelLayer") -> None:
         # A target whose own tie is conditional owns its weight whenever the
@@ -336,12 +312,7 @@ class ArchSpec(BaseModel):
                 f"Model layer {layer.name!r} ties to {target.name!r}, but "
                 "both sides must be direct weight-bearing ops with declared "
                 "weight geometry")
-        compatible = (
-            len(own_shape) == len(target_shape)
-            and all(self._same_axis(left, right) for left, right in
-                    zip(own_shape, target_shape, strict=True))
-        )
-        if not compatible:
+        if not _tied_weight_shapes_agree(own_shape, target_shape):
             raise ValueError(
                 f"Model layer {layer.name!r} weight shape {own_shape} cannot "
                 f"tie to {target.name!r} shape {target_shape}")

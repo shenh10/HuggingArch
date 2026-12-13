@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import re
-from typing import (Optional,
+from typing import (Any, Mapping, Optional, Sequence,
 
                     Tuple)
 
+from backend.arch.law_text import read_law
 from backend.arch.quant_schemes import QUANT_SCHEMES
 from backend.code_trace.memo import memoize
 
@@ -37,6 +38,93 @@ from backend.code_trace.memo import memoize
 # between `/` and the digits is tolerated.
 _LITERAL_INT_DIVISION = re.compile(r"/\s*\d+")
 
+
+
+# ---------------------------------------------------------------------------
+# Tied-weight geometry guard.
+#
+# A storage tie says two call sites read ONE tensor.  That is only true when
+# their declared weight axes are the same law, axis by axis — not when their
+# element counts happen to divide into a convenient fraction.  The gate is
+# shared by model layers and graph nodes so a recurrence component cannot
+# bypass the fact the model list already enforces.
+# ---------------------------------------------------------------------------
+
+
+def _tied_weight_shape(
+    op: str,
+    declaration: Any,
+    dims: Optional[Mapping[str, Any]],
+    dim: Optional[Any] = None,
+    shape: Optional[Sequence[Any]] = None,
+) -> Optional[Tuple[str, ...]]:
+    """Bind a declaration's weight template with the call site's raw dims.
+
+    Raw (authored) expressions are deliberately preferred over resolved
+    numbers: two differently named axes that happen to agree at one config
+    are not one storage geometry.
+    """
+    if op == "parameter_tensor" and shape:
+        return tuple(str(axis) for axis in shape)
+    if declaration is None:
+        return None
+    template = tuple(declaration.weight_shape or ())
+    if not template:
+        return None
+    bindings = {key: str(value) for key, value in (dims or {}).items()}
+    if dim is not None:
+        bindings["dim"] = str(dim)
+
+    def _bind(axis: Any) -> str:
+        text = str(axis)
+        if text in bindings:
+            return bindings[text]
+        for key in sorted(bindings, key=len, reverse=True):
+            text = re.sub(
+                rf"\b{re.escape(key)}\b", f"({bindings[key]})", text)
+        return text
+
+    return tuple(_bind(axis) for axis in template)
+
+
+def _same_tied_axis(left: str, right: str) -> bool:
+    if re.sub(r"\s+", "", left) == re.sub(r"\s+", "", right):
+        return True
+    try:
+        import sympy as sp
+        return bool(sp.simplify(read_law(left) - read_law(right)) == 0)
+    except (TypeError, ValueError, SyntaxError):
+        return False
+
+
+def _tied_weight_shapes_agree(
+    own_shape: Optional[Tuple[str, ...]],
+    target_shape: Optional[Tuple[str, ...]],
+) -> bool:
+    if own_shape is None or target_shape is None:
+        return False
+    return (
+        len(own_shape) == len(target_shape)
+        and all(_same_tied_axis(left, right) for left, right in
+                zip(own_shape, target_shape, strict=True))
+    )
+
+
+def _validate_tied_weight_geometry(
+    reader_label: str,
+    target_label: str,
+    own_shape: Optional[Tuple[str, ...]],
+    target_shape: Optional[Tuple[str, ...]],
+) -> None:
+    """Refuse a tie whose reader and owner do not describe one table."""
+    if own_shape is None or target_shape is None:
+        raise ValueError(
+            f"{reader_label} ties to {target_label}, but both sides must be "
+            "direct weight-bearing ops with declared weight geometry")
+    if not _tied_weight_shapes_agree(own_shape, target_shape):
+        raise ValueError(
+            f"{reader_label} weight shape {own_shape} cannot tie to "
+            f"{target_label} shape {target_shape}")
 
 
 # ---------------------------------------------------------------------------
