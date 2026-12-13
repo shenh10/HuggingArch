@@ -344,6 +344,26 @@ def _die_with_parent() -> None:
         pass
 
 
+def _peer_inputs(spec: Any, inv: Any, rank: int, world: int,
+                 device: str = "cuda") -> Dict[str, Any]:
+    """One peer's canonical inputs, stamped at that peer's rank.
+
+    The flat collective family reads `Invocation.seed_for_rank`, so the
+    invocation must carry the peer's rank before its reference builder runs.
+    The fused all-reduce seam does not use the rank seed for its named
+    per-rank input; it keeps the older `rank_tensor` rotation after the
+    canonical build.
+    """
+    from .refs import input_generator
+
+    rank_inv = inv.at_rank(rank)
+    inputs = spec.make_inputs(rank_inv, device,
+                              input_generator(rank_inv, device))
+    for name in spec.per_rank:
+        inputs[name] = rank_tensor(inputs[name], rank, world)
+    return inputs
+
+
 def _peer_main(rank: int, world: int, port: int, parent: int) -> None:
     _die_with_parent()
     if os.getppid() != parent:
@@ -352,7 +372,7 @@ def _peer_main(rank: int, world: int, port: int, parent: int) -> None:
     import torch.distributed as dist
 
     from .env import detect_env
-    from .refs import get_ref, input_generator
+    from .refs import get_ref
     from .timing import time_callable
 
     torch.cuda.set_device(rank)
@@ -380,9 +400,7 @@ def _peer_main(rank: int, world: int, port: int, parent: int) -> None:
                 _, signature, kernel_impl, inv = cmd
                 provider = _provider(signature, kernel_impl)
                 spec = get_ref(inv.signature)
-                inputs = spec.make_inputs(inv, "cuda", input_generator(inv, "cuda"))
-                for name in spec.per_rank:
-                    inputs[name] = rank_tensor(inputs[name], rank, world)
+                inputs = _peer_inputs(spec, inv, rank, world)
                 inputs = provider.convert_inputs(inv, inputs)
                 local = provider.build(inv, env, inputs)
             elif kind == "run":

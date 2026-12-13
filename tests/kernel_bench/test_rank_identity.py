@@ -101,6 +101,19 @@ class TestRankSeedsAreTheInvocations(unittest.TestCase):
         self.assertNotIn("input_seed +", source)
         self.assertNotIn("input_seed+", source)
 
+    def test_a_group_peer_builds_inputs_at_its_own_rank_seed(self):
+        import torch
+        from kernel_bench.comm import _peer_inputs
+        from kernel_bench.refs import get_ref
+
+        spec = get_ref("all_reduce")
+        self.assertEqual(spec.per_rank, ())
+        rank0 = _peer_inputs(spec, _comm(rank=0), 0, 4, device="cpu")
+        rank1 = _peer_inputs(spec, _comm(rank=0), 1, 4, device="cpu")
+        self.assertFalse(torch.equal(rank0["payload"], rank1["payload"]))
+        expected = spec.make_inputs(_comm(rank=1), "cpu", None)["payload"]
+        self.assertTrue(torch.equal(rank1["payload"], expected))
+
 
 class TestTheAlignHookRunsOutsideTheWindows(unittest.TestCase):
     def test_every_sample_aligns_once(self):
