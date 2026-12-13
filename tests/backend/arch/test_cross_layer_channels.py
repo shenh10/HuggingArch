@@ -163,6 +163,71 @@ def test_stream_no_consumer():
     assert "cross_layer_stream_no_consumer" in kinds
 
 
+def test_a_cross_stack_config_map_counts_as_the_stream_consumer():
+    """A stream declared by the backbone is not dead when the only reader is
+    an auxiliary stack whose config-list `LayerMap.stack` names this stack."""
+    spec = """
+match: { model_type: [_cross_stack_stream_probe] }
+dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
+         n_vocab: config.vocab_size }
+blocks:
+  w:
+    stream_out: { s: n }
+    graph: { n: { op: rmsnorm, in: x, dim: d_model } }
+    outputs: [n]
+  r:
+    reads: [s]
+    graph: { g: { op: mul, in: [x, s], dim: d_model } }
+    outputs: [g]
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
+      dims: { n_vocab: n_vocab, d_model: d_model } }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true }, s: {} }
+    per_layer:
+      assign:
+        - { type: w, range: ["0", "2"] }
+        - { type: w, rest: true }
+      map:
+        w: { template: w }
+  - name: mtp
+    group: true
+    aux_kind: mtp
+    inputs: [layers]
+    repeat: "1"
+    checkpoint: { prefix: mtp, index: local }
+    layers:
+      - name: readers
+        repeat: "2"
+        template: r
+        inputs: [layers]
+        streams: { hidden: { carries: true } }
+        reads_from: { s: { stack: layers, map: config.sources } }
+  - { name: head, op: linear, boundary_role: output_head,
+      dims: { in: d_model, out: n_vocab }, inputs: [layers] }
+"""
+    with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
+        f.write(spec)
+        path = f.name
+    loader = SpecLoader()
+    try:
+        model_spec = loader.load_model_spec(path)
+    finally:
+        os.unlink(path)
+    resolved = loader.resolve(model_spec, {
+        "model_type": "_cross_stack_stream_probe", "torch_dtype": "bfloat16",
+        "hidden_size": 8, "num_hidden_layers": 3, "vocab_size": 16,
+        "sources": [0, 1],
+    })
+    with mock.patch("backend.hf.forward_source.recorded_forward_source",
+                    return_value=None):
+        assert run_cross_layer_checks("_cross_stack_stream_probe",
+                                      resolved) == []
+
+
 def test_stream_read_undeclared():
     kinds = _stream_kinds(
         streams="",                       # `s` never declared

@@ -34,7 +34,8 @@ _READS_FROM_FIX = (
     "<value>}}` / `{nearest: {from: config.<list of layer numbers>}}` for "
     "the nearest earlier layer of a set the config lists, or `{map: "
     "{<reading layer>: <source layer>, …}}` for each reading layer's source "
-    "written out; a layer that reads the values of several layers at once "
+    "written out, or `{map: config.<path>, stack: <stack>}` for a config "
+    "list of another stack's source layers; a layer that reads the values of several layers at once "
     "reads an appended stream (`from:` + `after` / `before`, read with "
     "`read: concat` or `read: all`). In a looped stack (`loop:`) a layer "
     "number names a stored layer, read at its latest execution before the "
@@ -155,11 +156,37 @@ class LayerMap(BaseModel):
     over exactly the layers the declaration selects, a source being a layer
     number (an integer or a dim expression) or `{stack, layer}`; or
     `config.<path>`, a list of layer numbers aligned with the selected
-    layers in ascending order."""
+    layers in ascending order. With `stack`, that config list names the
+    source layers of another stack, so a config-driven cross-stack map need
+    not be written out layer by layer."""
 
     model_config = ConfigDict(extra="forbid")
 
     map: Union[str, Dict[str, Union[str, StreamLayerRef]]]
+    stack: Optional[str] = None
+
+    @field_validator("stack")
+    @classmethod
+    def _stack_names_a_layer_group(cls, value: Optional[str]) -> Optional[str]:
+        if value is None:
+            return None
+        if not value.strip() or any(not part.strip()
+                                    for part in value.split("/")):
+            raise ValueError(
+                f"`reads_from` {{map: …, stack: {value!r}}}: stack names no "
+                f"model layer group; write its path from the top of `model:`, "
+                f"layer names joined by `/`")
+        return value.strip()
+
+    @model_validator(mode="after")
+    def _stack_goes_with_a_config_list(self) -> "LayerMap":
+        if self.stack is not None and not isinstance(self.map, str):
+            raise ValueError(
+                f"`reads_from` {{map: {self.map!r}, stack: {self.stack!r}}}: "
+                f"`stack` goes with `map: config.<path>`, a list of that "
+                f"stack's source layers; an explicit map already names each "
+                f"source's stack")
+        return self
 
     @field_validator("map", mode="before")
     @classmethod
@@ -191,6 +218,8 @@ class LayerMap(BaseModel):
         return out
 
     def __str__(self) -> str:
+        if self.stack is not None:
+            return f"map {self.map} of {self.stack}"
         if isinstance(self.map, str):
             return f"map {self.map}"
         return "map {" + ", ".join(

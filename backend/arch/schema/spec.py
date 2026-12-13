@@ -938,6 +938,8 @@ class ArchSpec(BaseModel):
                               if isinstance(v, StreamLayerRef)]
                         if isinstance(value, LayerMap)
                         and isinstance(value.map, dict) else [])
+                if isinstance(value, LayerMap) and value.stack is not None:
+                    refs.append(StreamLayerRef(stack=value.stack, layer="0"))
                 for ref in refs:
                     source = self.layer_position(ref.stack.split("/"))
                     if source is None or source[0] != index:

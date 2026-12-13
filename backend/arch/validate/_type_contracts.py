@@ -50,7 +50,7 @@ from backend.arch.eval.cache import (
     live_covered_by_call,
     owned_by_call,
 )
-from backend.arch.eval.dim import value_of, varies
+from backend.arch.eval.dim import same_law, value_of, varies
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import (
     Deployment,
@@ -163,6 +163,73 @@ class _LineageView:
             call.aggregation_id: bool(self.subtree_owned.get(call))
             for call in self.calls_of(name)
         }
+
+
+_SCORE_OPS = frozenset((
+    "attention_score", "swa_attention_score", "dsa_attention_score",
+))
+_APPLY_OPS = frozenset((
+    "attention_apply", "swa_attention_apply", "dsa_attention_apply",
+))
+
+
+def _input_uid(node, index: int) -> Optional[int]:
+    refs = tuple(node.inputs_obj or ())
+    if index >= len(refs) or refs[index].src is None:
+        return None
+    return refs[index].src.uid
+
+
+def _kv_context_agreement_findings(name: str,
+                                   view: Optional[_LineageView]
+                                   ) -> List[dict]:
+    """K and V must consume the same dictated context law.
+
+    The score's K operand and the apply's V operand can each carry a
+    `KVLength` (a cache view, a live marker, a feature row, or a sequence
+    union).  When both do, they are the two halves of one attention context
+    and their row and pair laws must agree.  A selection tensor's padded
+    width is deliberately not consulted: it is not a KV row count.
+    """
+    if view is None:
+        return []
+    out: List[dict] = []
+    for call in view.calls_of(name):
+        subtree = _subtree_uids(call)
+        nodes = [node for node in view.program.language_nodes()
+                 if node.uid in subtree]
+        score = next((node for node in nodes if node.op in _SCORE_OPS), None)
+        apply = next((node for node in nodes if node.op in _APPLY_OPS), None)
+        if score is None or apply is None:
+            continue
+        k_uid = _input_uid(score, 1)
+        v_uid = _input_uid(apply, 1)
+        if k_uid is None or v_uid is None:
+            continue
+        k = view.analysis.kv_lengths.get(k_uid)
+        v = view.analysis.kv_lengths.get(v_uid)
+        if k is None or v is None:
+            continue
+        disagreements = []
+        if not same_law(k.read, v.read):
+            disagreements.append(f"rows {k.read} != {v.read}")
+        if not same_law(k.symbolic, v.symbolic):
+            disagreements.append(
+                f"symbolic rows {k.symbolic} != {v.symbolic}")
+        if (k.pairs is None) != (v.pairs is None):
+            disagreements.append("one states live pairs and the other does not")
+        elif (k.pairs is not None and v.pairs is not None
+              and not same_law(k.pairs, v.pairs)):
+            disagreements.append(f"live pairs {k.pairs} != {v.pairs}")
+        if disagreements:
+            out.append(Finding(
+                kind="kv_context_law_disagreement", template=name,
+                detail=(f"attention component {name!r} scores K from "
+                        f"{score.display_path} and applies V from "
+                        f"{apply.display_path}, but their context laws "
+                        "disagree: " + "; ".join(disagreements)),
+            ))
+    return out
 
 
 def _can_reuse_analysis(analysis, phase: str) -> bool:
@@ -313,6 +380,9 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
             continue
         if _is_attention_alias(resolved.spec, bg):
             continue
+
+        for phase in ("prefill", "decode"):
+            out.extend(_kv_context_agreement_findings(name, _view(phase)))
 
         kv_label = bg.kv_label
         kv_cached = bg.kv_cached or []

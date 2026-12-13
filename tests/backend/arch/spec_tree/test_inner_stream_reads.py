@@ -194,6 +194,60 @@ def test_a_map_reads_any_earlier_layer_per_reader(mapping, config):
         Deployment(program).during(phase).analyze()
 
 
+def test_a_config_list_can_name_another_stack_per_reader():
+    """A config-driven `LayerMap.stack` maps each reading layer of an
+    auxiliary stack to a source layer of the backbone, without writing the
+    cross-stack map out layer by layer."""
+    extra = """\
+  - name: mtp
+    group: true
+    aux_kind: mtp
+    inputs: [layers]
+    repeat: "1"
+    checkpoint: { prefix: mtp, index: local }
+    layers:
+      - name: readers
+        repeat: "2"
+        template: r
+        inputs: [layers]
+        streams: { hidden: { carries: true } }
+        reads_from: { s: { stack: layers, map: config.sources } }
+"""
+    program = _program(
+        "srd_cross_config_map", _rows('{ type: w, rest: true }'),
+        extra=extra, config={"sources": [0, 1]})
+    (reader,) = [t for t in program.blocks if t.name == "r"]
+    stack = reader.meta.iteration_owner
+    assert {layer: program.stream_origin(stack, layer, "s").iteration
+            for layer in reader.layer_indices} == {0: 0, 1: 1}
+    for phase in (PREFILL, DECODE):
+        Deployment(program).during(phase).analyze()
+
+
+def test_a_cross_stack_config_list_must_align_with_the_selected_readers():
+    extra = """\
+  - name: mtp
+    group: true
+    aux_kind: mtp
+    inputs: [layers]
+    repeat: "1"
+    checkpoint: { prefix: mtp, index: local }
+    layers:
+      - name: readers
+        repeat: "2"
+        template: r
+        inputs: [layers]
+        streams: { hidden: { carries: true } }
+        reads_from: { s: { stack: layers, map: config.sources } }
+"""
+    refusal = _refused(
+        "srd_cross_config_map_bad", _rows('{ type: w, rest: true }'),
+        extra=extra, config={"sources": [0]},
+    )
+    assert "not a list of 2 layer numbers, one per selected layer" in str(
+        refusal)
+
+
 @pytest.mark.parametrize("mapping, why", [
     ('{ map: { "3": "2", "4": "0" } }', "no source for 5"),
     ('{ map: { "3": "2", "4": "0", "5": "2", "1": "0" } }',

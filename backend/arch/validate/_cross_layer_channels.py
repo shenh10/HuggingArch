@@ -39,7 +39,7 @@ orchestrator.
 from __future__ import annotations
 
 import re
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from backend.arch.eval.dim import eval_dim_expr
 from backend.arch.eval.program import Program
@@ -183,6 +183,41 @@ def _anchored_streams(resolved) -> List[tuple]:
     return out
 
 
+def _read_across_stacks(spec, owner, stream: str) -> bool:
+    """Whether a `reads_from` declaration reads `stream` from `owner`.
+
+    A stream's readers are not confined to the stack that declares it: a
+    declaration in another stack can name this one through `{stack, layer}` or
+    a config-list `LayerMap.stack`. Those declarations are cross-stack
+    consumers and keep the stream alive.
+    """
+    from backend.arch.schema.model import LayerMap, StreamLayerRef
+
+    def stacks(value) -> Tuple[str, ...]:
+        if isinstance(value, StreamLayerRef):
+            return (value.stack,)
+        if isinstance(value, LayerMap):
+            named = getattr(value, "stack", None)
+            if named is not None:
+                return (named,)
+            if isinstance(value.map, dict):
+                return tuple(v.stack for v in value.map.values()
+                             if isinstance(v, StreamLayerRef))
+        return ()
+
+    declared: List[tuple] = []
+    for _path, layer in spec.layer_paths():
+        declared.extend((layer.reads_from or {}).items())
+        for entry in layer.assignments or ():
+            declared.extend((entry.reads_from or {}).items())
+    owner_path = (tuple(owner.split("/")) if isinstance(owner, str)
+                  else tuple(owner))
+    return any(
+        tuple(stack.split("/")) == owner_path
+        for name, value in declared if name == stream
+        for stack in stacks(value))
+
+
 def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
     """Return a list of cross-layer stream warnings."""
     warnings: List[dict] = []
@@ -226,11 +261,13 @@ def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
                         f"its stack binds `stream_out`s it — dangling "
                         f"stream."),
             ))
-        if not any(sname in (graph.reads or ()) for graph in bound):
+        if not any(sname in (graph.reads or ()) for graph in bound) \
+                and not _read_across_stacks(spec, owner, sname):
             warnings.append(Finding(
                 kind="cross_layer_stream_no_consumer", stream=sname,
                 detail=(f"stream {sname!r} is declared but no component "
-                        f"its stack binds `reads` it — dead stream."),
+                        f"its stack binds `reads` it and no other stack "
+                        f"reads it from this one — dead stream."),
             ))
 
     if source is not None:

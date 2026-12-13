@@ -21,7 +21,7 @@ from .dims import overlay_pending
 # op's axis use with it.
 from .ops_base import AxisUseDecl as AxisUseDecl
 from .ops_base import (Lookup, OP_REGISTRY, OpSpec, ProcessorStep, ShapeKind, TensorDecl, _CANONICAL_DIMS,
-                  _dim, _flag, _pairs, _s_kv, _s_pairs, _s_query, _selected_pairs, mask_flags,
+                  _causal_context_sum, _dim, _flag, _pairs, _s_kv, _s_pairs, _s_query, _selected_pairs, mask_flags,
                   register_op,
                   resolve_shape_template)
 from .promote_op_proposal import read_artifacts
@@ -3663,6 +3663,32 @@ register_op(OpSpec("kv_cache_view",
 # does. A declared live law
 # wider than the tensor that arrived is a structural gap, not a row a
 # zero-cost view can create.
+def _step_kv_dims(dims: Mapping[str, Any]) -> Optional[str]:
+    if "causal" not in dims:
+        return None
+    causal = str(_dim.value_of(dims["causal"])).strip()
+    if causal not in ("0", "1"):
+        return (f"`step_kv` causal is a closed boolean declaration, not "
+                f"{dims['causal']!r}; write `causal: \"1\"` for a query "
+                "block whose later rows cannot see earlier live rows, or "
+                "omit it for the rectangular DSpark law")
+    return None
+
+
+def _step_kv_pairs(d: Dict[str, Any]) -> Any:
+    """Live pairs of this step's own rows.
+
+    Default is the DSpark rectangle: every query reads the whole live block.
+    `causal: "1"` is the block-parallel drafter's triangle: query `q` sees
+    only rows `1..q`, so the count is `Σ_{q=1..s_query} Min(q, s_live)`.
+    The declaration is the only selector; no component or model name may
+    choose this path.
+    """
+    if str(_dim.value_of(_flag(d, "causal", 0))).strip() == "1":
+        return _causal_context_sum(_s_query(d), cap=d["s_live"], ratio=1)
+    return _s_query(d) * d["s_live"]
+
+
 register_op(OpSpec("step_kv",
     couples_on=(),
     # The KV stream it marks, as `sliding_window_kv` takes one: the MQA
@@ -3676,16 +3702,19 @@ register_op(OpSpec("step_kv",
     shape_kind="preserve",
     kv_positions_per_query_fn=lambda d: d["s_live"],
     kv_storage_positions_per_query_fn=lambda d: Integer(0),
-    # Every query of the step reads every live row: no causal mask among
-    # them (`get_dspark_topk_idxs` lists the whole block for each query).
-    kv_pairs_per_step_fn=lambda d: _s_query(d) * d["s_live"],
+    # Every query reads every live row by default; `causal: "1"` says the
+    # block's own rows are masked triangularly (`_step_kv_pairs`).
+    kv_pairs_per_step_fn=_step_kv_pairs,
     kv_stream_marker=True,
     kv_block_anchor=False,
-    formula="kv_live = kv  (this step's s_live rows; read, never cached)",
+    formula="kv_live = kv  (this step's s_live rows; read, never cached; "
+            "causal: \"1\" scores Σ_q Min(q, s_live) live pairs)",
     description="Live KV marker: this step's own keys, read by the step and "
                 "never written to a cache. Zero-cost; carries an s_live read "
-                "and no storage.",
+                "and no storage. Default pair law is rectangular; declare "
+                "`causal: \"1\"` when the live block is causally masked.",
     required_dims=("s_live",),
+    call_site_dims_contract=_step_kv_dims,
 ))
 
 # The union of two KV streams, on the SEQUENCE axis.

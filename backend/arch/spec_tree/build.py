@@ -1363,7 +1363,9 @@ class _StreamTable:
     def mapped(self, meta, owner, name, value: LayerMap,
                layers: List[int]) -> Dict[int, StreamAt]:
         """`{map: …}`: a source for exactly the layers the declaration
-        selects — written per layer, or a config list aligned with them."""
+        selects — written per layer, or a config list aligned with them.
+        With `stack:`, each config entry is a source layer of that other
+        stack, not of the reading stack."""
         where = self.where(meta.layer_path, meta.assignment_index)
         if isinstance(value.map, str):
             listed = config_path_value(value.map[len("config."):],
@@ -1376,8 +1378,15 @@ class _StreamTable:
                     f"is {listed!r}, not a list of {len(layers)} layer "
                     f"numbers, one per selected layer ({_spans(layers)})",
                     fix=self.writers_fix(owner, name), meta=meta)
-            return {layer: (owner, at) for layer, at in zip(
-                layers, listed, strict=True)}
+            if value.stack is None:
+                return {layer: (owner, at) for layer, at in zip(
+                    layers, listed, strict=True)}
+            return {
+                layer: self.point(
+                    meta, owner, name,
+                    StreamLayerRef(stack=value.stack, layer=str(at)))
+                for layer, at in zip(layers, listed, strict=True)
+            }
         out = {self.number(meta, name, reader): self.point(
                    meta, owner, name, source)
                for reader, source in value.map.items()}
