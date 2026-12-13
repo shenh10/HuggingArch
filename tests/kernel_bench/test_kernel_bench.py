@@ -6869,8 +6869,10 @@ class TestSweepReportsWhatItCannotPlan:
         for degree in (1, 2, 8):
             par = (ParallelConfig() if degree == 1 else
                    ParallelConfig(tp_attention=degree, tp_dense_ffn=degree))
+            # vLLM bills the fused all-reduce only in decode; prefill keeps
+            # the collective and the norm as separate launches.
             jobs, _ = build_jobs(avg_output_tokens=0, model_id="Qwen/Qwen3-8B", batch_size=2,
-                                 seq_len=1024, phase="prefill", parallel=par)
+                                 seq_len=1024, phase="decode", parallel=par)
             cells[degree] = [j for j in jobs
                              if j["signature"] == "allreduce_fused_rmsnorm"]
         # tp=1 has no collective at all.
