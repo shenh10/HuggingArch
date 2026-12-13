@@ -88,17 +88,17 @@ _FUSED_AT_LEAST = {
          "flash_attention fused_add_rmsnorm fused_qk_rope silu_and_mul"),
         ("XiaomiMiMo__MiMo-V2-Flash",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial "
-         "merged_column_parallel_linear moe_fused_gate "
+         "merged_column_parallel_linear moe_topk_sigmoid "
          "qkv_parallel_linear silu_and_mul"),
         ("XiaomiMiMo__MiMo-V2.5-Pro",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         # Its audio encoder's separate q/k/v projections were the
         # qkv_parallel_linear; the encoder runs in the encode walk, not the
         # step this graph draws.
         ("XiaomiMiMo__MiMo-V2.5",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         ("deepseek-ai__DeepSeek-V2-Lite",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial_q "
          "merged_column_parallel_linear silu_and_mul"),
@@ -160,24 +160,24 @@ _FUSED_AT_LEAST = {
          "merged_column_parallel_linear qkv_parallel_linear silu_and_mul"),
         ("moonshotai__Kimi-K2-Base",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial_q "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         ("moonshotai__Kimi-K2-Instruct",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial_q "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         ("moonshotai__Kimi-K2.5",
          "flash_attention fused_add_rmsnorm fused_qk_rope_partial_q "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         # Its vision blocks' residual norms were the fused_add_rmsnorm; the
         # tower runs in the encode walk, not the step this graph draws. No
         # fused_qk_rope_partial_q: K3's MLA layers are NoPE (60d646b2f —
         # neither framework rotates them), so there is no rotary to fuse.
         ("moonshotai__Kimi-K3",
-         "flash_attention merged_column_parallel_linear moe_fused_gate "
+         "flash_attention merged_column_parallel_linear moe_topk_sigmoid "
          "qkv_parallel_linear situ_and_mul"),
         # No fused_qk_rope: Nemotron-H attention applies no rotary embedding.
         ("nvidia__NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
          "flash_attention fused_add_rmsnorm "
-         "moe_fused_gate qkv_parallel_linear"),
+         "moe_topk_sigmoid qkv_parallel_linear"),
         ("openai__gpt-oss-20b",
          "flash_attention fused_add_rmsnorm fused_qk_rope "
          "qkv_parallel_linear silu_and_mul"),
@@ -186,10 +186,10 @@ _FUSED_AT_LEAST = {
          "merged_column_parallel_linear silu_and_mul"),
         ("zai-org__GLM-5.1",
          "flash_dsa fused_add_rmsnorm fused_qk_rope "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
         ("zai-org__GLM-5.2",
          "flash_dsa fused_add_rmsnorm fused_qk_rope "
-         "merged_column_parallel_linear moe_fused_gate silu_and_mul"),
+         "merged_column_parallel_linear moe_topk_sigmoid silu_and_mul"),
     )
 }
 

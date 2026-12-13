@@ -100,7 +100,23 @@ def specialize_block(
                     f"does not bind and the component declares no "
                     f"default for. Bind `{pn}:` in the call's `params:`.")
             op = full_bindings[pn]
-        new_nodes[nname] = gn.model_copy(update={"op": op})
+        update: Dict[str, Any] = {"op": op}
+        if gn.params:
+            new_params: Dict[str, Any] = {}
+            for pk, pv in gn.params.items():
+                if isinstance(pv, str) and pv.startswith("<") and pv.endswith(">"):
+                    pn = pv[1:-1]
+                    if pn not in full_bindings:
+                        raise ValueError(
+                            f"block {label!r}: component {template!r} node "
+                            f"{nname!r} forwards parameter <{pn}> via "
+                            f"`params.{pk}`, which the caller does not bind "
+                            f"and the component declares no default for. "
+                            f"Bind `{pn}:` in the call's `params:`.")
+                    pv = full_bindings[pn]
+                new_params[pk] = pv
+            update["params"] = new_params
+        new_nodes[nname] = gn.model_copy(update=update)
 
     synth_param_configs: Dict[str, Tuple[Tuple[str, ...], Tuple[str, ...]]] = dict(
         template_graph.synth_param_configs or {})

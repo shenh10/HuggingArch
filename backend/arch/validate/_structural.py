@@ -17,6 +17,7 @@ from dataclasses import replace
 from ._ablation import AblationLever
 from ._finding import Finding
 from backend.arch.eval.projection import project_blocks
+from backend.arch.ops import declaration_is_gemm, resolve_op_declaration
 from backend.arch.spec_tree import iter_blocks
 from backend.arch.structural import check, locate_layer_forward
 from backend.hf.forward_source import auto_model_class, describe_forward_source
@@ -302,3 +303,112 @@ def _run_structural_checks(model_id: str, resolved) -> list:
     warnings_out += _low_role_coverage_warnings(resolved, templates)
     warnings_out += _dead_end_warnings(resolved, templates)
     return _dedupe_branch_warnings(warnings_out, templates)
+
+
+def _is_weighted_projection(op: str, custom_ops) -> bool:
+    """Whether `op` is a weight-owning projection (a linear / GEMM map that
+    stores its own weight tensor, such as `linear`, `linear_param`,
+    `per_head_linear`, or a linear-map custom op).
+
+    Excludes parameterless functional forms (`linear_external_weight`) and
+    bare stored identity sources (`parameter_vector` / `parameter_tensor`,
+    which `_unread_parameters.py` already gates via
+    `stored_without_graph_reader`).
+    """
+    resolved = resolve_op_declaration(op, custom_ops)
+    if resolved is None:
+        return False
+    decl = resolved.spec
+    if not declaration_is_gemm(decl):
+        return False
+    if resolved.is_custom:
+        return bool(decl.weight_shape or str(decl.params or "0").strip() != "0")
+    return bool(decl.weight_shape or decl.tensors)
+
+
+def _graph_dead_end_names(bg, declared_outs: set) -> list:
+    """Node names in `bg.graph` with no consumer inside `bg`, not in
+    `declared_outs`, not in `secondary_outputs`, and not in `stream_out`."""
+    consumed: set = set()
+    for n in bg.graph.values():
+        for src in n.source_names:
+            consumed.add(src)
+            if "." in src:
+                head, _, _ = src.rpartition(".")
+                if head in bg.graph:
+                    consumed.add(head)
+    outs = set(declared_outs)
+    if bg.secondary_outputs:
+        outs |= set(bg.secondary_outputs.values())
+    stream_targets = set((bg.stream_out or {}).values())
+    return [
+        nname for nname in bg.graph
+        if nname not in consumed
+        and nname not in outs
+        and nname not in stream_targets
+    ]
+
+
+def run_dead_end_projection_check(resolved) -> list:
+    """Publish-gate check: a weight-owning projection node computed inside a
+    component or backbone block template whose output is never consumed
+    (neither by a sibling, nor listed in `outputs:` / `secondary_outputs:` /
+    `stream_out:`, nor marked `boundary_role: output_head`) is a hard error.
+
+    Catches disconnected branches like an unwired relative-position projection
+    (`wr_du` / `rel_logits_proj`) or unwired attention-sink projection
+    (`attn_sink_proj`) whose weights still match the checkpoint byte sum so
+    weight anchors alone would pass.
+    """
+    spec = resolved.spec
+    custom_ops = spec.custom_ops or {}
+    findings: list = []
+    seen: set = set()
+    block_outputs = {
+        meta.template_name: set(meta.outputs)
+        for meta in iter_blocks(resolved)
+    }
+
+    def _inspect(gname: str, bg, declared_outs: set) -> None:
+        if gname in seen:
+            return
+        seen.add(gname)
+        for nname in _graph_dead_end_names(bg, declared_outs):
+            node = bg.graph[nname]
+            if node.boundary_role == "output_head":
+                continue
+            if not _is_weighted_projection(node.op, custom_ops):
+                continue
+            findings.append(Finding(
+                kind="dead_end_weighted_projection",
+                template=gname,
+                node=nname,
+                op=node.op,
+                detail=(
+                    f"weighted projection {nname!r} (`{node.op}`) in "
+                    f"{gname!r} is computed but has no consumer (not used by "
+                    "any sibling, not in `outputs:` / `secondary_outputs:`, "
+                    "and not bound by `stream_out:`). Wire its output into "
+                    "the compute graph as forward() does (or mark a genuine "
+                    "side logit head with `boundary_role: output_head`)."
+                ),
+                lever=AblationLever.STRUCTURAL,
+            ))
+
+    # Backbone block templates (same scope as `_dead_end_warnings`, excluding
+    # auxiliary stacks like MTP side heads).
+    for tmpl in _collect_templates(resolved):
+        try:
+            block = spec.get_block(tmpl)
+        except KeyError:
+            continue
+        outs = block_outputs.get(tmpl)
+        if outs is None:
+            outs = set(block.outputs or ())
+        _inspect(tmpl, block, outs)
+
+    # Every component pulled into this spec (attention, FFN, router, etc.).
+    for cname, comp in (spec.components or {}).items():
+        _inspect(cname, comp, set(comp.outputs or ()))
+
+    return findings

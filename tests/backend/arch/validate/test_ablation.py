@@ -382,6 +382,7 @@ class TestFindingLeverTaggingAndAblation(unittest.TestCase):
                 rotary_position_errors=[],
                 attention_mask_errors=[],
                 unread_parameter_errors=[],
+                dead_end_projection_errors=[],
                 param_config_errors=[],
                 packing_errors=[],
                 analysable_errors=[],

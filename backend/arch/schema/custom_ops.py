@@ -1,7 +1,8 @@
 """CustomOpSpec — agent-authored novel primitive ops declared in spec YAML."""
 from __future__ import annotations
 
-from typing import Annotated, Any, Dict, List, Mapping, Optional, Tuple
+import re
+from typing import Annotated, Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
 
 from pydantic import (AfterValidator, BaseModel, Field,
                       SerializerFunctionWrapHandler, TypeAdapter,
@@ -416,6 +417,80 @@ class CustomOpSpec(BaseModel):
         Used by ArchSpec validation to check call-site `in:` length.
         """
         return len(self.signature)
+
+    def declared_param_names(self) -> FrozenSet[str]:
+        """Every dim parameter name this custom op's own declaration reads:
+        identifiers occurring in `flops`, `params`, `signature`,
+        `weight_shape`, `out_key`, and `secondary_outputs` (function calls
+        like `Min(...)` excluded).
+
+        Call-site `dims:` keys on a custom-op node must belong to this set so
+        a mistyped or leftover ghost key (e.g. `d_model: n_heads` when the op
+        declares `H`) is rejected at load rather than silently masked by
+        positional arrival binding in `eval/flops.py`.
+        """
+        expr_name = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*(\()?")
+        names: set[str] = set()
+
+        def _collect(text: Any) -> None:
+            if text is None:
+                return
+            for match in expr_name.finditer(str(text)):
+                if not match.group(2):
+                    names.add(match.group(1))
+
+        _collect(self.flops)
+        _collect(self.params)
+        for shape in (self.signature or {}).values():
+            for axis in shape:
+                if isinstance(axis, str):
+                    _collect(axis)
+        for axis in (self.weight_shape or ()):
+            if isinstance(axis, str):
+                _collect(axis)
+        if self.out_key:
+            _collect(self.out_key)
+        for shape in (self.secondary_outputs or {}).values():
+            for axis in shape:
+                if isinstance(axis, str):
+                    _collect(axis)
+        for decl in (self.axis_use or {}).values():
+            if decl.category == "window" and decl.param:
+                _collect(decl.param)
+        return frozenset(names)
+
+
+def check_custom_op_callsite_dims(
+    op_name: str,
+    cop: CustomOpSpec,
+    dims: Optional[Mapping[str, Any]],
+    *,
+    dim: Optional[Any] = None,
+    where: str,
+) -> None:
+    """Reject undeclared ghost keys in a custom-op call site's `dims:` / `dim:`.
+
+    A custom op only reads the parameter names its own declaration mentions
+    (`cop.declared_param_names()`). Binding any other key (such as
+    `d_model: n_heads` on an op whose signature/flops declare `H`) is dead
+    or mistyped configuration that positional FLOPs binding would silently
+    mask.
+    """
+    provided = set((dims or {}).keys())
+    if dim is not None:
+        provided.add("dim")
+    if not provided:
+        return
+    allowed = cop.declared_param_names()
+    ghost = sorted(provided - allowed)
+    if ghost:
+        raise ValueError(
+            f"{where} calls custom_op {op_name!r} with undeclared dim "
+            f"key(s) {ghost}; {op_name!r} only declares parameters "
+            f"{sorted(allowed)}. Remove the unused key(s) or bind the "
+            f"parameter name declared in the custom_op's signature / "
+            f"flops / params / weight_shape / out_key."
+        )
 
 
 def _validate_custom_ops_ownership(

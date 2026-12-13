@@ -3,7 +3,8 @@
 # Same novel structure as inkling_local_attention (GQA + QK-norm + KV
 # short-convs + learned relative-position branch) but FULL attention (no
 # window) and num_key_value_heads (n_kv_heads=8 → kv dim 1024). The rel-branch
-# param bank is d_rel_logits*d_rel_proj here (rel_logits_proj.proj is [16,1024]).
+# param bank is [d_rel_logits, d_rel_proj] on disk (stored transposed relative
+# to linear_param's [out, in], declared via `stored_axes: [1, 0]`).
 role: attention
 description: "Inkling global attention: full GQA + QK-norm + KV short-conv + learned relative-position branch."
 cache:
@@ -22,10 +23,13 @@ graph:
   v_split_heads:   { op: head_split, in: v_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
   q_norm:          { op: rmsnorm, in: q_split_heads, dim: d_head, weight_axes: [{ replicated: true }] }
   k_norm:          { op: rmsnorm, in: k_split_heads, dim: d_head, weight_axes: [{ replicated: true }] }
-  wr_du:                 { op: linear, in: x, dims: { in: d_model, out: d_rel_proj }, weight_axes: [{ replicated: true }, { replicated: true }] }
-  rel_logits_proj.proj:  { op: parameter_vector, dim: "d_rel_logits * d_rel_proj", weight_axes: [{ replicated: true }] }
+  wr_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_rel_logits" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_split_heads: { op: head_split, in: wr_du, dims: { n_heads: n_heads, d_head: d_rel_logits } }
+  rel_logits_proj: { op: linear_param, module: "rel_logits_proj.proj", in: rel_split_heads, dims: { in: d_rel_logits, out: d_rel_proj }, stored_axes: [1, 0], weight_axes: [{ replicated: true }, { replicated: true }] }
+  rel_bias:        { op: relative_distance_bias, in: rel_logits_proj, dims: { n_heads: n_heads, in: d_rel_proj, s_attend: s_kv } }
   qk_score:        { op: attention_score, in: [q_norm, k_norm], dims: { n_heads: n_heads, d_head: d_head } }
-  softmax:         { op: softmax, in: qk_score, dims: { n_heads: n_heads } }
+  qk_biased:       { op: add, in: [qk_score, rel_bias], dim: s_kv }
+  softmax:         { op: softmax, in: qk_biased, dims: { n_heads: n_heads } }
   attn_apply:      { op: attention_apply, in: [softmax, v_split_heads], dims: { n_heads: n_heads, d_head: d_head } }
   o_merge_heads:   { op: head_merge, in: attn_apply, dims: { n_heads: n_heads, d_head: d_head } }
   wo_ud:           { op: linear, in: o_merge_heads, dims: { in: "n_heads * d_head", out: d_model }, weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }] }

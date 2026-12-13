@@ -2478,7 +2478,8 @@ class SpecTreeWalker:
                     if only_node.inner_modules:
                         sub_graph = self._apply_inner_modules(
                             sub_graph, only_node.inner_modules)
-                    sub_frame = self._build_frame(sub_graph, only_node)
+                    sub_frame = self._build_frame(
+                        sub_graph, only_node, params_stack)
                     self._build_ir_subgraph(
                         sub_graph,
                         parent_prefix=parent_prefix,
@@ -2627,7 +2628,8 @@ class SpecTreeWalker:
             declaration=declaration,
             local_formula=node.formula,
             call_params=tuple(sorted(
-                (str(k), str(v)) for k, v in (node.params or {}).items())),
+                (str(k), self._resolve_op(str(v), params_stack))
+                for k, v in (node.params or {}).items())),
             role=node_role,
             template=template,
             stack_name=stack_name,
@@ -2898,7 +2900,7 @@ class SpecTreeWalker:
         # Read off the SAME graph object the walk recurses into, so the
         # declared output and the emitted children cannot come from two
         # different copies of the component.
-        sub_frame = self._build_frame(sub_graph, node)
+        sub_frame = self._build_frame(sub_graph, node, params_stack)
 
         # Push dim overrides from this call site.
         new_dims = dict(self._dims_stack[-1])
@@ -3026,16 +3028,22 @@ class SpecTreeWalker:
                 return params_stack[-1][pname]
         return op
 
-    def _build_frame(self, sub_graph, calling_node) -> Dict[str, str]:
+    def _build_frame(self, sub_graph, calling_node,
+                     params_stack: Optional[List[Dict[str, str]]] = None
+                     ) -> Dict[str, str]:
         """Push a params frame for component invocation: defaults first,
-        then caller bindings overlay. Same semantics as engine and
+        then caller bindings overlay (resolving forwarded `<param>` slots
+        against the caller's active frame). Same semantics as engine and
         _node_build."""
         frame: Dict[str, str] = {}
         for pname, pspec in (sub_graph.params or {}).items():
             if pspec.default is not None:
                 frame[pname] = pspec.default
         for pname, pval in (calling_node.params or {}).items():
-            frame[pname] = str(pval)
+            val = str(pval)
+            if params_stack:
+                val = self._resolve_op(val, params_stack)
+            frame[pname] = val
         return frame
 
     def _apply_inner_modules(self, graph, overrides: Dict[str, Optional[str]]):

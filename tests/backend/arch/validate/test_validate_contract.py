@@ -579,6 +579,7 @@ class TestCheckerCrashIsAFinding(unittest.TestCase):
             rotary_position_errors: ClassVar[list] = []
             attention_mask_errors: ClassVar[list] = []
             unread_parameter_errors: ClassVar[list] = []
+            dead_end_projection_errors: ClassVar[list] = []
 
         for name, value in buckets.items():
             setattr(Checks, name, value)

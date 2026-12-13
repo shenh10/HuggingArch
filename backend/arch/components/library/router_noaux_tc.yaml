@@ -9,6 +9,7 @@
 #   scores = logits.sigmoid()                     # element-wise
 #   biased = scores + e_score_correction_bias     # n_experts-vector parameter
 #   # group routing — degenerates to identity when n_expert_groups = 1
+#   if n_expert_groups > n_groups_active:
 #   group_scores = biased.view(n_expert_groups, -1).topk(2)[0].sum(-1)   # [n_expert_groups]
 #                                       ^^^ paper constant, NOT config-driven
 #   group_idx    = topk(group_scores, n_groups_active)         # [n_groups_active]
@@ -37,8 +38,11 @@
 # Required dims: d_model, n_route_targets, n_expert_groups (config.n_group),
 # n_groups_active (config.topk_group).
 # Optional dims: n_experts_active.
-# When n_expert_groups = 1, group_top2_sum / group_topk / group_mask_apply survive in
-# the graph but their FLOPs collapse to small constants.
+# The three group-routing steps are `when: "n_expert_groups - n_groups_active"`
+# (matching `router_softmax_topk.yaml`), so they exist exactly when some
+# groups are masked out; when all groups are active (e.g. n_expert_groups == 1),
+# `group_mask` hands `scores_biased` straight on to `topk_indices` and the
+# group steps are not built.
 
 role: router
 description: "Aux-loss-free top-K router: sigmoid + e_score_correction_bias + grouped top-n_groups_active-of-n_expert_groups + token-level top-K + gather + norm + scale. DSv3, Kimi-K2/K2.5, MiMo-V2, Moonlight, GLM-MoE-DSA."
@@ -55,11 +59,11 @@ graph:
   scores_biased:             { op: add, in: [sigmoid, e_score_correction_bias], dim: n_route_targets }
 
   # Grouped top-n_groups_active selection over n_expert_groups groups (n_route_targets / n_expert_groups experts each).
-  # When n_expert_groups = 1 these reduce to trivial identity but stay as graph nodes
-  # so the diagram matches the forward source.
-  group_top2_sum: { op: group_top2_sum, in: scores_biased, dims: { in: n_route_targets, n_expert_groups: n_expert_groups } }
-  group_topk:     { op: topk,           in: group_top2_sum, dims: { in: n_expert_groups, k: n_groups_active } }
-  group_mask:     { op: group_mask_apply, in: [scores_biased, group_topk], dims: { in: n_route_targets, n_groups_active: n_groups_active } }
+  # Present only when some groups are actually masked out (n_expert_groups > n_groups_active);
+  # when all groups are kept (e.g. n_expert_groups == 1), bypassed straight to topk_indices.
+  group_top2_sum: { op: group_top2_sum, in: scores_biased, dims: { in: n_route_targets, n_expert_groups: n_expert_groups }, when: "n_expert_groups - n_groups_active" }
+  group_topk:     { op: topk,           in: group_top2_sum, dims: { in: n_expert_groups, k: n_groups_active }, when: "n_expert_groups - n_groups_active" }
+  group_mask:     { op: group_mask_apply, in: [scores_biased, group_topk], dims: { in: n_route_targets, n_groups_active: n_groups_active }, when: "n_expert_groups - n_groups_active" }
 
   # Token-level top-K over masked scores, then gather original sigmoid
   # scores at the chosen indices, normalize, and scale.

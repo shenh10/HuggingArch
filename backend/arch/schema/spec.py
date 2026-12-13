@@ -16,7 +16,8 @@ from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.ops_base import ProcessorStep, ShapeKind
 from backend.arch.quant_schemes import QUANT_SCHEMES
 from .custom_ops import (CustomOpSpec, CustomOpsTable,
-                          resolve_op_declaration)
+                         check_custom_op_callsite_dims,
+                         resolve_op_declaration)
 from .guards import (_check_quant_suffix_in_arch_spec,
                      _check_weight_dim_geometry)
 from .graph import BlockGraph, resolve_block_input_ports
@@ -1078,6 +1079,10 @@ class ArchSpec(BaseModel):
                             f"({list(cop.signature.keys())}). Either fix the "
                             f"node's `in:` list or update the op's `signature`."
                         )
+                    check_custom_op_callsite_dims(
+                        node.op, cop, node.dims, dim=node.dim,
+                        where=f"Node {node_name!r} in {graph_name!r}",
+                    )
 
                     # Custom-op port reference check. After arity passes,
                     # walk node.inputs for any `<head>.<port>` form and
@@ -1086,6 +1091,19 @@ class ArchSpec(BaseModel):
                     # `splitter.podt` against custom-op `splitter`
                     # whose ports are `pre / post / comb`.
                     # see post-arity port walk below
+
+            # Model-level `op:` layers invoking a custom_op get the same
+            # ghost-dim check.
+            for _path, layer in self.layer_paths():
+                if not layer.op:
+                    continue
+                resolved = resolve_op_declaration(layer.op, self.custom_ops)
+                if resolved is None or not resolved.is_custom:
+                    continue
+                check_custom_op_callsite_dims(
+                    layer.op, resolved.spec, layer.dims, dim=layer.dim,
+                    where=f"Model layer {layer.name!r}",
+                )
 
             # Cross-graph port-reference walk: every `<head>.<port>` ref
             # whose head node uses a custom_op must name a real port in

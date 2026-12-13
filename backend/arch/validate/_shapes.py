@@ -15,7 +15,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 
-from backend.arch.eval.dim import value_of
+from backend.arch.eval.dim import same_law, value_of
 from backend.arch.shape_node import ShapeProbe, _Ref
 
 from ._finding import Finding
@@ -208,6 +208,7 @@ def _run_shape_consistency_check(resolved, block_results) -> list:
     for tmpl_name, _count, br in block_results:
         for nr in br.nodes:
             _check_node(nr, parent=tmpl_name, issues=issues)
+        _check_overlapping_slices(br.nodes, parent=tmpl_name, issues=issues)
     return issues
 
 
@@ -305,3 +306,99 @@ def run_dim_map_consistency_check(resolved, block_results) -> list:
         ) for e in edge_consistency_errors(
             op_spec, node, ins, len(out), op_name=nr.op))
     return issues
+
+
+def _resolved_slice_interval(nr):
+    """Return `(src, norm_axis, has_explicit_start, start_val, stop_val, width)`
+    for a `slice` NodeReport, or None if the node's input / shape is
+    unavailable."""
+    ir = nr.ir_node
+    if ir is None or not ir.inputs:
+        return None
+    shapes = _input_shapes_of(nr)
+    if not shapes or not shapes[0]:
+        return None
+    in_shape = shapes[0]
+    rank = len(in_shape)
+    ax = -1 if ir.axis is None else int(ir.axis)
+    ax = ax + rank if ax < 0 else ax
+    if not 0 <= ax < rank:
+        return None
+    dims = ir.dims or {}
+    has_start = dims.get("start") is not None
+    start = value_of(dims["start"]) if has_start else 0
+    in_extent = value_of(in_shape[ax])
+    if "out" in dims:
+        width = value_of(dims["out"])
+    elif has_start:
+        width = in_extent - start
+    elif nr.shape_out and ax < len(nr.shape_out):
+        width = value_of(nr.shape_out[ax])
+    else:
+        return None
+    stop = start + width
+    return (ir.inputs[0], ax, has_start, start, stop, width)
+
+
+def _check_overlapping_slices(nodes, parent, issues) -> None:
+    """Detect sibling `slice` nodes reading the same producer along the same
+    normalized axis with completely identical `[start, start + out)` intervals.
+
+    A common spec bug when splitting a fused projection (e.g. `gate_up_proj`
+    or a 3-row query bank) is declaring `start:` on one slice or repeating an
+    offset while leaving another slice at default `start = 0` or the same
+    offset, causing both branches to read the exact same sub-tensor.
+
+    To stay false-positive-free on legacy un-offset components that predate
+    explicit `start:` annotations (which omit `start` on every sibling slice
+    and rely on layout-level segment tiling), this check enforces non-overlap
+    whenever at least one slice in the colliding pair declares an explicit
+    `start`, OR when `start` is omitted on a pair that shares an explicit
+    `start = 0` / same-offset sibling. Purely un-offset legacy groups where no
+    sibling in the `(producer, axis)` group declares `start` at all are left
+    for the dedicated corpus-wide offset migration.
+    """
+    by_src_axis: dict = {}
+    for nr in nodes or ():
+        path = f"{parent}.{nr.name}" if parent else nr.name
+        if nr.is_component or not nr.op:
+            _check_overlapping_slices(nr.children or (), path, issues)
+            continue
+        if nr.op != "slice":
+            continue
+        info = _resolved_slice_interval(nr)
+        if info is None:
+            continue
+        src, ax, has_start, start, stop, width = info
+        by_src_axis.setdefault((src, ax), []).append(
+            (nr, has_start, start, stop, width)
+        )
+
+    for (src, ax), group in by_src_axis.items():
+        if len(group) < 2:
+            continue
+        if not any(has_start for _nr, has_start, _s, _e, _w in group):
+            continue
+        for i in range(len(group)):
+            nr_a, hs_a, start_a, stop_a, width_a = group[i]
+            for j in range(i + 1, len(group)):
+                nr_b, hs_b, start_b, stop_b, _width_b = group[j]
+                if nr_a.name == nr_b.name:
+                    continue
+                if same_law(start_a, start_b) and same_law(stop_a, stop_b):
+                    issues.append(Finding(
+                        kind="overlapping_slice",
+                        template=parent,
+                        node=f"{nr_a.name}, {nr_b.name}",
+                        op="slice",
+                        axis=ax,
+                        detail=(
+                            f"sibling slices {nr_a.name!r} and {nr_b.name!r} "
+                            f"both read {src!r} on axis {ax} over the exact "
+                            f"same interval [{start_a}, {stop_a}) "
+                            f"(width={width_a}; explicit start: "
+                            f"{nr_a.name}={hs_a}, {nr_b.name}={hs_b}). "
+                            "Declare distinct `start:` offsets on each slice "
+                            "so the branches read disjoint sub-tensors."
+                        ),
+                    ))

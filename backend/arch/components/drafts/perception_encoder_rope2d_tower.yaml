@@ -47,7 +47,8 @@ graph:
     dim: d_vis_model
     formula: "y[b, i, :] = conv1(x)[b, i, :] + posemb[i, :]   (i = patch slot in raster order; vision_encoder.py:491-493)"
   vision_model.ln_pre:                 { op: layernorm, in: vision_model.add_pe, dim: d_vis_model, weight_axes: [{ replicated: true }] }
-  vision_model.transformer.resblocks:  { op: perception_encoder_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block, params: { attn: vit_fused_qkv_rope2d_attention } }
+  # `vision_config.hidden_act` is `quick_gelu` (inference/vision_encoder.py:193, :301).
+  vision_model.transformer.resblocks:  { op: perception_encoder_block, in: vision_model.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block, params: { attn: vit_fused_qkv_rope2d_attention, act: quick_gelu } }
   # Two 3x3 stride-2 convs over the patch grid (vision_encoder.py:464-472,
   # run at model.py:2377-2378): 52x52 -> 26x26 -> 13x13 = the 169 rows an
   # image occupies in the prompt (config.image_token_len).

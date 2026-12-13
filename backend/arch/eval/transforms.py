@@ -2251,8 +2251,13 @@ def _read_stream_declarations(resolved: Any, template: str,
                     and op.endswith(">")):
                 op = frame.get(op[1:-1])
             if op:
-                pending.append((op, {k: str(v)
-                                     for k, v in (node.params or {}).items()}))
+                forwarded = {}
+                for k, v in (node.params or {}).items():
+                    sv = str(v)
+                    if sv.startswith("<") and sv.endswith(">"):
+                        sv = frame.get(sv[1:-1], sv)
+                    forwarded[k] = sv
+                pending.append((op, forwarded))
     return out
 
 

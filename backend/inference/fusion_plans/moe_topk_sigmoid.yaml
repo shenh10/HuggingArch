@@ -13,9 +13,12 @@
 #   w       = w * routed_scaling_factor   # absent where the model has none
 #
 # This is `moe_fused_gate` without the expert-group stage: the grouped plan
-# requires `group_top2_sum` / `group_topk` / `group_mask_apply`, which only
-# `router_noaux_tc` writes (Hy4 keeps its degenerate n_group = 1 nodes and
-# matches that larger plan first).
+# requires `group_top2_sum` / `group_topk` / `group_mask_apply`, which
+# `router_noaux_tc` / `router_noaux_tc_expert_bias` emit only when
+# `n_expert_groups > n_groups_active`. When all groups are active
+# (`n_expert_groups == n_groups_active`, e.g. `n_group = 1` on MiMo-V2,
+# Kimi-K2/K3, Nemotron-3, GLM-4.5/5, Hy4), those group steps are pruned and
+# the router lands on this ungrouped kernel directly.
 #
 #   vLLM (audited at v0.32.0): `FusedTopKBiasRouter` (fused_moe/router/
 #     router_factory.py:229; a grouped request with one group and the

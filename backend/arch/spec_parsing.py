@@ -30,8 +30,10 @@ from backend.arch.schema import (
     GraphNode,
     ModelLayer,
     ParamSpec,
+    check_custom_op_callsite_dims,
     parse_custom_ops,
     reject_retired_graph_node_naming,
+    resolve_op_declaration,
 )
 
 
@@ -381,6 +383,15 @@ def parse_component_source(
         else raw
     )
     graph = _parse_block_graph(block_raw, identity=identity, _shell_checked=True)
+    if custom_ops:
+        for node_name, node in graph.graph.items():
+            resolved = resolve_op_declaration(node.op, custom_ops)
+            if resolved is None or not resolved.is_custom:
+                continue
+            check_custom_op_callsite_dims(
+                node.op, resolved.spec, node.dims, dim=node.dim,
+                where=f"Node {node_name!r} in component {identity!r}",
+            )
     if claims_root is not None:
         graph = _attach_claims(graph, identity, claims_root)
     return ComponentDocument(name=identity, graph=graph, custom_ops=custom_ops)

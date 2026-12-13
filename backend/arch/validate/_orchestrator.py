@@ -29,7 +29,7 @@ from ._matching import (
     match_checkpoint_to_hf,
 )
 from ._shapes import _run_shape_consistency_check, run_dim_map_consistency_check
-from ._structural import _run_structural_checks
+from ._structural import _run_structural_checks, run_dead_end_projection_check
 from ._cache_writes import run_cache_write_check
 from ._model_card import run_model_card_check
 from ._reuse import run_reuse_check
@@ -566,6 +566,14 @@ class _Checks:
             "unread-parameter check", run_unread_parameter_check,
             model_result.analysis)
 
+        # A weight-owning projection node computed inside a component or
+        # backbone block template with no consumer (e.g. unwired `wr_du` or
+        # `attn_sink_proj`) is a disconnected branch that byte totals cannot
+        # catch. Gates under the `structural` lever. See _structural.py.
+        self.dead_end_projection_errors = self._run(
+            "dead-end projection check", run_dead_end_projection_check,
+            resolved)
+
         # Every tensor name the spec stores is a header name: the other
         # direction of the name join the coverage gate reads. See
         # _checkpoint_names.py.
@@ -668,6 +676,7 @@ def _gating_errors(checks, hf_data, model_result, unmatched_hf_list,
         errors.extend(_finding_text(w) for w in checks.rotary_position_errors)
         errors.extend(_finding_text(w) for w in checks.attention_mask_errors)
         errors.extend(_finding_text(w) for w in checks.unread_parameter_errors)
+        errors.extend(_finding_text(w) for w in checks.dead_end_projection_errors)
     if not off("packing"):
         errors.extend(_finding_text(w) for w in checks.packing_errors)
     if not off("weight"):
@@ -796,6 +805,7 @@ def _ablate_warnings(checks, weight_fields, off):
         checks.rotary_position_errors = []
         checks.attention_mask_errors = []
         checks.unread_parameter_errors = []
+        checks.dead_end_projection_errors = []
     if off("schedule"):
         checks.param_config_errors = []
     if off("packing"):

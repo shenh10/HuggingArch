@@ -1445,8 +1445,10 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
         (the optional last step absent), Qwen3's softmax router in both
         frameworks, LongCat's biased softmax router in vLLM only and with its
         routed scale left a launch of its own, and DeepSeek-V4's sqrt-softplus
-        and hash routers. Hy4 keeps its degenerate group nodes and the
-        grouped kernel."""
+        and hash routers. Hy4 (`n_group = topk_group = 1`) prunes its
+        no-op group nodes via `router_noaux_tc`'s `when:` guard and lands
+        on `moe_topk_sigmoid` too, while DeepSeek-V3 (`n_group = 8,
+        topk_group = 4`) keeps `moe_fused_gate`."""
         deployment = ServingDeployment.at(activation_dtype="BF16")
 
         def routers(name, framework):
@@ -1475,9 +1477,14 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 {op for op, _ in routers("deepseek-ai__DeepSeek-V4-Flash",
                                          framework)},
                 {"moe_topk_sqrtsoftplus", "moe_topk_hash_sqrtsoftplus"})
-            self.assertEqual({op for op, _ in routers("tencent__Hy4-preview",
-                                                      framework)},
-                             {"moe_fused_gate"})
+            self.assertEqual(
+                routers("tencent__Hy4-preview", framework),
+                {("moe_topk_sigmoid",
+                  tuple(sorted((*sigmoid, "scale_const"))))})
+            self.assertEqual(
+                {op for op, _ in routers("deepseek-ai__DeepSeek-V3",
+                                         framework)},
+                {"moe_fused_gate"})
         self.assertEqual(
             routers("meituan-longcat__LongCat-Flash-Omni", "vllm"),
             {("moe_topk_softmax_bias",

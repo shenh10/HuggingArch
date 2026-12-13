@@ -13,6 +13,8 @@
 # Required dims: d_model, n_route_targets, n_expert_groups (config.n_group),
 # n_groups_active (config.topk_group).
 # Optional dims: n_experts_active.
+# Grouped routing steps are `when: "n_expert_groups - n_groups_active"`,
+# matching `router_noaux_tc.yaml` and `router_softmax_topk.yaml`.
 
 role: router
 description: "Aux-loss-free top-K router with `gate.expert_bias` (Bailing/Ling). Same routing math as router_noaux_tc; differs only in bias parameter name."
@@ -22,9 +24,9 @@ graph:
   expert_bias:               { op: parameter_vector, dim: n_route_targets, weight_axes: [{ replicated: true }] }
   scores_biased:             { op: add, in: [sigmoid, expert_bias], dim: n_route_targets }
 
-  group_top2_sum: { op: group_top2_sum, in: scores_biased, dims: { in: n_route_targets, n_expert_groups: n_expert_groups } }
-  group_topk:     { op: topk,           in: group_top2_sum, dims: { in: n_expert_groups, k: n_groups_active } }
-  group_mask:     { op: group_mask_apply, in: [scores_biased, group_topk], dims: { in: n_route_targets, n_groups_active: n_groups_active } }
+  group_top2_sum: { op: group_top2_sum, in: scores_biased, dims: { in: n_route_targets, n_expert_groups: n_expert_groups }, when: "n_expert_groups - n_groups_active" }
+  group_topk:     { op: topk,           in: group_top2_sum, dims: { in: n_expert_groups, k: n_groups_active }, when: "n_expert_groups - n_groups_active" }
+  group_mask:     { op: group_mask_apply, in: [scores_biased, group_topk], dims: { in: n_route_targets, n_groups_active: n_groups_active }, when: "n_expert_groups - n_groups_active" }
 
   topk_indices:  { op: topk,              in: group_mask, dims: { in: n_route_targets, k: n_experts_active } }
   topk_gather:   { op: gather,            in: [sigmoid, topk_indices], dims: { in: n_route_targets, k: n_experts_active } }
