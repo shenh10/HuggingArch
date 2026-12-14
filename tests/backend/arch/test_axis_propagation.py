@@ -1112,6 +1112,47 @@ class TestDimMapValidator(unittest.TestCase):
         self.assertEqual(dim_finding.kind, "dim_map_mismatch")
         self.assertIn("in[0][2]=9 != out=7", dim_finding.detail)
 
+    def test_a_rank_view_keeps_a_selections_call_site_expansion(self):
+        """A report's rank view must carry the call site, not just its ranks.
+
+        `dsa_topk_mask` is an expanding selection only when its declaration
+        says `group_size` / `include_tail`. The validator's rank-only node used
+        to drop those authored keys, so the same walk that inferred width 3
+        from an empty block list also judged that expansion as a plain
+        selection growing from 0 to 3 — one declaration read two ways.
+        """
+        from types import SimpleNamespace
+        from backend.arch.eval.projection.result import NodeReport
+        from backend.arch.ops import OP_REGISTRY
+        from backend.arch.validate._shapes import run_dim_map_consistency_check
+
+        def _report(dims_raw):
+            nr = NodeReport(
+                name="index_topk",
+                op="dsa_topk_mask",
+                flops=0,
+                params=0,
+                declaration=OP_REGISTRY["dsa_topk_mask"],
+                shape_in=[[1, 1, 0]],
+                shape_out=[1, 1, 3],
+                ir_node=SimpleNamespace(
+                    axis=None, axes=None, dims_raw=dims_raw),
+            )
+            return [("blk", 1, SimpleNamespace(nodes=[nr]))]
+
+        expansion = {
+            "k": "n_topk_keys // compress_ratio",
+            "group_size": "compress_ratio",
+            "include_tail": "1",
+        }
+        self.assertEqual(run_dim_map_consistency_check(None, _report(expansion)), [])
+
+        (plain_finding,) = run_dim_map_consistency_check(
+            None, _report({"k": "n_topk_keys // compress_ratio"}))
+        self.assertEqual(plain_finding.kind, "dim_map_mismatch")
+        self.assertIn("selection from in[0][2]=0 grew to out=3",
+                      plain_finding.detail)
+
     def test_symbolic_broadcast_accepts_valid_and_refuses_mutated_concrete_axis(self):
         """Symbolic axes in a broadcast op must stay symbolic (never erased
         to None with a whole-node bypass) so concrete axis mismatches are

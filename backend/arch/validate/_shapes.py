@@ -213,11 +213,12 @@ def _run_shape_consistency_check(resolved, block_results) -> list:
 
 
 # --- per-op DimMap consistency (intra-node, all ops) -----------------------
-def _rank_node(out_rank, axes, axis, in_ranks) -> ShapeProbe:
+def _rank_node(out_rank, axes, axis, in_ranks, dims_raw=None) -> ShapeProbe:
     """A rank-only `ShapeNode` view for `axis_propagation.dim_map`: output rank,
     permute axes / replace axis, and input ranks (each input a rank-only src)."""
     return ShapeProbe(
         out_shape=tuple(range(out_rank)), axes=axes, axis=axis,
+        dims_raw=dims_raw or {},
         inputs_obj=tuple(_Ref(src=ShapeProbe(out_shape=tuple(range(r))))
                          for r in in_ranks))
 
@@ -236,7 +237,10 @@ def _declared_rank_node(nr, out_rank, in_ranks) -> ShapeProbe:
     axis = ir.axis if ir is not None else None
     if axis is None:
         axis = nr.axis
-    return _rank_node(out_rank, axes, axis, in_ranks)
+    dims_raw = ir.dims_raw if ir is not None else None
+    if dims_raw is None:
+        dims_raw = getattr(nr, "dims_raw", None)
+    return _rank_node(out_rank, axes, axis, in_ranks, dims_raw)
 
 
 def iter_dim_map_leaves(block_results):
