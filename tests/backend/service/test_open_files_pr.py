@@ -78,3 +78,24 @@ def test_open_files_pr_force_moves_existing_branch(httpx_mock):
     assert len(patches) == 1
     import json
     assert json.loads(patches[0].content) == {"sha": "ccc", "force": True}
+
+
+def test_open_files_pr_uses_the_long_write_timeout(monkeypatch, httpx_mock):
+    captured = []
+    real_client = github.httpx.Client
+
+    class SpyClient(real_client):
+        def __init__(self, *args, **kwargs):
+            captured.append(kwargs.get("timeout"))
+            super().__init__(*args, **kwargs)
+
+    monkeypatch.setattr(github.httpx, "Client", SpyClient)
+    _stub_git_write(httpx_mock)
+    github.open_files_pr(
+        branch="spec/x",
+        files={"backend/arch/models/m.yaml": "a: 1\n"},
+        title="Add spec: m",
+        body="hi",
+        commit_prefix="spec(m)",
+    )
+    assert captured == [github._WRITE_TIMEOUT]

@@ -62,6 +62,9 @@ logger = logging.getLogger(__name__)
 _API = "https://api.github.com"
 _API_VERSION = "2022-11-28"
 _DEFAULT_REPO = "shenh10/HuggingArch"
+# A PR write can upload several blobs and its body through a slow proxy;
+# 60 seconds has been observed to time out after admission succeeds.
+_WRITE_TIMEOUT = 180.0
 
 # Installation-token cache: App tokens last ~1h; refresh proactively.
 _inst_token: dict = {"token": None, "exp": 0.0}
@@ -485,7 +488,7 @@ def publish_files_pr(
     names = ", ".join(sorted(p.rsplit("/", 1)[-1] for p in files))
     message = f"{commit_prefix}: {names}{trailer}"
 
-    with httpx.Client(timeout=60.0, headers=headers) as cx:
+    with httpx.Client(timeout=_WRITE_TIMEOUT, headers=headers) as cx:
         base = _default_branch(cx, repo)
 
         ref = cx.get(f"{_API}/repos/{repo}/git/ref/heads/{base}")
