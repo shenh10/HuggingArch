@@ -269,6 +269,42 @@
       "verdict": "framework_split"
     }
   },
+  "Qwen__Qwen4-35B-A3B": {
+    "": {
+      "citations": {
+        "lm_head": "vllm/models/qwen4_exp/nvidia/model.py:851 ParallelLMHead",
+        "model.language_model.embed_tokens": "vllm/models/qwen4_exp/nvidia/model.py:525 VocabParallelEmbedding",
+        "model.language_model.hyper_connection_mixer.hc_norm": "vllm/models/qwen4_exp/common/hyperconnection.py:177 GroupedGemmaRMSNorm",
+        "model.language_model.hyper_connection_mixer.input_mix_weight_down": "vllm/models/qwen4_exp/common/hyperconnection.py:186 Linear",
+        "model.language_model.hyper_connection_mixer.input_mix_weight_up": "vllm/models/qwen4_exp/common/hyperconnection.py:192 Linear"
+      },
+      "encoder": false,
+      "nodes": {
+        "lm_head": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "model.language_model.embed_tokens": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "model.language_model.hyper_connection_mixer.hc_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "model.language_model.hyper_connection_mixer.input_mix_weight_down": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "model.language_model.hyper_connection_mixer.input_mix_weight_up": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        }
+      },
+      "source": "vLLM 39bd8d5612c40aa3fdee8ce854aa563893b4cc3a: each node's assignment, read by tools/corpus_pins/decisions/framework_split.py",
+      "verdict": "framework_split"
+    }
+  },
   "XiaomiMiMo__MiMo-V2.5": {
     "visual": {
       "encoder": true,
