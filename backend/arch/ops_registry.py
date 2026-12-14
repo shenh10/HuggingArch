@@ -1052,6 +1052,31 @@ register_op(OpSpec("attn_res_combine",
                 "wired in; the op owns none.",
 ))
 
+register_op(OpSpec("learned_query_attn_res",
+    # One normalization pass is shared by every query; each query then scores
+    # and weighted-sums the normalized stack.
+    couples_on=("Sar", "d_model"),
+    flops_fn=lambda d: (
+        (2 * d["n_queries"] + 1)
+        * d["B"] * d["s_ctx"] * (d["Sar"] + 1) * d["d_model"]
+    ),
+    params_fn=_zero,
+    shape_in=(("B", "s_ctx", "d_model"),
+              ("B", "s_ctx", "Sar", "d_model"),
+              ("n_queries", "d_model")),
+    shape_out=("B", "s_ctx", "n_queries", "d_model"),
+    shape_kind="explicit",
+    input_rank_is_exact=True,
+    formula="out_j = softmax_i((q_j · rms(V_i)) / sqrt(D)) · rms(V_i),  "
+            "V = cat(history, prefix)",
+    description="Learned-query attention-residual combine (Inkling-2 "
+                "Inkling2BlockAttentionResidual). Concatenate the depth-wise "
+                "history and running prefix, RMS-normalize each entry, score "
+                "one or more learned query rows over the entries, and emit "
+                "one normalized weighted sum per query. The query parameter "
+                "node owns the learned operand; this op owns no parameters.",
+))
+
 register_op(OpSpec("rope",
     label="RoPE",
     rotary_position_axes=1,

@@ -521,6 +521,10 @@ class CheckpointAddress(BaseModel):
         of the stack at ``prefix``, at the module ``path`` inside it (a
         per-layer buffer the checkpoint serialises inside each layer:
         ``model.layers.<i>.self_attn.rotary_emb``).
+      * ``index: stack`` on a stored graph-node leaf: the node's tensor lives
+        beside the stack, at ``prefix.<stored layer + offset>``. The offset is
+        authoritative in the checkpoint join (an attention bank whose layer N
+        is stored at N−1 says ``offset: "-1"``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -528,7 +532,13 @@ class CheckpointAddress(BaseModel):
     # An undeclared field is not serialized, so a spec's dump (and its
     # fingerprint) carries only what the spec wrote.
     prefix: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
-    index: Optional[Union[Literal["local"], CheckpointIndexAfter]] = Field(
+    index: Optional[Union[Literal["local", "stack"],
+                          CheckpointIndexAfter]] = Field(
+        default=None, exclude_if=lambda v: v is None)
+    #: The stack-index offset for ``index: stack``, resolved in the declaring
+    #: node's dim frame. Loader-derived and absent from the authored dump when
+    #: unwritten; the default is zero.
+    offset: Optional[Union[str, int]] = Field(
         default=None, exclude_if=lambda v: v is None)
     root: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
     path: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
@@ -1298,6 +1308,10 @@ class LoopGate(BaseModel):
             raise ValueError(
                 "a loop gate stores one copy per pass; its `checkpoint` "
                 "declares the `prefix` the pass index follows")
+        if self.checkpoint.offset is not None:
+            raise ValueError(
+                "a loop gate's checkpoint index is its pass number; "
+                "`offset:` does not apply")
         return self
 
 
@@ -1843,6 +1857,11 @@ class ModelLayer(BaseModel):
             if address is not None:
                 address.only("prefix", "index", "root",
                              where=f"model group {self.name!r}")
+                if address.index == "stack" or address.offset is not None:
+                    raise ValueError(
+                        f"Model group {self.name!r}: `checkpoint.index: stack` "
+                        "addresses a graph-node leaf beside an indexed block; "
+                        "a model group owns its own index space")
             if indexed_blocks and (address is None or address.prefix is None):
                 raise ValueError(
                     f"Indexed aux group {self.name!r} must declare its "
@@ -1880,6 +1899,12 @@ class ModelLayer(BaseModel):
         elif self.checkpoint is not None:
             self.checkpoint.only("prefix", "index",
                                  where=f"model layer {self.name!r}")
+            if (self.checkpoint.index == "stack"
+                    or self.checkpoint.offset is not None):
+                raise ValueError(
+                    f"Model layer {self.name!r}: `checkpoint.index: stack` "
+                    "addresses a graph-node leaf beside an indexed block; a "
+                    "model stack owns its own index space")
             if self.checkpoint.prefix is None:
                 raise ValueError(
                     f"Model layer {self.name!r}: a stack's `checkpoint` "

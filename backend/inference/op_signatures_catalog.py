@@ -3259,6 +3259,26 @@ register_signature(OpSignature(
 ))
 
 register_signature(OpSignature(
+    name="learned_query_attn_res",
+    binds_ops=('learned_query_attn_res',),
+    inputs=(
+        TensorLayout("prefix", ("B", "s_query", "d_model")),
+        TensorLayout("history", ("B", "s_query", "Sar", "d_model")),
+        TensorLayout("query", ("n_queries", "d_model"), role="weight"),
+    ),
+    engine_inputs=(
+        (0, TensorLayout("prefix", ("B", "s_query", "d_model"))),
+        (1, TensorLayout("history", ("B", "s_query", "Sar", "d_model"))),
+        (2, TensorLayout("query", ("n_queries", "d_model"))),
+    ),
+    dtype_slots=("activation", "weight"),
+    doc=("Inkling-2 AttnRes: concatenate the depth-wise history and the "
+         "running prefix, normalize each entry, score one or more learned "
+         "query rows, softmax over entries, and emit one weighted sum per "
+         "query. Bandwidth-bound; torch floor."),
+))
+
+register_signature(OpSignature(
     name="position_table_add",
     binds_ops=('position_table_add',),
     inputs=(

@@ -1528,6 +1528,7 @@ _HANDLERS = op_keyed({
     "add": _linear.elementwise,
     "accumulate": _linear.unary,
     "attn_res_combine": _attention.attn_res_combine,
+    "learned_query_attn_res": _attention.learned_query_attn_res,
     "stack_init": _geometry.stack_init,
     "stack_append": _geometry.stack_append,
     "position_table_add": _attention.position_table_add,

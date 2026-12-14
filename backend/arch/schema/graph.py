@@ -25,6 +25,16 @@ from .weights import (StoredSplitSpec, StoredWithoutGraphReaderSpec, WeightAxisS
                       check_stored_axes, check_stored_split)
 
 
+# The initial, closed set of stored primitive leaves that may own a sibling
+# checkpoint address. Generalizing this to another weight-bearing primitive
+# requires deciding what its exact per-layer header selection means; a string
+# dispatch cannot make that decision.
+_STACK_ADDRESSABLE_LEAVES = frozenset({
+    "parameter_vector",
+    "parameter_tensor",
+})
+
+
 
 class ParamSpec(BaseModel):
     """Declares a parameter slot on a parameterized compound op.
@@ -332,6 +342,11 @@ class GraphNode(BaseModel):
     # each copy under its own index right after this node's module segment
     # (`vision_tower.encoder.blocks.<i>.…`). A `repeat:` alone writes no
     # index — DeepSeek-V2 stores its two shared experts as one fused module.
+    #
+    # `checkpoint: {prefix, index: stack, offset}` on a stored leaf declares
+    # a SIBLING bank: the tensor for each enclosing stored layer lives at
+    # `prefix.<stored layer + offset>`, outside the layer's structural prefix.
+    # It is a storage fact only — no model-level operand edge is implied.
     # Not serialized when absent.
     checkpoint: Optional[CheckpointAddress] = Field(
         default=None, exclude_if=lambda v: v is None)
@@ -496,8 +511,40 @@ class GraphNode(BaseModel):
         check_stored_axes(self.stored_axes, self.weight_axes)
         check_stored_split(self.stored_split, self.expert_weight)
         if self.checkpoint is not None:
-            self.checkpoint.only("index", where=f"graph node {self.op!r}")
-            if self.checkpoint.index != "local" or self.copies is None:
+            if self.checkpoint.index == "stack":
+                self.checkpoint.only("prefix", "index", "offset",
+                                     where=f"graph node {self.op!r}")
+                if self.checkpoint.prefix is None:
+                    raise ValueError(
+                        "GraphNode.checkpoint declares `index: stack` without "
+                        "the sibling bank's dotted `prefix`")
+                if self.module is not None:
+                    raise ValueError(
+                        "GraphNode.checkpoint `index: stack` requires "
+                        "`module: null`: the external address supplies the "
+                        "module, not the node's structural path")
+                if self.copies is not None:
+                    raise ValueError(
+                        "GraphNode.checkpoint `index: stack` indexes the "
+                        "enclosing block stack, so the node itself must "
+                        "declare no `repeat:` / `chain:`")
+                if self.op not in _STACK_ADDRESSABLE_LEAVES:
+                    raise ValueError(
+                        f"graph node {self.op!r} cannot declare "
+                        "`checkpoint.index: stack`; this address is for a "
+                        "stored parameter leaf")
+            else:
+                self.checkpoint.only("index", where=f"graph node {self.op!r}")
+                if self.checkpoint.index != "local" or self.copies is None:
+                    raise ValueError(
+                        "GraphNode.checkpoint declares `index: local` on a node "
+                        "with copies (`repeat:` / `chain:`): where the checkpoint "
+                        "indexes them")
+            if (self.checkpoint.index != "stack"
+                    and self.checkpoint.offset is not None):
+                raise ValueError(
+                    "GraphNode.checkpoint `offset` belongs to "
+                    "`index: stack`; this node does not declare it")
                 raise ValueError(
                     "GraphNode.checkpoint declares `index: local` on a node "
                     "with copies (`repeat:` / `chain:`): where the checkpoint "
@@ -1222,6 +1269,7 @@ class BlockGraph(BaseModel):
         self._check_edge_kinds()
         self._check_node_weight_guards()
         self._check_stream_targets()
+        self._check_sibling_checkpoint_readers()
         return self
 
 
@@ -1428,6 +1476,31 @@ class BlockGraph(BaseModel):
             _check_weight_dim_geometry(
                 "block_graph", "<unnamed>", name, node.op, node.dim,
             )
+
+    def _check_sibling_checkpoint_readers(self) -> None:
+        """A sibling bank must feed the graph, unless it is unread by declaration.
+
+        `checkpoint.index: stack` is a storage address, not a dataflow edge:
+        the graph still has to read the node's value before the tensor can
+        claim to own a real per-layer operand. A genuinely unread tensor may
+        opt out through `stored_without_graph_reader`.
+        """
+        consumed = {
+            parent
+            for node in self.graph.values()
+            for parent, _port in (
+                parse_input_ref(ref, self.graph) for ref in node.inputs)
+        }
+        for name, node in self.graph.items():
+            if (node.checkpoint is None
+                    or node.checkpoint.index != "stack"):
+                continue
+            if (name not in consumed
+                    and node.stored_without_graph_reader is None):
+                raise ValueError(
+                    f"node {name!r} declares `checkpoint.index: stack` but "
+                    "no node reads it; either wire its value into the graph "
+                    "or declare `stored_without_graph_reader`")
 
     def _check_stream_targets(self) -> None:
         """Every stream_out target names a graph node, and no stream this

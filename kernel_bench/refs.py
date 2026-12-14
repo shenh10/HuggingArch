@@ -5307,6 +5307,40 @@ def _attn_res_reference(inputs: Dict[str, Any]) -> Any:
 register_ref("attn_res_combine", RefSpec(_attn_res_inputs, _attn_res_reference))
 
 
+def _learned_query_attn_res_inputs(
+        inv: Invocation, device: str, gen: Any) -> Dict[str, Any]:
+    import torch
+    dt = _dtype(inv.dtype)
+    return {
+        "prefix": torch.randn(*_shape(inv, "prefix"), dtype=dt,
+                               device=device, generator=gen),
+        "history": torch.randn(*_shape(inv, "history"), dtype=dt,
+                                device=device, generator=gen),
+        "query": torch.randn(*_shape(inv, "query"), dtype=dt,
+                              device=device, generator=gen),
+    }
+
+
+def _learned_query_attn_res_reference(inputs: Dict[str, Any]) -> Any:
+    import torch
+    prefix = inputs["prefix"].float()
+    history = inputs["history"].float()
+    query = inputs["query"].float()
+    cat = torch.cat([history, prefix.unsqueeze(2)], dim=2)
+    normalized = cat * torch.rsqrt(
+        cat.pow(2).mean(-1, keepdim=True) + 1e-6)
+    scale = normalized.shape[-1] ** -0.5
+    scores = torch.einsum(
+        "btnd,jd->btjn", normalized, query) * scale
+    weights = torch.softmax(scores, dim=2)
+    return torch.einsum("btjn,btnd->btjd", weights, normalized)
+
+
+register_ref("learned_query_attn_res",
+             RefSpec(_learned_query_attn_res_inputs,
+                     _learned_query_attn_res_reference))
+
+
 # ---------------------------------------------------------------------------
 # conv2d: full (non-depthwise) k×k strided conv over a flattened square patch
 # grid. The spec carries x feature-last and flattened, `[B, H·W, C_in]`;

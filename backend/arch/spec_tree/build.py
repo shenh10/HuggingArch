@@ -2113,6 +2113,23 @@ def module_name_of(node, name: str) -> Optional[str]:
     return name if node.module is OWN_NAME else node.module
 
 
+def _format_index_set(indices) -> str:
+    """Sorted indices as the header join's exact set (`{0-2,5}`)."""
+    values = tuple(sorted(set(int(i) for i in indices)))
+    if not values:
+        raise ValueError("a sibling checkpoint address selects no stored layers")
+    parts: List[str] = []
+    start = prev = values[0]
+    for value in values[1:]:
+        if value == prev + 1:
+            prev = value
+            continue
+        parts.append(str(start) if start == prev else f"{start}-{prev}")
+        start = prev = value
+    parts.append(str(start) if start == prev else f"{start}-{prev}")
+    return "{" + ",".join(parts) + "}"
+
+
 class SpecTreeWalker:
     def __init__(self, resolved):
         self.resolved = resolved
@@ -2154,6 +2171,10 @@ class SpecTreeWalker:
         # Per scope, the steps switched off by `when:` → the one input each
         # hands to its readers in its place.
         self._bypassed_stack: List[Dict[str, str]] = []
+        # The stored layers of the block invocation currently being walked,
+        # or None outside a block stack. A sibling checkpoint address derives
+        # its exact index set from this frame; it is not a graph edge.
+        self._block_layers_stack: List[Optional[Tuple[int, ...]]] = [None]
 
     # -- IR tree (full spec walk, all nodes) --------------------------------
 
@@ -2202,6 +2223,7 @@ class SpecTreeWalker:
                 meta.dim_overrides, meta.dim_overrides_raw, parent_dims))
             dims.update(meta.dim_overrides)
             self._dims_stack.append(dims)
+            self._block_layers_stack.append(meta.layer_numbers)
             # An isolated component's stage is the block holding its call
             # (`CallSite.block`). That call is where the component's cache
             # is declared, so it is kept — the adapter rule would inline a
@@ -2244,6 +2266,7 @@ class SpecTreeWalker:
                 tree.blocks.append((meta, roots))
             finally:
                 self._dims_stack.pop()
+                self._block_layers_stack.pop()
 
         return tree
 
@@ -2787,6 +2810,8 @@ class SpecTreeWalker:
             and node.tied_weight.checkpoint_copy is not None
             else None
         )
+        checkpoint_module = self._sibling_checkpoint_module(
+            node, name, params_stack)
 
         # Resolve raw input refs to canonical spec_ids using the active
         # scope chain. Wrapper-input aliases walk up to the caller's
@@ -2813,6 +2838,7 @@ class SpecTreeWalker:
             op=op_name,
             is_component=is_comp,
             module_name=module_name_of(node, name),
+            checkpoint_module=checkpoint_module,
             checkpoint_indexed=node.checkpoint is not None,
             tensor_suffix={f".{declared}": stored for declared, stored
                            in (node.tensor_suffix or {}).items()},
@@ -2886,6 +2912,44 @@ class SpecTreeWalker:
                 inner_modules=node.inner_modules)
 
         return ir_node
+
+    def _sibling_checkpoint_module(self, node: GraphNode, name: str,
+                                   params_stack) -> Optional[str]:
+        """The exact sibling-bank module a stored graph leaf claims.
+
+        `offset` is resolved in this node's dim frame, then applied to every
+        stored layer of the enclosing block invocation. The result is a
+        storage path with an exact index set; it never becomes a graph input.
+        """
+        if (node.checkpoint is None
+                or node.checkpoint.index != "stack"):
+            return None
+        layers = self._block_layers_stack[-1]
+        if layers is None:
+            raise ValueError(
+                f"{name}: `checkpoint.index: stack` is outside an indexed "
+                "block stack; there is no stored layer to index")
+        if not layers:
+            raise ValueError(
+                f"{name}: `checkpoint.index: stack` selects no stored layers")
+        offset_expr = node.checkpoint.offset
+        if offset_expr is None:
+            offset = 0
+        else:
+            offset = self._resolve_dim_in(
+                offset_expr, self._dims_stack[-1], params_stack)
+            if varies(offset) or offset != int(offset):
+                raise ValueError(
+                    f"{name}: checkpoint `offset: {offset_expr}` resolves to "
+                    f"{offset!r}, not an integer")
+        indices = tuple(int(layer) + int(offset) for layer in layers)
+        if any(index < 0 for index in indices):
+            raise ValueError(
+                f"{name}: checkpoint `offset: {offset_expr}` makes stored "
+                f"layer {min(layers)} select negative bank index "
+                f"{min(indices)}")
+        return (f"{node.checkpoint.prefix}."
+                + _format_index_set(indices))
 
 
     def _inherit_role(self, node, op_name, is_comp, role):

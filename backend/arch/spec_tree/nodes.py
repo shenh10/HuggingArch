@@ -812,6 +812,11 @@ class SpecIRNode:
     # node, including the ones the checkpoint has no module for.
     # `weight_name` is HF-naming-only.
     weight_name: str = ""
+    #: Loader-derived full checkpoint module for a leaf stored beside its
+    #: block stack (`checkpoint.index: stack`). Contains the exact index-set
+    # grammar the header join reads (`model.bank.{0-2,5}`), and deliberately
+    #: is not a structural path: `display_path` keeps the graph's location.
+    checkpoint_module: Optional[str] = None
     # Compute-only nodes (no on-disk weight) that disambiguate their
     # local name across components via a `__<component_scope>` suffix.
     # Stored explicitly so display-path derivation doesn't need to

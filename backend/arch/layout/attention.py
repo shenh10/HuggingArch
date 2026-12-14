@@ -976,3 +976,75 @@ def attn_res_combine(rule: LayoutPropagation, node: Any, states: List[Optional[E
                for weight in (norm_w, proj_w)]
     return [prefix_need, stack_need, *weights], EdgeState(
         prefix_need.layout, None, prefix.workload)
+
+
+def learned_query_attn_res(
+        rule: LayoutPropagation, node: Any,
+        states: List[Optional[EdgeState]],
+        in_shapes: Sequence[Any]) -> Tuple[List[EdgeState], EdgeState]:
+    """Combine a prefix with a history using one or more learned query rows.
+
+    The prefix and history follow `attn_res_combine`'s layout. The query axis
+    is local to this op and never sharded; the query operand is a whole,
+    replicated parameter. Keeping `s_ctx` and `Sar` as separate axes is part
+    of the contract: no caller needs to reshape across them for CP.
+    """
+    if len(states) != 3 or any(state is None for state in states):
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res expects prefix, "
+            "history and query inputs")
+    prefix, stack, query = states
+    if (len(prefix.layout) != 3 or len(stack.layout) != 4
+            or len(query.layout) != 2):
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res expects a rank-3 "
+            "prefix, a rank-4 history and a rank-2 query")
+    if (len(in_shapes) != 3 or any(shape is None for shape in in_shapes)
+            or [len(shape) for shape in in_shapes] != [3, 4, 2]):
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res input shapes do "
+            "not match its three-port contract")
+    if query.value is not None or query.workload is not None:
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res query must be a "
+            "whole replicated operand, not a pending value or routed load")
+    for prefix_axis, stack_axis, label in (
+            (0, 0, "B"), (1, 1, "s_ctx"), (2, 3, "d_model")):
+        require_equal(
+            in_shapes[0][prefix_axis], in_shapes[1][stack_axis],
+            lambda at, label=label: ValueError(
+                f"{node.display_path}: {label} extents disagree "
+                f"({at(value_of(in_shapes[0][prefix_axis]))} vs "
+                f"{at(value_of(in_shapes[1][stack_axis]))})"))
+        rule.align(
+            node, prefix.layout[prefix_axis], stack.layout[stack_axis],
+            label)
+    width = int(value_of(in_shapes[0][2]))
+    if int(value_of(in_shapes[2][1])) != width:
+        raise ValueError(
+            f"{node.display_path}: the query is not {width} wide")
+    if prefix.value is not None or stack.value is not None:
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res prefix and "
+            "history inputs must be complete")
+    if prefix.workload != stack.workload:
+        raise ValueError(
+            f"{node.display_path}: learned_query_attn_res mixed routed "
+            "and token-domain workload evidence")
+    uses = AXIS_USE["learned_query_attn_res"]
+    prefix_need = rule.whole_axis(
+        node, prefix, 2, uses["d_model"], "d_model score contraction")
+    stack_need = rule.whole_axis(
+        node, stack, 2, uses["Sar"], "Sar softmax")
+    stack_need = rule.whole_axis(
+        node, stack_need, 3, uses["d_model"],
+        "d_model score contraction")
+    rule.align(
+        node, prefix_need.layout[2], stack_need.layout[3], "d_model")
+    query_need = EdgeState(
+        (rule.replicated(), rule.replicated()))
+    rule.align(
+        node, query_need.layout[1], stack_need.layout[3], "d_model")
+    return [prefix_need, stack_need, query_need], EdgeState(
+        (*prefix_need.layout, rule.replicated()), None,
+        prefix.workload)

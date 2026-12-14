@@ -132,6 +132,8 @@ def require_module(ir) -> None:
     scope's path is that call's own module (`BlockMeta.address`), so a
     chain null up to it stores there, as it does in the model where the
     call node names the module."""
+    if ir.checkpoint_module is not None:
+        return
     node = ir
     while node is not None:
         if node.provenance == "site":
@@ -139,9 +141,9 @@ def require_module(ir) -> None:
         node = node.parent
     if not ir.weight_name:
         raise ValueError(
-            f"{ir.display_path!r} stores a tensor but no module on its path "
-            f"is a checkpoint module (every `module:` up the chain is null); "
-            f"its checkpoint name is not declared")
+            f"{ir.display_path!r} stores a tensor but no module on its "
+            f"path is a checkpoint module (every `module:` up the chain "
+            f"is null); its checkpoint name is not declared")
 
 
 def compose_module(ir, hf_prefix: str) -> str:
@@ -156,6 +158,8 @@ def compose_module(ir, hf_prefix: str) -> str:
     node no module stands for (a call whose every `module:` is null) is at
     the scope's path itself.
     """
+    if ir.checkpoint_module is not None:
+        return ir.checkpoint_module
     segments = _indexed_segments(ir)
     if not segments:
         return hf_prefix[:-1] if hf_prefix.endswith(".") else hf_prefix

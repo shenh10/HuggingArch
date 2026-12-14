@@ -260,6 +260,8 @@ AXIS_USE = op_keyed({
                                         "axis")},
     "hc_mix": {"n_hidden_copies": _c("sum")},
     "attn_res_combine": {"Sar": _n("softmax"), "d_model": _c("sum")},
+    "learned_query_attn_res": {
+        "Sar": _n("softmax"), "d_model": _c("sum")},
     "indexer_logits": {
         "d_indexer_head": _c("sum"),
         "n_indexer_heads": _c("sum", "head-weighted score folds the head "
