@@ -1178,8 +1178,10 @@ def resolve_framework_binding(
     if fw == THEORY:
         return THEORY, None
     if fw == BEST_FUSION:
-        return BEST_FUSION, best_fusion_binding().deployed(
-            deployment, card=card)
+        binding = best_fusion_binding()
+        if deployment is not None:
+            binding = binding.deployed(deployment, card=card)
+        return BEST_FUSION, binding
     framework_binding = get_binding(fw)
     if framework_binding is not None and deployment is not None:
         framework_binding = framework_binding.deployed(deployment, card=card)

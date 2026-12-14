@@ -58,6 +58,12 @@ class TestBestFusionBinding(unittest.TestCase):
         self.assertIn("fused_norm_rope", binding.fused_ops())
         self.assertIn("fused_qnorm_rope_kv_insert", binding.fused_ops())
 
+    def test_an_undeployed_request_resolves_the_union(self):
+        framework, binding = resolve_framework_binding(framework=BEST_FUSION)
+        self.assertEqual((framework, binding.framework),
+                         (BEST_FUSION, BEST_FUSION))
+        self.assertIn("fused_norm_rope", binding.fused_ops())
+
     def test_server_flags_are_refused_because_the_union_is_graph_only(self):
         with self.assertRaisesRegex(ValueError, "reads no server flag"):
             resolve_framework_binding(
