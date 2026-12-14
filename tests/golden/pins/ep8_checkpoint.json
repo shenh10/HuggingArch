@@ -24,6 +24,9 @@
     "Qwen__Qwen3.8-Flash-Next.json": {
       "match/header_ok": 4
     },
+    "Qwen__Qwen4-35B-A3B.json": {
+      "match/header_ok": 4
+    },
     "XiaomiMiMo__MiMo-V2-Flash.json": {
       "match/header_ok": 6
     },
@@ -142,6 +145,7 @@
     "Qwen__Qwen3.5-35B-A3B.json": "0a06744a3ed0e2f4",
     "Qwen__Qwen3.8-2.4T-A95B.json": "39707371342b15e9",
     "Qwen__Qwen3.8-Flash-Next.json": "75a7433c6f8f672f",
+    "Qwen__Qwen4-35B-A3B.json": "b2310b7a7518254e",
     "XiaomiMiMo__MiMo-V2-Flash.json": "17128969c0945e49",
     "XiaomiMiMo__MiMo-V2.5-Pro.json": "2c00e6739d0e0560",
     "XiaomiMiMo__MiMo-V2.5.json": "17128969c0945e49",
@@ -188,6 +192,7 @@
     "Qwen__Qwen3.5-35B-A3B.json": 5,
     "Qwen__Qwen3.8-2.4T-A95B.json": 4,
     "Qwen__Qwen3.8-Flash-Next.json": 4,
+    "Qwen__Qwen4-35B-A3B.json": 4,
     "XiaomiMiMo__MiMo-V2-Flash.json": 6,
     "XiaomiMiMo__MiMo-V2.5-Pro.json": 6,
     "XiaomiMiMo__MiMo-V2.5.json": 6,

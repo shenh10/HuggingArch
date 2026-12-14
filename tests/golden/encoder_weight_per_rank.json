@@ -157,6 +157,44 @@
       }
     }
   },
+  "Qwen__Qwen4-35B-A3B": {
+    "1": {
+      "vision": {
+        "bytes_per_rank": 893142496,
+        "nodes": {
+          "qwen35_vision_tower@vision|blocks.attn.proj": 71725824,
+          "qwen35_vision_tower@vision|blocks.attn.qkv": 215177472,
+          "qwen35_vision_tower@vision|blocks.mlp.linear_fc1": 267975648,
+          "qwen35_vision_tower@vision|blocks.mlp.linear_fc2": 267805440,
+          "qwen35_vision_tower@vision|blocks.norm1": 124416,
+          "qwen35_vision_tower@vision|blocks.norm2": 124416,
+          "qwen35_vision_tower@vision|merger.linear_fc1": 42476544,
+          "qwen35_vision_tower@vision|merger.linear_fc2": 18878464,
+          "qwen35_vision_tower@vision|merger.norm": 4608,
+          "qwen35_vision_tower@vision|patch_embed.proj": 3541248,
+          "qwen35_vision_tower@vision|pos_embed.weight": 5308416
+        }
+      }
+    },
+    "8": {
+      "vision": {
+        "bytes_per_rank": 119720476,
+        "nodes": {
+          "qwen35_vision_tower@vision|blocks.attn.proj": 9020160,
+          "qwen35_vision_tower@vision|blocks.attn.qkv": 26897184,
+          "qwen35_vision_tower@vision|blocks.mlp.linear_fc1": 33496956,
+          "qwen35_vision_tower@vision|blocks.mlp.linear_fc2": 33530112,
+          "qwen35_vision_tower@vision|blocks.norm1": 124416,
+          "qwen35_vision_tower@vision|blocks.norm2": 124416,
+          "qwen35_vision_tower@vision|merger.linear_fc1": 5309568,
+          "qwen35_vision_tower@vision|merger.linear_fc2": 2363392,
+          "qwen35_vision_tower@vision|merger.norm": 4608,
+          "qwen35_vision_tower@vision|patch_embed.proj": 3541248,
+          "qwen35_vision_tower@vision|pos_embed.weight": 5308416
+        }
+      }
+    }
+  },
   "XiaomiMiMo__MiMo-V2.5": {
     "1": {
       "audio": {

@@ -84,6 +84,13 @@
     },
     "note": ""
   },
+  "Qwen__Qwen4-35B-A3B": {
+    "count": 2,
+    "families": {
+      "neg_exp@1": 2
+    },
+    "note": ""
+  },
   "THUDM__glm-4-9b": {
     "count": 0,
     "families": {},

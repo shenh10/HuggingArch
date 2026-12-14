@@ -303,6 +303,54 @@
       },
       "source": "vLLM 39bd8d5612c40aa3fdee8ce854aa563893b4cc3a: each node's assignment, read by tools/corpus_pins/decisions/framework_split.py",
       "verdict": "framework_split"
+    },
+    "mtp": {
+      "citations": {
+        "mtp.fc_embedding": "vllm/models/qwen4_exp/nvidia/mtp.py:240 ColumnParallelLinear",
+        "mtp.fc_hidden": "vllm/models/qwen4_exp/nvidia/mtp.py:249 ColumnParallelLinear",
+        "mtp.hyper_connection_mixer.hc_norm": "vllm/models/qwen4_exp/common/hyperconnection.py:177 GroupedGemmaRMSNorm",
+        "mtp.hyper_connection_mixer.input_mix_weight_down": "vllm/models/qwen4_exp/common/hyperconnection.py:186 Linear",
+        "mtp.hyper_connection_mixer.input_mix_weight_up": "vllm/models/qwen4_exp/common/hyperconnection.py:192 Linear",
+        "mtp.pre_fc_norm_embedding": "vllm/models/qwen4_exp/nvidia/mtp.py:275 GemmaRMSNorm",
+        "mtp.pre_fc_norm_hidden": "vllm/models/qwen4_exp/nvidia/mtp.py:278 GemmaRMSNorm"
+      },
+      "encoder": false,
+      "nodes": {
+        "mtp.fc_embedding": {
+          "decided_by": "vllm",
+          "framework": "split",
+          "reason": "vLLM builds this as ColumnParallelLinear(gather_output=True), but the spec graph cannot express the deploy-time all-gather; declaring the split makes the following full-width RMSNorm see a sharded activation and breaks TP8 capacity. The deliberate replicated placement preserves the validated multi-GPU graph.",
+          "spec": "replicated"
+        },
+        "mtp.fc_hidden": {
+          "decided_by": "vllm",
+          "framework": "split",
+          "reason": "vLLM builds this as ColumnParallelLinear(gather_output=True), but the spec graph cannot express the deploy-time all-gather; declaring the split makes the following full-width RMSNorm see a sharded activation and breaks TP8 capacity. The deliberate replicated placement preserves the validated multi-GPU graph.",
+          "spec": "replicated"
+        },
+        "mtp.hyper_connection_mixer.hc_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "mtp.hyper_connection_mixer.input_mix_weight_down": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "mtp.hyper_connection_mixer.input_mix_weight_up": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "mtp.pre_fc_norm_embedding": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "mtp.pre_fc_norm_hidden": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        }
+      },
+      "source": "vLLM 39bd8d5612c40aa3fdee8ce854aa563893b4cc3a: each node's assignment, read by tools/corpus_pins/decisions/framework_split.py; the two MTP linear departures are deliberate because the spec graph cannot express gather_output=True.",
+      "verdict": "framework_split"
     }
   },
   "XiaomiMiMo__MiMo-V2.5": {

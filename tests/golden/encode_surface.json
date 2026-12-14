@@ -847,6 +847,208 @@
       }
     }
   },
+  "Qwen__Qwen4-35B-A3B": {
+    "1": {
+      "one": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 224,
+            "img_w": 224,
+            "n_img": 1
+          },
+          "pixel_values_videos": {
+            "n_vid": 1,
+            "vid_frames": 4,
+            "vid_h": 224,
+            "vid_w": 224
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49,
+          "pixel_values_videos": 98
+        },
+        "output_cache_bytes_per_token": 4096,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 7651840,
+            "act_read_bytes": 30030336,
+            "act_write_bytes": 27421184,
+            "flops": 340026413440,
+            "handoff_rows": {
+              "model.video": [
+                98
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vision": {
+            "act_peak_bytes_per_rank": 6211584,
+            "act_read_bytes": 15015168,
+            "act_write_bytes": 13710592,
+            "flops": 170013206720,
+            "handoff_rows": {
+              "model.visual": [
+                49
+              ]
+            },
+            "params": 446571248,
+            "weight_bytes_per_rank": 893142496
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 105,
+        "media": {
+          "pixel_values": {
+            "img_h": 448,
+            "img_w": 224,
+            "n_img": 2
+          },
+          "pixel_values_videos": {
+            "n_vid": 2,
+            "vid_frames": 5,
+            "vid_h": 224,
+            "vid_w": 160
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196,
+          "pixel_values_videos": 210
+        },
+        "output_cache_bytes_per_token": 4096,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 16396800,
+            "act_read_bytes": 61340160,
+            "act_write_bytes": 55749120,
+            "flops": 722673893760,
+            "handoff_rows": {
+              "model.video": [
+                210
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vision": {
+            "act_peak_bytes_per_rank": 23281664,
+            "act_read_bytes": 69895168,
+            "act_write_bytes": 64676864,
+            "flops": 699503001344,
+            "handoff_rows": {
+              "model.visual": [
+                196
+              ]
+            },
+            "params": 446571248,
+            "weight_bytes_per_rank": 893142496
+          }
+        }
+      }
+    },
+    "8": {
+      "one": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 224,
+            "img_w": 224,
+            "n_img": 1
+          },
+          "pixel_values_videos": {
+            "n_vid": 1,
+            "vid_frames": 4,
+            "vid_h": 224,
+            "vid_w": 224
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49,
+          "pixel_values_videos": 98
+        },
+        "output_cache_bytes_per_token": 4096,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 7114752,
+            "act_read_bytes": 30030336,
+            "act_write_bytes": 27421184,
+            "flops": 340026413440,
+            "handoff_rows": {
+              "model.video": [
+                98
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vision": {
+            "act_peak_bytes_per_rank": 6211584,
+            "act_read_bytes": 15015168,
+            "act_write_bytes": 13710592,
+            "flops": 170013206720,
+            "handoff_rows": {
+              "model.visual": [
+                49
+              ]
+            },
+            "params": 446571248,
+            "weight_bytes_per_rank": 119720476
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 105,
+        "media": {
+          "pixel_values": {
+            "img_h": 448,
+            "img_w": 224,
+            "n_img": 2
+          },
+          "pixel_values_videos": {
+            "n_vid": 2,
+            "vid_frames": 5,
+            "vid_h": 224,
+            "vid_w": 160
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196,
+          "pixel_values_videos": 210
+        },
+        "output_cache_bytes_per_token": 4096,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 9179136,
+            "act_read_bytes": 61340160,
+            "act_write_bytes": 55749120,
+            "flops": 722673893760,
+            "handoff_rows": {
+              "model.video": [
+                210
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vision": {
+            "act_peak_bytes_per_rank": 8921088,
+            "act_read_bytes": 69895168,
+            "act_write_bytes": 64676864,
+            "flops": 699503001344,
+            "handoff_rows": {
+              "model.visual": [
+                196
+              ]
+            },
+            "params": 446571248,
+            "weight_bytes_per_rank": 119720476
+          }
+        }
+      }
+    }
+  },
   "XiaomiMiMo__MiMo-V2.5": {
     "1": {
       "one": {
