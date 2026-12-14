@@ -21,6 +21,7 @@ from backend.inference.defaults import (
 )
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.row_roofline import FloorForm
+from backend.inference.speculative_draft import SpeculativeDraft
 from backend.inference.sol_law import (
     FloorCard,
     LawGraph,
@@ -28,6 +29,8 @@ from backend.inference.sol_law import (
     servingLawPoints,
     servingLawPoint,
     servingLawRecord,
+    _checkPoint,
+    _measurePointTables,
 )
 from tests.snapshots import snapshot_config
 
@@ -440,6 +443,95 @@ def test_draft_rows_enter_the_collective_sidecar(monkeypatch):
     phase = sol_law._phase([main], draft_rows=[draft])
     assert phase["collectives"] == []
     assert seen == [(main, draft)]
+
+
+@pytest.mark.parametrize("mode, forwards, width", [
+    ("per_token", 3, 1),
+    ("block_parallel", 1, 4),
+])
+def test_measure_point_tables_use_the_draft_mode(monkeypatch, mode, forwards, width):
+    """A draft point and its public phase view follow the draft's mode."""
+    import types
+    from dataclasses import dataclass
+    import backend.inference.sol_law as sol_law
+
+    @dataclass
+    class Preparation:
+        draft: SpeculativeDraft
+        s_verify: object
+
+    draft = SpeculativeDraft(3, ("draft",), mode)
+    preparation = Preparation(draft, draft.tokens_per_forward)
+    base = {"phases": {"decode": {"speculative_draft": draft.to_wire()}}}
+    seen_point = []
+
+    class Domain:
+        def refusals(self, point):
+            seen_point.append(point)
+            return []
+
+    pending = types.SimpleNamespace(walk_of_rows={
+        "per_op_timing_decode": types.SimpleNamespace(
+            analysis=types.SimpleNamespace(domain=Domain()))})
+    seen_phase = []
+
+    fact = {"gpu_sku": "H100-SXM", "context": 1024,
+            "max_decode_batch": 8, "beyond_max_context": False}
+    monkeypatch.setattr(sol_law.Workload, "walked_as_number",
+                        lambda *_args, **_kwargs: False)
+    monkeypatch.setattr(sol_law, "_draftDomain", lambda _pending: Domain())
+    monkeypatch.setattr(sol_law, "servedCapacity",
+                        lambda *_args, **_kwargs: [fact])
+    monkeypatch.setattr(sol_law, "max_batch_rung", lambda _value: 8)
+    monkeypatch.setattr(sol_law, "point_served", lambda **_kwargs: True)
+    monkeypatch.setattr(sol_law, "_point_rows",
+                        lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(sol_law, "point_keys",
+                        lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(
+        sol_law, "point_measures",
+        lambda _pending, _rows, _keyed, phase, **_kwargs:
+            seen_phase.append(phase) or {"decode": {"measure": object()}})
+    monkeypatch.setattr(sol_law.WalkDomain, "of",
+                        lambda _dependencies: object())
+    monkeypatch.setattr(sol_law, "_measurePointsToJson",
+                        lambda _items: {})
+
+    _measurePointTables(
+        pending, preparation, base, [fact], None,
+        outputTokens=256, cards=("H100-SXM",), contexts=(1024,),
+        batchGrid=({"decode_batch_size": 8},))
+
+    drafted = [phase for phase in seen_phase
+               if "speculative_draft" in phase.get("decode", {})
+               and phase["decode"]["speculative_draft"]["draft_tokens"] == 3]
+    assert drafted
+    view = drafted[-1]["decode"]["speculative_draft"]
+    assert view["mode"] == mode
+    assert view["forwards"] == forwards
+    assert view["tokens_per_forward"] == width
+
+    points = [point for point in seen_point
+              if point.get("s_verify") == width]
+    assert points
+
+    seen_modes = []
+    record = {"phases": {"decode": {
+        "domain": {}, "draftDomain": {},
+        "speculative_draft": {"mode": mode}}}}
+
+    class DomainForCheck:
+        def admit(self, _point):
+            return None
+
+    monkeypatch.setattr(sol_law.WalkDomain, "from_json",
+                        lambda _value: DomainForCheck())
+    monkeypatch.setattr(
+        SpeculativeDraft, "forward_point",
+        classmethod(lambda _cls, point, mode="per_token":
+                    seen_modes.append(mode) or dict(point)))
+    _checkPoint(record, "decode", {"s_verify": width}, countDraft=True)
+    assert seen_modes == [mode]
 
 
 def test_lifting_substitutes_card_symbols_without_ordering_extremum_arms():

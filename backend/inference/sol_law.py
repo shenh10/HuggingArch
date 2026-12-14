@@ -881,6 +881,7 @@ def _measurePointTables(pending: Any, preparation: Any,
                    if key != "speculative_draft"}
     if speculative and "speculative_draft" not in draft_phase:
         raise ValueError("the walked decode phase does not state its draft")
+    draft_mode = preparation.draft.mode if speculative else "per_token"
     # A walk at width 1 (the number) is plain decode alone. A walk at a
     # speculative width (the symbol) is plain decode and every K of the
     # target's verify alone and, with a draft graph, every K with its draft
@@ -916,7 +917,8 @@ def _measurePointTables(pending: Any, preparation: Any,
                 **draft_phase,
                 "speculative_draft": {
                     **draft_phase["speculative_draft"],
-                    "draft_tokens": k, "forwards": k,
+                    **SpeculativeDraft(k, preparation.draft.stacks,
+                                       draft_mode).to_wire(),
                 },
             }
             # The rows are priced on the card they were walked on: the keys
@@ -931,7 +933,8 @@ def _measurePointTables(pending: Any, preparation: Any,
                                outputTokens=outputTokens, prefixCached=0,
                                verifyWidth=spec.s_verify)
                 refused = domain.refusals(at) + (
-                    draftDomain.refusals(SpeculativeDraft.forward_point(at))
+                    draftDomain.refusals(SpeculativeDraft.forward_point(
+                        at, mode=draft_mode))
                     if countDraft else [])
                 if refused:
                     outside.append([measureView(k, countDraft), int(context),
@@ -1461,8 +1464,10 @@ def _checkPoint(record: Mapping[str, Any], name: str,
     phase = record["phases"][name]
     WalkDomain.from_json(phase["domain"]).admit(point)
     if countDraft:
+        draft_mode = phase.get("speculative_draft", {}).get(
+            "mode", "per_token")
         WalkDomain.from_json(phase["draftDomain"]).admit(
-            SpeculativeDraft.forward_point(point))
+            SpeculativeDraft.forward_point(point, mode=draft_mode))
 
 
 def servedCapacity(plain: Any, drafted: Any, countDraft: bool) -> Any:
