@@ -2223,7 +2223,10 @@ class SpecTreeWalker:
                 meta.dim_overrides, meta.dim_overrides_raw, parent_dims))
             dims.update(meta.dim_overrides)
             self._dims_stack.append(dims)
-            self._block_layers_stack.append(meta.layer_numbers)
+            # A sibling address may index only a checkpoint-indexed stack.
+            # A one-shot template call has layer numbers, but no stack index.
+            self._block_layers_stack.append(
+                meta.layer_numbers if meta.indexed else None)
             # An isolated component's stage is the block holding its call
             # (`CallSite.block`). That call is where the component's cache
             # is declared, so it is kept — the adapter rule would inline a

@@ -252,3 +252,31 @@ def test_stack_address_outside_an_indexed_block_is_refused():
     """)
     with pytest.raises(ValueError, match="outside an indexed block"):
         iter_leaves(_load(text, name="outside"))
+
+
+def test_stack_address_in_a_one_shot_template_is_refused():
+    text = textwrap.dedent(f"""\
+        match: {{ model_type: [one_shot], model_id: [one_shot] }}
+        checkpoint: {{ root: model }}
+        dims: {{ d_model: config.hidden_size, n_vocab: config.vocab_size }}
+        blocks:
+          standalone:
+            graph:
+              query: {{ op: parameter_vector, dim: d_model, module: null,
+                        checkpoint: {{ prefix: model.bank, index: stack, offset: "0" }},
+                        weight_axes: [{{ replicated: true }}] }}
+              out: {{ op: mul, in: [x, query], dim: d_model }}
+            outputs: [out]
+        model_inputs:
+          input_ids: {{ kind: tokens }}
+        model:
+          - {{ name: embed, op: embedding, inputs: [input_ids],
+               boundary_role: input_embedding, dims: {{ n_vocab: n_vocab, d_model: d_model }},
+               weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+          - {{ name: standalone, template: standalone, inputs: [embed] }}
+          - {{ name: head, op: linear, boundary_role: output_head,
+               inputs: [standalone], dims: {{ in: d_model, out: n_vocab }},
+               weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
+    """)
+    with pytest.raises(ValueError, match="outside an indexed block"):
+        iter_leaves(_load(text, name="one_shot"))

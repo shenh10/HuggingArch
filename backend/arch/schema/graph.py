@@ -545,10 +545,6 @@ class GraphNode(BaseModel):
                 raise ValueError(
                     "GraphNode.checkpoint `offset` belongs to "
                     "`index: stack`; this node does not declare it")
-                raise ValueError(
-                    "GraphNode.checkpoint declares `index: local` on a node "
-                    "with copies (`repeat:` / `chain:`): where the checkpoint "
-                    "indexes them")
         return self
 
     @field_validator("inputs", mode="before")
