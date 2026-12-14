@@ -6,6 +6,7 @@ import yaml
 
 from backend.arch.spec_migrate import (
     SpecMigrationBlocked,
+    migrate_stored_bundle,
     migrate_yaml_text,
     refuse,
 )
@@ -1249,6 +1250,42 @@ def test_a_documents_own_op_labels_are_not_the_registrys_symbols():
     assert doc["custom_ops"]["packed_expert_linear"]["signature"]["x"] == [
         "B", "s_ctx", "In"]
     assert list(_layer(doc, "experts")["dims"]) == ["In", "Out"]
+
+
+def test_a_bundle_supplied_custom_op_label_is_not_a_retired_dim():
+    """A draft calls an op the model declares, not one it declares itself.
+
+    `H` is that op's formal parameter at the call site. It is not the retired
+    model symbol `H` (now `d_model`), so the bundle has to hand the model's
+    custom-op namespace to the draft's migration.
+    """
+    body = """role: attention
+graph:
+  rel: {op: rel_logits_contract, in: x, dims: {H: n_heads}}
+outputs: [rel]
+"""
+    out = migrate_yaml_text(body, custom_ops={"rel_logits_contract"})
+    assert out.ok and not out.changed
+    assert "H: n_heads" in out.text
+
+
+def test_stored_bundle_migration_sees_the_identity_custom_ops():
+    spec = """match: {model_id: [acme/Fork]}
+drafts: [rel]
+custom_ops:
+  rel_logits_contract:
+    couples_on: []
+"""
+    body = """role: attention
+graph:
+  rel: {op: rel_logits_contract, in: x, dims: {H: n_heads}}
+outputs: [rel]
+"""
+    migrated_spec, files = migrate_stored_bundle(
+        "acme/Fork", spec,
+        [{"path": "backend/arch/components/drafts/rel.yaml", "body": body}])
+    assert migrated_spec == spec
+    assert files[0]["body"] == body
 
 
 def test_the_refusal_after_a_source_names_both_readings():

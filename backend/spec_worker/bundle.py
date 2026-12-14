@@ -22,6 +22,7 @@ from backend.arch.component_signature import component_structure_signature
 from backend.arch.loader import SpecLoadError, merge_base_documents
 from backend.arch.spec_migrate import (
     SpecMigrationBlocked,
+    custom_op_names,
     migrate_mapping,
     migrate_yaml_text,
     refuse,
@@ -524,6 +525,7 @@ def normalize_bundle(
            for name, component in formal_source.components.items()},
         **bundle_draft_map, **run_draft_map,
     }
+    bundle_custom_ops = custom_op_names(identity_doc)
 
     identity_doc, identity_migrated = migrate_mapping(
         identity_doc, component_bodies, formal_source.models)
@@ -547,7 +549,8 @@ def normalize_bundle(
             if formal.tier == "drafts":
                 kept_drafts.append(name)
             continue
-        migrated = migrate_yaml_text(body, component_bodies)
+        migrated = migrate_yaml_text(body, component_bodies,
+                                     custom_ops=bundle_custom_ops)
         if not migrated.ok:
             raise refuse(model_id, migrated)
         if migrated.changed:

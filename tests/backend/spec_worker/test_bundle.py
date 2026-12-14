@@ -312,6 +312,29 @@ def test_flattened_draft_list_harvests_run_drafts_and_checks_formal_names():
             run_drafts={"same": _component(bias="1")})
 
 
+def test_a_model_custom_op_formal_is_visible_to_its_run_drafts():
+    """The model and its drafts are one bundle, not four namespaces.
+
+    A draft may call a custom op the identity declares. Its `dims:` key is
+    that op's formal parameter — here `H` — and must survive the retired
+    model-symbol rename that would turn it into `d_model`.
+    """
+    spec = """match: {model_id: [acme/Fork]}
+drafts: [rel]
+custom_ops:
+  rel_logits_contract:
+    couples_on: []
+"""
+    draft = """role: attention
+graph:
+  rel: {op: rel_logits_contract, in: x, dims: {H: n_heads}}
+outputs: [rel]
+"""
+    bundle = normalize_bundle(
+        "acme/Fork", spec, [], _source(), run_drafts={"rel": draft})
+    assert [file.body for file in bundle.serving_files] == [draft]
+
+
 def test_missing_draft_duplicate_path_and_formal_proposals_are_data_errors():
     source = _source()
     with pytest.raises(SpecBundleError, match="draft component 'missing'"):
