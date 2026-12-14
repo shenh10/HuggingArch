@@ -1264,7 +1264,8 @@ graph:
   rel: {op: rel_logits_contract, in: x, dims: {H: n_heads}}
 outputs: [rel]
 """
-    out = migrate_yaml_text(body, custom_ops={"rel_logits_contract"})
+    out = migrate_yaml_text(
+        body, external_custom_ops={"rel_logits_contract"})
     assert out.ok and not out.changed
     assert "H: n_heads" in out.text
 
@@ -1274,6 +1275,9 @@ def test_stored_bundle_migration_sees_the_identity_custom_ops():
 drafts: [rel]
 custom_ops:
   rel_logits_contract:
+    signature:
+      x: [B, s_ctx, H]
+    shape_kind: preserve
     couples_on: []
 """
     body = """role: attention
@@ -1286,6 +1290,43 @@ outputs: [rel]
         [{"path": "backend/arch/components/drafts/rel.yaml", "body": body}])
     assert migrated_spec == spec
     assert files[0]["body"] == body
+
+
+def test_stored_bundle_migration_sees_component_custom_ops():
+    spec = """match: {model_id: [acme/Fork]}
+drafts: [shared, caller]
+"""
+    shared = """role: attention
+custom_ops:
+  shared_op:
+    signature:
+      x: [B, s_ctx, H]
+    shape_kind: preserve
+    couples_on: []
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    caller = """role: attention
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    migrated_spec, files = migrate_stored_bundle("acme/Fork", spec, [
+        {"path": "backend/arch/components/drafts/shared.yaml", "body": shared},
+        {"path": "backend/arch/components/drafts/caller.yaml", "body": caller},
+    ])
+    assert migrated_spec == spec
+    assert files[1]["body"] == caller
+
+
+def test_an_external_custom_op_namespace_does_not_protect_primitives():
+    out = migrate_yaml_text(
+        OLD_VOCABULARY, external_custom_ops={"shared_op"})
+    assert out.ok and out.changed
+    graph = _load(out.text)["blocks"]["blk"]["graph"]
+    assert graph["mlp"]["dims"] == {
+        "d_model": "d_model", "d_ffn": "d_ffn"}
 
 
 def test_the_refusal_after_a_source_names_both_readings():

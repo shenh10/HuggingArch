@@ -362,11 +362,13 @@ def migrate_stored_bundle(model_id: str, spec_yaml: str,
     """Rewrite a stored identity + draft bodies. Raises SpecLoadError
     when a document cannot be rewritten; never writes the database.
     """
-    result = migrate_yaml_text(spec_yaml)
+    external_custom_ops = _stored_custom_op_namespace(
+        spec_yaml, new_component_yamls)
+    result = migrate_yaml_text(
+        spec_yaml, external_custom_ops=external_custom_ops)
     if not result.ok:
         raise refuse(model_id, result)
     spec_yaml = result.text
-    custom_ops = custom_op_names(load_yaml(spec_yaml))
     out = []
     for comp in (new_component_yamls or []):
         if not isinstance(comp, dict):
@@ -376,7 +378,8 @@ def migrate_stored_bundle(model_id: str, spec_yaml: str,
         if not body:
             out.append(comp)
             continue
-        migrated = migrate_yaml_text(body, custom_ops=custom_ops)
+        migrated = migrate_yaml_text(
+            body, external_custom_ops=external_custom_ops)
         if not migrated.ok:
             raise refuse(model_id, migrated)
         if migrated.changed:
@@ -386,8 +389,37 @@ def migrate_stored_bundle(model_id: str, spec_yaml: str,
     return spec_yaml, out
 
 
+def _stored_custom_op_namespace(spec_yaml: str,
+                                new_component_yamls) -> set[str]:
+    """The effective custom-op names in a stored identity + draft bundle.
+
+    Parse errors are left to the migration that owns the document; this helper
+    only gathers the namespace from the documents that already parse.
+    """
+    names: set[str] = set()
+    documents: list[Any] = []
+    try:
+        documents.append(load_yaml(spec_yaml))
+    except yaml.YAMLError:
+        pass
+    for component in (new_component_yamls or []):
+        if not isinstance(component, dict):
+            continue
+        body = component.get("body")
+        if not isinstance(body, str) or not body:
+            continue
+        try:
+            documents.append(load_yaml(body))
+        except yaml.YAMLError:
+            pass
+    for document in documents:
+        names |= custom_op_names(document)
+    return names
+
+
 def migrate_yaml_text(text: str, components=None, models=None,
-                      *, custom_ops=None) -> MigrationResult:
+                      *, external_custom_ops:
+                      Optional[Iterable[str]] = None) -> MigrationResult:
     """Parse, rewrite, dump. Unparseable input is a blocker, original kept."""
     try:
         doc = load_yaml(text)
@@ -399,8 +431,8 @@ def migrate_yaml_text(text: str, components=None, models=None,
             text=text, blockers=("document is not a YAML mapping",))
     notes: list[str] = []
     blockers = Refusals()
-    changed = _migrate_mapping(doc, notes, blockers, components, models,
-                               custom_ops)
+    changed = _migrate_mapping(
+        doc, notes, blockers, components, models, external_custom_ops)
     if blockers:
         return MigrationResult(
             text=text, notes=tuple(notes), blockers=tuple(blockers),
@@ -413,7 +445,8 @@ def migrate_yaml_text(text: str, components=None, models=None,
 
 
 def migrate_mapping(doc: dict, components=None, models=None,
-                    *, custom_ops=None) -> tuple[dict, MigrationResult]:
+                    *, external_custom_ops:
+                    Optional[Iterable[str]] = None) -> tuple[dict, MigrationResult]:
     """In-place rewrite of an already-parsed mapping.
 
     `normalize_bundle` already parsed the identity YAML. Apply this, then
@@ -423,7 +456,8 @@ def migrate_mapping(doc: dict, components=None, models=None,
     """
     notes: list[str] = []
     blockers = Refusals()
-    _migrate_mapping(doc, notes, blockers, components, models, custom_ops)
+    _migrate_mapping(
+        doc, notes, blockers, components, models, external_custom_ops)
     return doc, MigrationResult(
         text="", notes=tuple(notes), blockers=tuple(blockers),
         needs_declaration=tuple(blockers.declarations))
@@ -451,7 +485,8 @@ def custom_op_names(value: Any) -> set:
 
 
 def _rewrite_symbols(doc: dict, *, symbol, parameter, expression,
-                     custom_ops=None) -> None:
+                     external_custom_ops:
+                     Optional[Iterable[str]] = None) -> None:
     """Walk a document's dim positions, rewriting each through its own rule.
 
     Three positions, three rules: a model's own `dims:` block DEFINES symbols;
@@ -467,11 +502,12 @@ def _rewrite_symbols(doc: dict, *, symbol, parameter, expression,
     them are rewritten — a stored spec that calls its own op keeps saying
     the same thing.
 
-    A caller migrating one file of a bundle may supply the identity's custom
-    op names: those labels are local to that bundle too, even when the draft
-    calling the op does not declare it.
+    A caller migrating one file of a bundle may supply the effective bundle's
+    custom-op names: those labels are local to that bundle too, even when the
+    document being migrated does not declare the op it calls. This is a name
+    namespace only — not the schema's `custom_ops:` declaration table.
     """
-    own = custom_op_names(doc) | set(custom_ops or ())
+    own = custom_op_names(doc) | set(external_custom_ops or ())
     scalar_keys = frozenset(_tables()["dim_expression_keys"]["scalar"])
     list_keys = frozenset(_tables()["dim_expression_keys"]["list"])
 
@@ -526,7 +562,8 @@ def _map_symbols(mapping: dict, counter: list[int]):
 
 
 def _rename_dim_symbols(doc: dict, notes: list[str], blockers: list[str],
-                        *, label: str, custom_ops=None) -> None:
+                        *, label: str, external_custom_ops:
+                        Optional[Iterable[str]] = None) -> None:
     """Rewrite the retired dim vocabulary (59db3827) through `spec_migrations
     .yaml`, in expression positions only.
 
@@ -613,7 +650,7 @@ def _rename_dim_symbols(doc: dict, notes: list[str], blockers: list[str],
 
     _rewrite_symbols(
         doc, symbol=symbol, parameter=parameter, expression=expression,
-        custom_ops=custom_ops)
+        external_custom_ops=external_custom_ops)
     if hits and not blockers:
         notes.append(
             f"renamed {hits} retired dim symbol(s) on {label} to the current "
@@ -1071,14 +1108,16 @@ def _migrate_custom_ops(doc: dict, notes: list[str], blockers: list[str],
 
 
 def _migrate_mapping(doc: dict, notes: list[str], blockers: list[str],
-                     components=None, models=None, custom_ops=None) -> bool:
+                     components=None, models=None,
+                     external_custom_ops:
+                     Optional[Iterable[str]] = None) -> bool:
     before = len(notes) + len(blockers)
     library = _LibraryDocuments("component", components, blockers)
     family = _LibraryDocuments("model", models, blockers)
     _rename_dim_symbols(
         doc, notes, blockers,
         label="the model" if isinstance(doc.get("model"), list)
-        else "this component", custom_ops=custom_ops)
+        else "this component", external_custom_ops=external_custom_ops)
     _rename_renamed_components(doc, notes)
     _migrate_custom_ops(
         doc, notes, blockers,

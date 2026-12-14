@@ -323,6 +323,9 @@ def test_a_model_custom_op_formal_is_visible_to_its_run_drafts():
 drafts: [rel]
 custom_ops:
   rel_logits_contract:
+    signature:
+      x: [B, s_ctx, H]
+    shape_kind: preserve
     couples_on: []
 """
     draft = """role: attention
@@ -333,6 +336,83 @@ outputs: [rel]
     bundle = normalize_bundle(
         "acme/Fork", spec, [], _source(), run_drafts={"rel": draft})
     assert [file.body for file in bundle.serving_files] == [draft]
+
+
+def test_a_draft_calling_a_custom_op_from_another_draft_keeps_its_formal():
+    spec = """match: {model_id: [acme/Fork]}
+drafts: [shared, caller]
+"""
+    shared = """role: attention
+custom_ops:
+  shared_op:
+    signature:
+      x: [B, s_ctx, H]
+    description: Shared synthetic custom op.
+    shape_kind: preserve
+    couples_on: []
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    caller = """role: attention
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    bundle = normalize_bundle(
+        "acme/Fork", spec, [], _source(),
+        run_drafts={"shared": shared, "caller": caller})
+    bodies = {file.path: file.body for file in bundle.serving_files}
+    assert bodies["backend/arch/components/drafts/caller.yaml"] == caller
+
+
+def test_a_draft_calling_a_formal_component_custom_op_keeps_its_formal():
+    shared = """role: attention
+custom_ops:
+  shared_op:
+    signature:
+      x: [B, s_ctx, H]
+    description: Formal-component synthetic custom op.
+    shape_kind: preserve
+    couples_on: []
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    caller = """role: attention
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    source = _source(components=[("shared", "library", shared)])
+    bundle = normalize_bundle(
+        "acme/Fork", "drafts: [caller]\n", [], source,
+        run_drafts={"caller": caller})
+    assert [file.body for file in bundle.serving_files] == [caller]
+
+
+def test_an_identity_call_to_a_component_custom_op_keeps_its_formal():
+    spec = """match: {model_id: [acme/Fork]}
+drafts: [shared]
+model:
+  - {name: embed, op: embedding, boundary_role: input_embedding}
+  - {name: x, op: shared_op, inputs: [embed], dims: {H: n_heads}}
+"""
+    shared = """role: attention
+custom_ops:
+  shared_op:
+    signature:
+      x: [B, s_ctx, H]
+    description: Component-declared synthetic custom op.
+    shape_kind: preserve
+    couples_on: []
+graph:
+  out: {op: shared_op, in: x, dims: {H: n_heads}}
+outputs: [out]
+"""
+    bundle = normalize_bundle(
+        "acme/Fork", spec, [], _source(), run_drafts={"shared": shared})
+    assert "H: n_heads" in bundle.spec_yaml
 
 
 def test_missing_draft_duplicate_path_and_formal_proposals_are_data_errors():

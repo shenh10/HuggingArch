@@ -428,6 +428,27 @@ def _draft_stem(path: str) -> Optional[str]:
     return None
 
 
+def _bundle_custom_op_namespace(identity_doc: dict,
+                                component_bodies: Mapping[str, str]) -> set:
+    """The effective custom-op names in one identity + component bundle.
+
+    The loader merges component-scoped `custom_ops` into the assembled spec, so
+    migration cannot treat the identity as the only declaration site. A
+    component that does not parse contributes nothing here; its own migration
+    reports the parse failure.
+    """
+    documents: list[Any] = [identity_doc]
+    for body in component_bodies.values():
+        try:
+            documents.append(load_yaml(body))
+        except yaml.YAMLError:
+            continue
+    names: set = set()
+    for document in documents:
+        names |= custom_op_names(document)
+    return names
+
+
 def _is_formal_component_path(path: str) -> bool:
     parts = _canonical_parts(path)
     return (len(parts) == 5
@@ -525,10 +546,12 @@ def normalize_bundle(
            for name, component in formal_source.components.items()},
         **bundle_draft_map, **run_draft_map,
     }
-    bundle_custom_ops = custom_op_names(identity_doc)
+    bundle_custom_ops = _bundle_custom_op_namespace(
+        identity_doc, component_bodies)
 
     identity_doc, identity_migrated = migrate_mapping(
-        identity_doc, component_bodies, formal_source.models)
+        identity_doc, component_bodies, formal_source.models,
+        external_custom_ops=bundle_custom_ops)
     if identity_migrated.blockers:
         raise refuse(model_id, identity_migrated)
 
@@ -549,8 +572,9 @@ def normalize_bundle(
             if formal.tier == "drafts":
                 kept_drafts.append(name)
             continue
-        migrated = migrate_yaml_text(body, component_bodies,
-                                     custom_ops=bundle_custom_ops)
+        migrated = migrate_yaml_text(
+            body, component_bodies,
+            external_custom_ops=bundle_custom_ops)
         if not migrated.ok:
             raise refuse(model_id, migrated)
         if migrated.changed:
