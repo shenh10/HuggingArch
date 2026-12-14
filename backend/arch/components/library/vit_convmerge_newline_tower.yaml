@@ -1,0 +1,75 @@
+# ViT tower with a conv patch merger and row-wise newline interleave.
+# Singleton aux_block wrapper — leaves land at bare `vit.*` paths.
+#
+# Forward (the HYV4-VL vision model is the source instance):
+#   x = embeddings.patch_embedding(pixel_values)          # Conv2d patch -> d_vis_model, biased
+#   x = x + interpolate(embeddings.position_embedding)    # learned patch-grid PE, bilinear
+#   for blk in layers: x = blk(x)                         # n_vis_layers pre-norm LayerNorm ViT blocks
+#   x = patch_merger(x) per temporal item                 # conv merge -> text width
+#
+# Patch merger:
+#   x = before_rms(x)                                     # RMSNorm(d_vis_model)
+#   x = proj.0(reshape-merge(x))                          # Conv2d(d_vis_model -> merge²·d_vis_model)
+#   x = gelu(x); x = proj.2(x)                            # Conv2d(merge²·d_vis_model -> d_model)
+#   x = cat([x, image_newline], width axis)               # one newline column per merged row
+#
+# There is no post-merge MLP, image begin/end/sep embedding, or after-RMS:
+# the second conv projects directly to the text width.
+#
+# The merge conv (kernel = stride = n_spatial_merge) folds an m×m spatial
+# patch into channels, so it is modelled as spatial_merge followed by linear.
+#
+# Required dims: n_vis_channels, s_patch, d_vis_model, n_vis_heads, d_vis_head,
+#                d_vis_ffn, n_vis_layers, n_spatial_merge, d_model,
+#                n_vis_pos_slots
+role: aux_block
+description: "ViT tower with a conv patch merger to text width and one newline token per merged row. Singleton wrapper (bare vit.* paths)."
+graph:
+  vit.embeddings.patch_embedding:  { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  # A learned position table used only as a weight table, never indexed by
+  # token ids. The checkpoint name is kept so the stored tensor matches the
+  # source module: `vit.embeddings.position_embedding.weight`.
+  vit.embeddings.position_embedding.weight: { op: parameter_tensor, shape: [n_vis_pos_slots, d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+  # Interpolate the learned patch-grid table to each item's current grid,
+  # dropping row 0 (the CLS slot), and repeat it over temporal frames.
+  vit.embeddings.add_pe:
+    op: position_table_add
+    in: [vit.embeddings.patch_embedding, vit.embeddings.position_embedding.weight]
+    dim: d_vis_model
+    formula: "y[(t,i,j), :] = x[(t,i,j), :] + bilinear_resize(table[1:].reshape(E, E, D), (h, w))[i, j, :]   (row 0 = CLS slot dropped; E = max image side / patch size; repeated over t frames)"
+  vit.layers:                      { op: hunyuan_vit_block, in: vit.embeddings.add_pe, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block }
+  # The pre-merge RMSNorm; the checkpoint stores only its gain.
+  vit.perceive.norm:               { op: rmsnorm, in: vit.layers, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  vit.perceive.spatial_merge:      { op: spatial_merge, in: vit.perceive.norm, dims: { n_spatial_merge: n_spatial_merge } }
+  # Merge conv: Conv2d(d_vis_model -> merge²·d_vis_model, k=merge, s=merge).
+  vit.perceive.proj.0:             { op: linear, in: vit.perceive.spatial_merge, dims: { in: "n_spatial_merge * n_spatial_merge * d_vis_model", out: "n_spatial_merge * n_spatial_merge * d_vis_model", bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  vit.perceive.proj.act:           { op: gelu, in: vit.perceive.proj.0, dim: "n_spatial_merge * n_spatial_merge * d_vis_model" }
+  # Output conv: Conv2d(merge²·d_vis_model -> d_model, k=1).
+  vit.perceive.proj.2:             { op: linear, in: vit.perceive.proj.act, dims: { in: "n_spatial_merge * n_spatial_merge * d_vis_model", out: d_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  vit.perceive.image_newline:      { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+  # The merged tokens are a (rows, columns) grid. The newline is expanded to
+  # ONE COLUMN of that grid (one entry per merged row) and concatenated on the
+  # WIDTH axis; only then is the grid flattened row-major. Thus an R×C grid
+  # becomes R×(C+1) tokens, with a newline after each row rather than a block
+  # of newlines at the end.
+  vit.perceive.grid:
+    op: view_split
+    in: vit.perceive.proj.2
+    axis: 1
+    dims: { s_vis_merge_rows: "img_h // (s_patch * n_spatial_merge)", s_vis_merge_cols: "img_w // (s_patch * n_spatial_merge)" }
+    formula: "x[.., r, c, :] = merged[.., r * C + c, :]   (r < R merged rows, c < C merged columns)"
+  vit.perceive.newline_col:        { op: broadcast, in: vit.perceive.image_newline, axis: 0, dims: { width: "1" }, formula: "nl[1, D] = image_newline.reshape(1, D)" }
+  vit.perceive.newline_rows:       { op: broadcast, in: vit.perceive.newline_col, axis: 0, dims: { width: "img_h // (s_patch * n_spatial_merge)" }, formula: "nl[R, 1, D] = nl.expand(R, 1, D)   (R = merged rows)" }
+  vit.perceive.newline_expand:     { op: broadcast, in: vit.perceive.newline_rows, axis: 0, dims: { width: "B * n_img" }, formula: "nl[N, R, 1, D] = nl.expand(N, R, 1, D)   (N = images in the encode walk)" }
+  vit.perceive.newline_concat:
+    op: concat
+    in: [vit.perceive.grid, vit.perceive.newline_expand]
+    axis: 2
+    dims: { in_a: "img_w // (s_patch * n_spatial_merge)", in_b: "1", out: "img_w // (s_patch * n_spatial_merge) + 1" }
+    formula: "y[.., r, c, :] = cat([grid, nl], dim=width)   (C -> C + 1)"
+  # Flatten the row-major grid, moving the feature axis out of the way first
+  # and restoring it last.
+  vit.perceive.channels_first:     { op: transpose, in: vit.perceive.newline_concat, axes: [0, 3, 1, 2], formula: "y[n, d, r, c] = x[n, r, c, d]" }
+  vit.perceive.row_major:          { op: view_merge, in: vit.perceive.channels_first, formula: "y[n, d, r * (C + 1) + c] = x[n, d, r, c]" }
+  vit.perceive.sequence:           { op: transpose, in: vit.perceive.row_major, axes: [0, 2, 1], formula: "y[n, s, d] = x[n, d, s]" }
+outputs: [vit.perceive.sequence]

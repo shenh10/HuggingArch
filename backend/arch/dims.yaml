@@ -988,6 +988,14 @@ symbols:
     meaning: >-
       The side in pixels of the fixed-size view a processor resizes every
       image to (Step-3.7's `vision_config.image_size`, 728).
+  s_vis_max_image:
+    kind: whole
+    group: vision_tower
+    meaning: >-
+      Maximum image side a vision position table covers. A table that also
+      stores one CLS slot has `((s_vis_max_image / s_patch)² + 1)` rows; the
+      current image's processed sides remain `img_h` / `img_w`.
+    config: max_image_size
   s_vis_crop:
     kind: whole
     group: vision_tower
