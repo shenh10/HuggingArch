@@ -10,6 +10,7 @@ from backend.code_trace.provider import recording
 from backend.measure.cache import KeyedCache, MemoryBackend
 from backend.inference.sol_data import (ServingLawPool, ServingWalkFacts,
                                         StepLawKey)
+from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
 from backend.inference.sol_pool import SolPool
 from backend.inference.parallel_config import ParallelConfig
 from tests.snapshots import snapshot_config
@@ -120,6 +121,7 @@ def _request(scaling, **changes):
         "avg_output_tokens": 256,
         "gpu_memory_fraction": 0.9,
         "selection_mode": "envelope",
+        "framework": DEFAULT_SWEEP_FRAMEWORK,
         "sol_only": True,
     }
     return InferenceParallelSweepRequest(**{**body, **changes})
@@ -139,6 +141,7 @@ def _estimateRequest(scaling, **changes):
         "seq_lens": list(GALLERY_SEQ_LENS),
         "batch_grid": [BatchPoint(**point) for point in SCALING_BATCH_GRID],
         "avg_output_tokens": 256,
+        "framework": DEFAULT_SWEEP_FRAMEWORK,
         "gpu_memory_fraction": 0.9,
         "selection_mode": "envelope",
         "sol_only": True,
@@ -477,9 +480,10 @@ def test_an_infeasible_rtx_context_has_no_step_on_either_path(
                            decode_batch_size=1),
                 BatchPoint(key="max", prefill_batch_size=1,
                            decode_batch_size=None),
-            ],
-            avg_output_tokens=256, gpu_memory_fraction=0.9,
-            selection_mode="envelope", sol_only=True, **floor_change)
+                ],
+                avg_output_tokens=256, gpu_memory_fraction=0.9,
+                selection_mode="envelope", sol_only=True,
+                framework=DEFAULT_SWEEP_FRAMEWORK, **floor_change)
         reused = scaling._sharedWalkResults(
             scaling._ESTIMATE, scaling._estimate_plan(req))
         assert set(reused) == {0}

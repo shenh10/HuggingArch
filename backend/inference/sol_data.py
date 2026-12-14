@@ -95,6 +95,10 @@ class ServingWalkFacts:
 
     @classmethod
     def producer(cls) -> "ServingWalkFacts":
+        # The public Scaling/Gallery producer walks the post-fusion graph
+        # union; direct single-model estimates still name their own concrete
+        # framework.
+        from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
         return cls(
             output_tokens=GALLERY_OUTPUT_TOKENS,
             gpu_memory_fraction=GPU_MEMORY_FRACTION_DEFAULT,
@@ -105,7 +109,7 @@ class ServingWalkFacts:
             speculative_draft=None,
             include_aux_weights=False,
             host_offload=True,
-            framework="",
+            framework=DEFAULT_SWEEP_FRAMEWORK,
             framework_options=(),
             kv_block_size=None,
             prefill_chunk_size=defaultPrefillChunkSize,
