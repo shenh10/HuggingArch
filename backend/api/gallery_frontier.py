@@ -103,6 +103,7 @@ from backend.arch.snapshots import iter_snapshot_ids
 from backend.inference.batch_sweep import measure_points
 from backend.inference.capacity import max_batch_rung, point_served
 from backend.inference.card import Card
+from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
 from backend.measure import lookup as _measure_lookup
 from backend.measure.measured import DECLINED, STATES, blend
 from backend.measure.lookup import MeasurementsUnavailable
@@ -349,6 +350,7 @@ def _layout_request(model_id: str, gpu_sku: str, fraction: float,
         avg_output_tokens=GALLERY_OUTPUT_TOKENS,
         seq_lens=list(GALLERY_SEQ_LENS),
         batch_grid=[BatchPoint(**bp) for bp in FRONTIER_BATCH_GRID],
+        framework=DEFAULT_SWEEP_FRAMEWORK,
         # Keys on each point so Kernel Bench rows can fold later; the walk
         # itself reads no measurements (`measurement_scope` stays none).
         selection_mode=_GALLERY_SELECTION,

@@ -50,9 +50,10 @@ from .benchmark_identity import (
     operand_ports_of,
     routed_launch,
 )
-from .framework_bindings import (DEFAULT_FRAMEWORK, THEORY, CardEnvironment,
-                                 DispatchDecision, ResolvedLaunch,
-                                 ServingDeployment, get_binding)
+from .framework_bindings import (BEST_FUSION, DEFAULT_FRAMEWORK, THEORY,
+                                 CardEnvironment, DispatchDecision,
+                                 ResolvedLaunch, ServingDeployment,
+                                 best_fusion_binding, get_binding)
 # Top-level is safe here: module_rows pulls only arch.eval layers, not
 # pipeline/phases (which is why the pipeline import below stays lazy).
 from .module_rows import physical_module_rows
@@ -1176,6 +1177,9 @@ def resolve_framework_binding(
     fw = framework or DEFAULT_FRAMEWORK
     if fw == THEORY:
         return THEORY, None
+    if fw == BEST_FUSION:
+        return BEST_FUSION, best_fusion_binding().deployed(
+            deployment, card=card)
     framework_binding = get_binding(fw)
     if framework_binding is not None and deployment is not None:
         framework_binding = framework_binding.deployed(deployment, card=card)
@@ -1247,6 +1251,10 @@ def _resolve_overlay_context(
 
     fw, framework_binding = resolve_framework_binding(
         framework=framework, deployment=deployment, card=card)
+    if fw == BEST_FUSION and selection_mode == "latest":
+        raise ValueError(
+            "best_fusion is a graph-only union with no framework dispatch; "
+            "use selection_mode=envelope or theoretical_only")
 
     strategy = "envelope" if selection_mode == "envelope" else "latest"
     return (fw, framework_binding, strategy, enable_measured_lookup)

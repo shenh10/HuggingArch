@@ -2478,6 +2478,56 @@ FRAMEWORK_BINDINGS: Dict[str, FrameworkBinding] = (
 )
 
 
+#: A graph-only mode, not a fourth serving framework: the union of every
+#: fused op a shipped binding declares. It exists for SOL-style questions
+#: ("what would the best shipped fusion boundary do here?") and deliberately
+#: keeps only the graph half of each condition — architecture, phase, dims,
+#: roles and the other walk facts — while dropping the deployment and card
+#: halves. A request still names a card for the roofline; this mode does not
+#: claim the card's framework can launch every pattern, so it is an upper
+#: bound, never a serving-path audit.
+BEST_FUSION = "best_fusion"
+
+
+#: The default graph mode for public sweeps and Gallery frontiers: the
+#: post-fusion, framework-union boundary, with Kernel Bench's measured
+#: envelope selecting rows. Direct single-model estimates keep the concrete
+#: `DEFAULT_FRAMEWORK` unless the request names another mode.
+DEFAULT_SWEEP_FRAMEWORK = BEST_FUSION
+
+
+def best_fusion_binding() -> FrameworkBinding:
+    """The shipped-fusion union as a synthetic `FrameworkBinding`.
+
+    This is the graph-level analogue of Kernel Bench's per-op envelope: every
+    fused span some audited framework can launch, applied under the shared
+    specificity order. Two frameworks that reach the same graph condition
+    contribute one entry; their source provenance is not copied because this
+    binding is not a release and must not masquerade as one. It carries no
+    precision launches, edge dtypes, kernel dispatches or server flags.
+    """
+    entries: list[tuple[str, FusionImplementation]] = []
+    seen: set[tuple[str, GraphCondition, Optional[str]]] = set()
+    for binding in FRAMEWORK_BINDINGS.values():
+        for op_name, impl in binding.op_implementations:
+            alternatives = tuple(when.graph for when in impl.whens)
+            for graph in alternatives or (GraphCondition(),):
+                key = (op_name, graph, impl.crosses)
+                if key in seen:
+                    continue
+                seen.add(key)
+                entries.append((op_name, FusionImplementation(
+                    whens=(DispatchCondition(graph=graph),),
+                    crosses=impl.crosses,
+                )))
+    entries.sort(key=lambda entry: match_order(entry[0]))
+    return FrameworkBinding(
+        framework=BEST_FUSION,
+        audited_at=AuditedAt(tag="union", commit=""),
+        op_implementations=tuple(entries),
+    )
+
+
 #: The framework an estimate names when no framework binding is to decide
 #: it: the engine's own analysis, with no fusion rewrite. Validate's analysis replay runs under it.
 THEORY = "theory"

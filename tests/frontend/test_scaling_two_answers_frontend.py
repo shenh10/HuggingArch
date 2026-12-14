@@ -64,6 +64,8 @@ def test_sol_first_and_a_failed_measured_answer_keeps_the_curves(browser_base): 
     s.goto("/inference.html")
     s.page.wait_for_selector("#infer-throughput canvas", timeout=15000)
     assert bodies and all(b.get("sol_only") is True for b in bodies), bodies
+    assert bodies and all(b.get("framework") == "best_fusion" for b in bodies)
+    assert bodies and all(b.get("selection_mode") == "envelope" for b in bodies)
     s.page.wait_for_timeout(500)
     assert all(b.get("sol_only") is True for b in bodies), "measured asked while unticked"
     assert s.count("/inference/estimate-sweep") == 0

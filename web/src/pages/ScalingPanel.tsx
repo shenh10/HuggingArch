@@ -45,6 +45,11 @@ const MODE_LABEL: Record<ParSweepMode, string> = {
  *  degree, so a change only changes the local slice. */
 const BATCH_PAR_DEGREE = 8;
 
+/** The default graph mode for the public Scaling sweep: the backend's
+ *  post-fusion, framework-union boundary. The Plan card can still name a
+ *  concrete framework; empty means this default, matching warm's request. */
+const DEFAULT_SWEEP_FRAMEWORK = "best_fusion";
+
 
 /** The GPU-count ladder KV storage may be read at, as the backend declares
  *  it (`sweep_grid.SCALING_DEGREES` via `/inference/defaults`) — the same
@@ -2162,6 +2167,7 @@ export function ScalingPanel(props: {
     // The SOL answer prices every context, so holding another one re-asks
     // nothing; the measured answer is read live, so it asks only for the
     // context the Throughput section holds (`measuredCtx`).
+    const sweepFramework = props.framework?.trim() || DEFAULT_SWEEP_FRAMEWORK;
     const base = {
       model_id: id,
       modes: [...PAR_SWEEP_MODES],
@@ -2171,7 +2177,7 @@ export function ScalingPanel(props: {
       ...(props.launchFloorUs == null ? {} : { launch_floor_us: props.launchFloorUs }),
       avg_output_tokens: props.outTok ?? SWEEP_OUTPUT_TOKENS,
       selection_mode: props.selectionMode || "envelope",
-      ...(props.framework?.trim() ? { framework: props.framework.trim() } : {}),
+      framework: sweepFramework,
       ...(props.kvBlock ? { kv_block_size: Number(props.kvBlock) } : {}),
       ...(rho ? { ep_load_factor: rho } : {}),
       ...specBody,

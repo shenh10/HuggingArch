@@ -72,6 +72,7 @@ from backend.api import offload
 from backend.measure import pool
 from backend.inference import gpu_specs
 from backend.inference.card import Card
+from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
 from backend.inference.parallel_sweep import (
     ALL_MODES,
     default_sweep_gpus,
@@ -132,11 +133,14 @@ def _gpu_list(
 # on the EXACT cache key production traffic reads. Sources:
 #   web/src/pages/ScalingPanel.tsx  — the one model-level parallel fetch body
 #   web/src/pages/Inference.tsx     — seeded state defaults (0.9 / "envelope")
+# The framework is the backend's sweep default (`DEFAULT_SWEEP_FRAMEWORK`),
+# mirrored by ScalingPanel's empty-framework fallback: post-fusion union.
 # Precision is not mirrored: the panel's default is as shipped, and the
 # sweep key holds a precision profile by its key (`sweep_cache_key`), so a
 # request naming as shipped and one naming nothing share one entry.
 _SCALING_FRAC = 0.9                  # Inference.tsx useState(0.9)
 _SCALING_SELECTION_MODE = "envelope"  # Inference.tsx useState("envelope")
+_SCALING_FRAMEWORK = DEFAULT_SWEEP_FRAMEWORK
 # The Scaling panel's model-level SOL POST sends Plan's output length: the request
 # length `in + out` sizes the KV, so it is a keyed field. Its default is the
 # routine grid's, which is also the canonical serving records' — another
@@ -176,6 +180,7 @@ def default_scaling_sweep_request(model_id: str,
         gpu_memory_fraction=_SCALING_FRAC,
         avg_output_tokens=_PLAN_OUTPUT_TOKENS,
         selection_mode=_SCALING_SELECTION_MODE,
+        framework=_SCALING_FRAMEWORK,
         gpu_skus=list(gpu_skus) if gpu_skus is not None else None,
         batch=None,  # each config's max
         sol_only=True,  # the panel's first POST; its measured one is live

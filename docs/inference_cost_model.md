@@ -274,6 +274,23 @@ release named by `audited_at`. When a kernel path is unreachable because of a bu
 in that release, the binding moves to a release where the path works; the plan is
 not dropped to accommodate a framework bug.
 
+For a **graph-level upper bound**, a request may name
+`framework: best_fusion` instead. That mode synthesizes the union of every
+fused op a shipped binding declares, keeps only the graph half of each
+condition (architecture, phase, dims, roles and the other walk facts), and
+applies the entries in the shared specificity order. It is the graph analogue
+of Kernel Bench's per-op envelope, not a serving-path audit: it deliberately
+does not claim that a particular card or framework can launch every winner.
+Use it for SOL-style “best shipped fusion boundary” questions; use a real
+binding when the answer must say what a serving stack actually dispatches.
+It has no kernel dispatch, so `selection_mode: latest` is refused; read it as
+`theoretical_only` or let the measured fold use the per-op `envelope`.
+Server options are refused for the same reason: they select a framework path,
+and this mode has no framework path of its own.
+The public Scaling sweep and Gallery frontier default to this mode with
+`selection_mode: envelope`; a request that names a concrete framework keeps
+that framework's post-fusion graph instead.
+
 ### How precisely to model a dispatch condition
 
 A framework decides which kernel to run from many facts: the phase, the

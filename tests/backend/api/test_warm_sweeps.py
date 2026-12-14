@@ -113,7 +113,8 @@ def _frontend_first_visitor_body(model_id: str) -> dict:
     from web/src/pages/ScalingPanel.tsx (fetch body) + Inference.tsx (seeded
     defaults: frac 0.9, selection 'envelope', and Plan's output length
     `outTok` = 256, the routine grid's; precision as shipped, which the panel sends as no
-    `precision` at all). Its contexts are the shared grid (`GALLERY_SEQ_LENS`),
+    `precision` at all). The framework is the panel's empty-framework fallback:
+    the post-fusion `best_fusion` graph mode. Its contexts are the shared grid (`GALLERY_SEQ_LENS`),
     whichever context its dropdown shows. The panel sends neither gpu_skus nor
     the ignored gpu_sku: the server's curated card series is part of the
     answer."""
@@ -124,6 +125,7 @@ def _frontend_first_visitor_body(model_id: str) -> dict:
         "gpu_memory_fraction": 0.9,
         "avg_output_tokens": 256,
         "selection_mode": "envelope",
+        "framework": "best_fusion",
         "sol_only": True,
     }
 
