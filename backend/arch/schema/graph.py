@@ -9,7 +9,7 @@ import backend.arch.roles as roles
 from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.law_text import literal_int
 from backend.arch.op_names import may_only_cover, op_names
-from backend.arch.ops_base import DISPATCH_OP, ShapeKind
+from backend.arch.ops_base import DISPATCH_OP
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
                       model_validator)
 
@@ -36,9 +36,7 @@ _STACK_ADDRESSABLE_LEAVES = op_names(
         "a sibling checkpoint address is restricted to stored parameter "
         "leaves whose exact header shape the walk can join; a new "
         "weight-bearing op must first declare that rule",
-        lambda _name, spec: spec.weight_shape is not None
-        and spec.shape_kind is ShapeKind.SOURCE
-        and not spec.is_buffer))
+        lambda _name, spec: spec.is_identity_source()))
 
 
 
