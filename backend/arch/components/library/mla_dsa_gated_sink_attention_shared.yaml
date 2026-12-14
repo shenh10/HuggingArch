@@ -53,6 +53,12 @@ variant_phases: [prefill, decode]
 # threaded across the stack as the `dsa_topk` stream; `qk_score` consumes it as
 # its third input.
 reads: [dsa_topk]
+# A caller that borrows this layer's cached latent/rope key (Hy4's DFly draft)
+# may read them cross-stack; stacks that do not declare the streams ignore
+# these exports.
+stream_out:
+  mla_latent: kv_a_layernorm
+  mla_rope_key: k_pe_rope
 
 graph:
   # --- sigmoid output gate (gated_mla), computed from the block input ---

@@ -60,6 +60,10 @@ blocks:
     graph:
       attn: { op: mla_dsa_gated_sink_attention, in: x, params: { rope: rope_emb } }
     outputs: [attn]
+  shared_target_blk:
+    graph:
+      attn: { op: mla_dsa_gated_sink_attention_shared, in: x, params: { rope: rope_emb } }
+    outputs: [attn]
   draft_blk:
     graph:
       attn: { op: mla_dsa_gated_sink_borrowed_kv_attention, in: x, params: { rope: rope_emb } }
@@ -105,6 +109,22 @@ CONFIG = {
     "torch_dtype": "bfloat16",
     "dfly_target_index_layer": [0, 1],
     "dfly_target_kv_layers": [0, 1],
+}
+
+SHARED_SPEC = SPEC.replace(
+    "    template: target_blk",
+    """    per_layer:
+      assign:
+        - { type: target_blk, layers: ["0"] }
+        - { type: shared_target_blk, rest: true, reads_from: { dsa_topk: "0" } }
+      map:
+        target_blk: { template: target_blk }
+        shared_target_blk: { template: shared_target_blk }""",
+)
+SHARED_CONFIG = {
+    **CONFIG,
+    "dfly_target_index_layer": [0, 0],
+    "dfly_target_kv_layers": [1, 1],
 }
 
 BAD_SPEC = """
@@ -168,7 +188,7 @@ REAL_HY4_SHAPE_SPEC = reduce(
 MROPE_SPEC = SPEC.replace("rope: rope_emb", "rope: mrope")
 
 
-def _resolve_spec(text: str = SPEC):
+def _resolve_spec(text: str = SPEC, config: dict = CONFIG):
     with tempfile.NamedTemporaryFile("w", suffix=".yaml", delete=False) as f:
         f.write(text)
         path = f.name
@@ -177,7 +197,7 @@ def _resolve_spec(text: str = SPEC):
         spec = loader.load_model_spec(path)
     finally:
         os.unlink(path)
-    resolved = loader.resolve(spec, CONFIG)
+    resolved = loader.resolve(spec, config)
     assert resolved is not None
     return resolved
 
@@ -320,6 +340,28 @@ def test_borrowed_feature_union_owns_no_slots_and_keeps_k_v_laws_agreed():
         assert {ref.tensor for ref in reads} == {
             "kv_a_layernorm", "k_pe_rope",
         }
+
+
+def test_shared_indexer_targets_publish_borrowed_kv_streams():
+    resolved = _resolve_spec(SHARED_SPEC, SHARED_CONFIG)
+    program = Program.of(resolved)
+    shared_targets = [
+        node for node in program.language_nodes()
+        if node.op == "mla_dsa_gated_sink_attention_shared"
+    ]
+    assert shared_targets
+    for stream in ("mla_latent", "mla_rope_key"):
+        # Layer 1 is the shared-indexer target selected by SHARED_SPEC.
+        assert ((1,), 1, stream) in program.ir.stream_writes
+
+    analysis = (
+        Deployment(program)
+        .at(batch=1, input_tokens=7, s_verify=7)
+        .during("decode", cache_len=8)
+        .analyze()
+    )
+    assert context_span_gaps(analysis) == ()
+    assert borrowed_by_call(analysis)
 
 
 def test_kv_context_agreement_gate_refuses_a_divergent_v_stream():
