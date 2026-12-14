@@ -18,6 +18,7 @@ from backend.arch import dims as dims_registry
 from backend.arch.block_label import (derive_block_label, differing_slots,
                                       distinct_block_labels)
 from backend.arch.ops import OP_REGISTRY
+from backend.arch.op_names import may_only_cover, op_names
 from backend.arch.eval.dim import eval_dim_expr, names_of, value_of, varies
 from backend.arch.eval.binding import rederived_values
 from backend.arch.spec_id_compose import compose_weight_name
@@ -1757,6 +1758,15 @@ def finalize_ir_tree(tree: SpecIRTree) -> None:
     resolve_tied_weights(tree)
 
 
+_TIED_TABLE_READERS = op_names(
+    "embedding", "linear",
+    covers=may_only_cover(
+        "a tied table reader is a weight-bearing op whose stored table the "
+        "tie resolver validates by raw axes",
+        lambda _name, spec: spec.weight_shape is not None
+        and not spec.is_buffer))
+
+
 def resolve_tied_weights(tree: SpecIRTree) -> None:
     """Set `tied_to_uid` on every node whose `tied_to` names a layer in
     the model list, by the scope the schema gives the name
@@ -1837,7 +1847,7 @@ def resolve_tied_weights(tree: SpecIRTree) -> None:
                 f"{node.display_path}: an embedding may tie only to an "
                 f"earlier `op: embedding`, not {target.display_path}'s "
                 f"`op: {target.op}`")
-        if node.op == "linear" and target.op not in ("embedding", "linear"):
+        if node.op == "linear" and target.op not in _TIED_TABLE_READERS:
             raise ValueError(
                 f"{node.display_path}: a tied output head may reuse an "
                 f"embedding or linear table, not {target.display_path}'s "

@@ -466,7 +466,7 @@ _CANONICAL_DIMS: Dict[str, Any] = {
         # length a `read: all` stream hands a layer, and `M` the routed rows
         # a step hands an expert bank.
         "B", "s_ctx", "s_query", "s_kv", "s_past", "n_verify", "s_pairs",
-        "s_attend", "Sar", "M",
+        "s_attend", "s_sampled", "Sar", "M",
         # Linear in/out
         "in", "out",
         # Standard model dims (size + flag)

@@ -183,6 +183,13 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/evaluator.py::Evaluator._eval_primitive::equality-decision#2",
     "backend/arch/eval/evaluator.py::Evaluator._eval_primitive::zero-test",
     "backend/arch/eval/evaluator.py::Evaluator._joined::equality-decision",
+    # The extent axes on either side of this fixed point are compared with
+    # `same_law`. The remaining comparison is `EdgeState`, a frozen dataclass
+    # whose equality is layout/value algebra and deliberately excludes
+    # workload, provenance, and cache lineage; it is not a magnitude and
+    # cannot hold a free symbol.
+    "backend/arch/eval/evaluator.py::Evaluator._require_step_carry_fixed_point::equality-decision",
+    "backend/arch/eval/evaluator.py::Evaluator._require_step_carry_fixed_point::equality-decision#2",
     "backend/arch/eval/evaluator.py::Evaluator._refuse_view_selecting_an_iteration::zero-test",
     # `expr_of(k) * expr_of(g) * expr_of(batch) * expr_of(seq) / expr_of(e)`
     # builds the EXPRESSION half of `M`, under two guards the scan cannot

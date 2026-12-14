@@ -1176,10 +1176,14 @@ def serialize_post_tree(post_tree, resolved_spec, *,
                 # what it plays to this one: a part the declaration named
                 # for a slot (`_node_build` stamped it) rides along, keyed
                 # by that slot and not by where it lands in this list.
-                declared = {op["position"]: op.get("role")
+                declared = {op["position"]: (op.get("role"), op.get("kind"))
                             for op in _operands.of(d)} if attached else {}
                 _operands.set_(d, [
-                    _operands.make(ref, role=declared.get(position),
+                    _operands.make(ref,
+                                   role=(declared.get(position)
+                                         or (None, None))[0],
+                                   kind=(declared.get(position)
+                                         or (None, None))[1],
                                    position=position)
                     for position, ref in enumerate(spine)])
                 backbone.append(node.display_path)

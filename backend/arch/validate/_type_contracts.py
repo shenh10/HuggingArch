@@ -43,6 +43,7 @@ from typing import Dict, List, Optional, Set, Tuple
 import sympy as sp
 
 import backend.arch.roles as roles
+from backend.arch.op_names import membership_is, op_names
 from backend.arch.eval.cache import (
     borrowed_by_call,
     context_span_gaps,
@@ -165,12 +166,17 @@ class _LineageView:
         }
 
 
-_SCORE_OPS = frozenset((
-    "attention_score", "swa_attention_score", "dsa_attention_score",
-))
-_APPLY_OPS = frozenset((
-    "attention_apply", "swa_attention_apply", "dsa_attention_apply",
-))
+_SCORE_OPS = op_names(
+    "attention_score", "attention_score_unscaled", "dsa_attention_score",
+    "swa_attention_score",
+    covers=membership_is(
+        "the score half of an attention kernel, as the op declaration says",
+        lambda _name, spec: spec.attention_kernel == "score"))
+_APPLY_OPS = op_names(
+    "attention_apply", "dsa_attention_apply", "swa_attention_apply",
+    covers=membership_is(
+        "the apply half of an attention kernel, as the op declaration says",
+        lambda _name, spec: spec.attention_kernel == "apply"))
 
 
 def _input_uid(node, index: int) -> Optional[int]:

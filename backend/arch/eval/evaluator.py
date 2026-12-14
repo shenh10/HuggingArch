@@ -811,7 +811,9 @@ class Evaluator:
                 f"{self.program.spec.name}: stack {stage.name!r} step carry "
                 f"{carry.stream!r} must be [B, 1], got entry {entry_axes!r} "
                 f"and exit {out_axes!r}")
-        if entry_axes != out_axes or entry.state != out.state:
+        if (not all(same_law(left, right)
+                    for left, right in zip(entry_axes, out_axes, strict=True))
+                or entry.state != out.state):
             raise ValueError(
                 f"{self.program.spec.name}: stack {stage.name!r} step carry "
                 f"{carry.stream!r} changes between entry {entry_axes!r} / "

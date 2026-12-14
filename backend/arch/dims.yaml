@@ -1486,6 +1486,13 @@ symbols:
       Distinct from `s_ctx`: its bound extent is commonly one even when the
       source query stream is context-parallel. Whole: no degree cuts it — the
       sampled rows live on the rank that owns them.
+  out:
+    kind: whole
+    group: engine_dims
+    meaning: >-
+      Rows an explicitly shaped op emits. The op owns the slot; the call site
+      binds the phase or model axis that owns the extent (a speculative query
+      block binds its verify width).
   d_reduce:
     kind: whole
     group: gemm_axes
@@ -1741,3 +1748,10 @@ symbols:
       tokens, but no extent — nothing splits it, and every token's factor
       depends on that token's own position alone.
     config: log_scaling_n_floor
+  fill_token:
+    kind: constant
+    group: function_constants
+    meaning: >-
+      The token id a `token_block` writes after its seed row. A function
+      constant, not an extent: nothing splits it and the walk reads it from
+      the node's own frame.

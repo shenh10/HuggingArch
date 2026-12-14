@@ -51,6 +51,7 @@ KEY = "operands"
 
 
 def make(producer: str, port: str = "", role: Optional[str] = None,
+         kind: Optional[str] = None,
          position: Optional[int] = None) -> Dict[str, Any]:
     """One operand. Empty port / absent role stay off the dict, so the
     payload spells only what the graph actually says."""
@@ -59,6 +60,8 @@ def make(producer: str, port: str = "", role: Optional[str] = None,
         operand["port"] = port
     if role:
         operand["role"] = role
+    if kind and kind != "activation":
+        operand["kind"] = kind
     if position is not None:
         operand["position"] = position
     return operand

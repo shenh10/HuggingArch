@@ -1617,14 +1617,14 @@ class Program:
         if direct is not None:
             return direct
         reference = bound[(node.uid, index)]
-        if not isinstance(reference, Reference) and hasattr(reference, "resolve"):
+        if not isinstance(reference, Reference):
             # A carried value is resolved into a Reference only at analysis
             # close. A strict step-loop carry is closed at the schema and
             # evaluator as a token edge, so a lookup may read its generated
             # exits; an ordinary carried stream is not an ids edge.
             if reference.model_input is not None:
                 return reference.model_input
-            if getattr(reference, "strict", False):
+            if reference.strict:
                 return GENERATED_TOKENS
             raise ValueError(
                 f"{self.spec.name}: {node.display_path} reads a carried "
