@@ -4,6 +4,7 @@ from __future__ import annotations
 from dataclasses import replace
 
 from backend.inference.card import Card
+from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.sol_data import (
     ServingWalkFacts,
@@ -34,7 +35,7 @@ def test_environment_facts_use_the_same_owner_as_the_producer():
         "speculative_draft": None,
         "include_aux_weights": False,
         "host_offload": True,
-        "framework": "",
+        "framework": DEFAULT_SWEEP_FRAMEWORK,
         "framework_options": {"flag": 2},
         "kv_block_size": None,
         "prefill_chunk_size": 8192,

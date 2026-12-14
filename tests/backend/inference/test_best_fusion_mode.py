@@ -12,8 +12,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.inference.calibration_overlay import (
     _resolve_overlay_context, resolve_framework_binding)
 from backend.inference.framework_bindings import (
-    BEST_FUSION, FRAMEWORK_BINDINGS, CardEnvironment, ServingDeployment,
-    best_fusion_binding, match_order,
+    BEST_FUSION, DEFAULT_FRAMEWORK, FRAMEWORK_BINDINGS, CardEnvironment,
+    ServingDeployment, best_fusion_binding, match_order,
 )
 from backend.inference.gpu_specs import get_gpu
 from backend.inference.parallel_sweep import default_sweep_gpus
@@ -63,6 +63,12 @@ class TestBestFusionBinding(unittest.TestCase):
         self.assertEqual((framework, binding.framework),
                          (BEST_FUSION, BEST_FUSION))
         self.assertIn("fused_norm_rope", binding.fused_ops())
+
+
+    def test_an_unnamed_direct_estimate_keeps_the_concrete_default(self):
+        framework, binding = resolve_framework_binding(framework=None)
+        self.assertEqual(framework, DEFAULT_FRAMEWORK)
+        self.assertEqual(binding.framework, DEFAULT_FRAMEWORK)
 
     def test_server_flags_are_refused_because_the_union_is_graph_only(self):
         with self.assertRaisesRegex(ValueError, "reads no server flag"):
