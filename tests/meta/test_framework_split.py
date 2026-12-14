@@ -44,6 +44,7 @@ class Attention(nn.Module):
         self.experts = FusedMoEFactory(n_experts, h, d)
         self.indexer = Indexer(h)
         self.lm_head = self.lm_head.tie_weights(self.embed_tokens)
+        self.hc_norm = GroupedGemmaRMSNorm(hc_count * h)
 '''
 IMPORTED = '''
 class Base(nn.Module):
@@ -94,6 +95,12 @@ def test_the_models_own_files_answer_before_an_imported_one(tmp_path):
 def test_a_module_the_table_does_not_know_is_no_answer(tmp_path):
     answer = _vllm(tmp_path).answer("blk|self_attn.indexer.wk")
     assert answer.placement is None and "Indexer" in answer.why
+
+
+def test_vllm_grouped_gemma_rms_norm_is_replicated(tmp_path):
+    answer = _vllm(tmp_path).answer("blk|hc_norm")
+    assert answer.placement == "replicated"
+    assert answer.citation == "vllm/models/m/own.py:14 GroupedGemmaRMSNorm"
 
 
 def test_a_stack_is_written_only_when_every_node_agrees(tmp_path):

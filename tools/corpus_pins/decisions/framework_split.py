@@ -243,7 +243,8 @@ class VllmSplit(FrameworkSplit):
         "MergedColumnParallelLinear": SPLIT, "QKVParallelLinear": SPLIT,
         "VocabParallelEmbedding": SPLIT, "ParallelLMHead": SPLIT,
         "ReplicatedLinear": REPLICATED, "Linear": REPLICATED, "Embedding": REPLICATED,
-        "RMSNorm": REPLICATED, "GemmaRMSNorm": REPLICATED, "LayerNorm": REPLICATED,
+        "RMSNorm": REPLICATED, "GemmaRMSNorm": REPLICATED,
+        "GroupedGemmaRMSNorm": REPLICATED, "LayerNorm": REPLICATED,
         # vLLM's input-embedding factory: a VocabParallelEmbedding, replicated
         # only under the VLLM_REPLICATE_EMBED switch
         "make_input_embedding": SPLIT,
