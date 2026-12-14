@@ -90,6 +90,13 @@ _SUMMARY_COLUMNS = ("id,model_id,agent_cli,status,pr_url,created_at,"
 _RECORD_COLUMNS = (f"{_SUMMARY_COLUMNS},user_id,revision,run_started_at,"
                    "spec_yaml,snapshot_json,new_component_yamls")
 
+#: A whole record bundle — identity, components, and the snapshot the fix was
+#: judged against — is hundreds of kilobytes. The service's 10-second default
+#: is for metadata-shaped writes; a bundle write can legitimately still be in
+#: flight then, and Agent Fix would throw away a validated repair as a storage
+#: failure.
+_BUNDLE_WRITE_TIMEOUT = 60.0
+
 
 def _project_pending(row: dict) -> dict:
     """Split `pending_detail` into the names callers already use. Storage
@@ -118,7 +125,7 @@ def _write_rpc(fn: str, body: dict) -> dict:
     `failed` outcome with its reason, never as an exception."""
     url, key = supabase_env.service_role()
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=_BUNDLE_WRITE_TIMEOUT) as client:
             r = client.post(f"{url}/rest/v1/rpc/{fn}", json=body,
                             headers=supabase_rest.service_headers(key))
     except httpx.RequestError as e:
@@ -578,7 +585,7 @@ def update_spec(
     if snapshot_json:
         patch["snapshot_json"] = snapshot_json
     try:
-        with httpx.Client(timeout=10.0) as client:
+        with httpx.Client(timeout=_BUNDLE_WRITE_TIMEOUT) as client:
             r = client.patch(base, params=params,
                              headers={**headers, "Prefer": "return=representation"},
                              json=patch)

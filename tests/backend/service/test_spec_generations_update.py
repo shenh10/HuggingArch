@@ -182,3 +182,47 @@ def test_update_spec_owner_scope_in_params(httpx_mock):
     req = httpx_mock.get_requests()[-1]
     assert "user_id=eq.owner-1" in str(req.url)
     assert "id=eq.r1" in str(req.url)
+
+
+def test_bundle_writes_wait_for_whole_record_payloads(monkeypatch):
+    """Both fix write-backs carry the full record bundle, not a metadata row.
+
+    Agent Fix validated Inkling and Hy4, then lost both writes to the same
+    ten-second client timeout while full-record reads of the same rows took
+    4-15 seconds. The bundle write timeout is therefore a property of the
+    payload, declared once and used by the RPC write and the in-place PATCH.
+    """
+    timeouts = []
+
+    class Response:
+        status_code = 200
+        text = ""
+
+        def json(self):
+            return {"outcome": "recorded", "id": "r1"}
+
+    class FakeClient:
+        def __init__(self, timeout=None):
+            timeouts.append(timeout)
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, *args, **kwargs):
+            return Response()
+
+        def patch(self, *args, **kwargs):
+            class Row(Response):
+                def json(self):
+                    return [{"id": "r1"}]
+            return Row()
+
+    monkeypatch.setattr(G.supabase_env, "configured", lambda: True)
+    monkeypatch.setattr(G.httpx, "Client", FakeClient)
+    assert G.record(model_id="o/m", user_id="u", spec_yaml="new") == {
+        "outcome": "recorded", "id": "r1"}
+    assert G.update_spec("r1", spec_yaml="new", new_component_yamls=[]) is True
+    assert timeouts == [G._BUNDLE_WRITE_TIMEOUT] * 2
