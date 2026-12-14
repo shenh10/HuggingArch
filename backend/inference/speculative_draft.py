@@ -7,13 +7,16 @@ over K + 1 positions — the last accepted token plus the K drafts
 acceptance rate: `(1 + α·K) × B` accepted tokens per step.
 
 This module prices the draft forwards, when the request asks for them. The
-draft graph is the model's own MTP stack (`aux_kind: mtp`), priced by the same
-per-op machinery as the verify rows (`pipeline.analyze` with `timed_stacks`),
-so its weight reads, KV/state reads and activations come from the same
-leaves the rest of the estimate uses. The draft runs the one way every page
-prices it, EAGLE's (and vLLM's MTP proposer's): one draft forward per draft
-token, each over 1 token per sequence — K forwards. EAGLE serves one draft
-head or several by the same recursion, so K is the only knob.
+draft graph is the model's own MTP stack (`aux_kind: mtp`) or a declared
+speculative stack, priced by the same per-op machinery as the verify rows
+(`pipeline.analyze` with `timed_stacks`), so its weight reads, KV/state reads
+and activations come from the same leaves the rest of the estimate uses.
+
+Two execution shapes are declared, not inferred from a vendor name. A
+per-token draft (EAGLE and vLLM's MTP proposer) runs one forward per draft
+token, each over 1 token per sequence — K forwards. A block-parallel draft
+runs one forward over the whole verify width — n_verify tokens — and does its
+correction steps inside that forward.
 
 The draft's time is added to the verify step's. The accepted tokens per step
 do not change, so every rate the decode phase publishes is the same tokens
@@ -24,9 +27,9 @@ A draft request also keeps the draft stack's cache beside the backbone's
 (`cache_scope`): the MTP layers attend over the same positions, so their cache
 grows with the request's, on the pipeline stage their stack is placed on.
 
-Not modelled: a recursive draft's cache grows by one position per forward
-(each forward is priced at the verify step's cache length), and a stack of
-several MTP layers is one draft forward through all of them.
+A block-parallel draft that owns no persistent cache slots adds no second
+cache scope. A split-stage draft is refused by `stage`, which prices the
+forward on the one stage that runs the whole graph.
 """
 from __future__ import annotations
 
@@ -70,19 +73,33 @@ class SpeculativeDraft:
 
     draft_tokens: int
     stacks: Tuple[str, ...]
+    mode: str = "per_token"
 
     def __post_init__(self) -> None:
         # Every constructor (`of`, `from_wire`, a direct call) passes
         # through here, so the declaration `refusal` states holds for each
         # draft that exists, not only for the ones `of` built.
+        if self.mode not in ("per_token", "block_parallel"):
+            raise ValueError(
+                f"cannot count the speculative draft: unknown mode "
+                f"{self.mode!r}")
         reason = self._refusal(self.stacks, self.draft_tokens)
         if reason is not None:
             raise ValueError(f"cannot count the speculative draft: {reason}")
 
     @staticmethod
     def stacks_of(program: Any) -> Tuple[str, ...]:
-        """The model's draft graph: its `aux_kind: mtp` stacks."""
-        return tuple(s.name for s in program.stacks if s.aux_kind == "mtp")
+        """The model's draft graph: its declared draft stacks.
+
+        MTP is the per-token form the corpus already names. A `speculative`
+        stack is a draft only when its group declares which of the two
+        execution shapes it runs.
+        """
+        return tuple(
+            s.name for s in program.stacks
+            if s.aux_kind == "mtp"
+            or (s.aux_kind == "speculative"
+                and s.speculative_mode in ("per_token", "block_parallel")))
 
     @staticmethod
     def _refusal(stacks: Tuple[str, ...], draft_tokens: Optional[int]
@@ -90,7 +107,9 @@ class SpeculativeDraft:
         """Why a draft over `stacks` drafting `draft_tokens` tokens cannot
         be counted, or None when it can — the one statement of the rule."""
         if not stacks:
-            return ("this model declares no MTP stack (`aux_kind: mtp`), so "
+            return ("this model declares no MTP/draft stack (`aux_kind: "
+                    "mtp`, or `aux_kind: speculative` with "
+                    "`speculative_mode:`), so "
                     "there is no draft graph to price")
         if draft_tokens is not None and int(draft_tokens) < 1:
             return ("0 draft tokens is plain autoregressive decode: "
@@ -107,7 +126,17 @@ class SpeculativeDraft:
 
     @classmethod
     def of(cls, program: Any, *, draft_tokens: int) -> "SpeculativeDraft":
-        return cls(int(draft_tokens), cls.stacks_of(program))
+        stacks = cls.stacks_of(program)
+        reason = cls._refusal(stacks, draft_tokens)
+        if reason is not None:
+            raise ValueError(f"cannot count the speculative draft: {reason}")
+        modes = {s.speculative_mode or "per_token"
+                 for s in program.stacks if s.name in stacks}
+        if len(modes) > 1:
+            raise ValueError(
+                "cannot count the speculative draft: its stacks declare "
+                f"more than one execution mode ({sorted(modes)})")
+        return cls(int(draft_tokens), stacks, next(iter(modes)))
 
     @classmethod
     def drafted_by(cls, program: Any, *, draft_tokens: int
@@ -132,7 +161,8 @@ class SpeculativeDraft:
 
     @classmethod
     def from_wire(cls, wire: Mapping[str, Any]) -> "SpeculativeDraft":
-        return cls(int(wire["draft_tokens"]), tuple(wire["stacks"]))
+        return cls(int(wire["draft_tokens"]), tuple(wire["stacks"]),
+                   wire.get("mode", "per_token"))
 
     #: Which forward of the step the draft's own per-op rows
     #: (`per_op_timing_draft`) were timed on, named as every reader of that
@@ -146,34 +176,47 @@ class SpeculativeDraft:
     def to_wire(self) -> Dict[str, Any]:
         """Which draft this is, as a decode phase states it (`from_wire`
         reads it back), with the forwards it runs."""
-        return {"stacks": list(self.stacks),
+        return {"stacks": list(self.stacks), "mode": self.mode,
                 "draft_tokens": self.draft_tokens, "forwards": self.forwards,
                 "tokens_per_forward": self.tokens_per_forward,
                 "forward": self.FORWARD}
 
     def cache_scope(self, program: Any) -> FrozenSet[str]:
         """The stacks whose cache a request running this draft keeps: the
-        backbone's and the draft's own."""
-        return program.included_stack_names() | frozenset(self.stacks)
+        backbone's and the draft's own, where the draft owns persistent slots.
+        A block-parallel drafter may own none; then it must not add a second
+        cache scope to the budget."""
+        from backend.arch.eval.cache import cached_node_uids
+        cached = cached_node_uids(program)
+        owners = {program.stack_of(program.by_uid(uid)) for uid in cached}
+        return (program.included_stack_names()
+                | (frozenset(self.stacks) & owners))
 
     @property
     def forwards(self) -> int:
-        """Draft forwards per step: one per draft token."""
-        return self.draft_tokens
+        """Draft forwards per step: K per-token forwards, or one block forward."""
+        return self.draft_tokens if self.mode == "per_token" else 1
 
-    #: Tokens per sequence each draft forward runs over — the verify width
-    #: of the draft forward's own walk, which is not the step's. It is one
-    #: whatever K the step verifies, so a draft forward's walk is the same
-    #: walk at every K.
-    tokens_per_forward = 1
+    @property
+    def tokens_per_forward(self) -> int:
+        """Tokens per sequence each draft forward runs over.
+
+        A per-token draft's own walk is one token at every K. A
+        block-parallel draft's one forward runs the whole verify width,
+        K + 1.
+        """
+        return 1 if self.mode == "per_token" else self.draft_tokens + 1
 
     @classmethod
-    def forward_point(cls, point: Mapping[str, Any]) -> Dict[str, Any]:
+    def forward_point(cls, point: Mapping[str, Any],
+                      mode: str = "per_token") -> Dict[str, Any]:
         """A step's point (`{symbol name: number}`) as its draft forwards'
         walk reads it: the step's counts, at the draft's own verify width
         (`tokens_per_forward`) — where a reader of that walk asks it."""
+        width = (int(point[Workload.symbols()["s_verify"].name])
+                 if mode == "block_parallel" else 1)
         return {**point,
-                Workload.symbols()["s_verify"].name: cls.tokens_per_forward}
+                Workload.symbols()["s_verify"].name: width}
 
     def walk(self, resolved: Any, parallel: Any, *,
              batch: int, avg_input_tokens: int, avg_output_tokens: int,
@@ -362,8 +405,10 @@ class DraftCost:
                 step[k] = per_forward[k] = None
         share = (step["t_sol_s"] / step_t_sol
                  if step["t_sol_s"] is not None and step_t_sol else None)
-        symbolic = ("K draft forwards × 1 token/seq, "
-                    "each through the MTP stack")
+        symbolic = (
+            "1 block-parallel draft forward × n_verify tokens/seq"
+            if d.mode == "block_parallel"
+            else "K draft forwards × 1 token/seq, each through the draft stack")
         t_fwd = per_forward["t_sol_s"]
         substituted = (
             f"{d.forwards} × {t_fwd:.3e} s = {step['t_sol_s']:.3e} s"

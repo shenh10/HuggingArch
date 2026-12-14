@@ -1,4 +1,4 @@
-"""Speculative draft cost: the MTP stack's forwards, counted on request.
+"""Speculative draft cost: the draft stack's forwards, counted on request.
 
 By default the decode step is the target's verify forward alone. With
 `speculative_draft` set, the step also runs the draft: the model's MTP stack
@@ -23,6 +23,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from tests.snapshots import resolve_snapshot, snapshot_config
 from backend.inference.defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
+from types import SimpleNamespace
 
 MTP_MODEL = "XiaomiMiMo/MiMo-7B-RL"      # dense, one MTP layer
 NO_MTP_MODEL = "meta-llama/Llama-3.2-1B"
@@ -185,9 +186,52 @@ class TestDraftAmortisation(unittest.TestCase):
         self.assertAlmostEqual(dec["throughput"]["sol"]["per_group"],
                                tokens / dec["t_sol_s"])
         self.assertLess(dec["throughput"]["sol"]["per_group"],
-                        verify["throughput"]["sol"]["per_group"])
+                verify["throughput"]["sol"]["per_group"])
         share = dec["speculative_draft"]["t_sol_share"]
         self.assertAlmostEqual(share, dec["speculative_draft"]["t_sol_s"] / dec["t_sol_s"])
+
+
+class TestBlockParallelDraft(unittest.TestCase):
+    """A declared block-parallel draft runs one wide forward, not K narrow ones."""
+
+    def test_mode_derives_one_forward_over_the_verify_width(self):
+        from backend.inference.speculative_draft import SpeculativeDraft
+        program = SimpleNamespace(stacks=(
+            SimpleNamespace(name="draft", aux_kind="speculative",
+                            speculative_mode="block_parallel"),
+        ))
+        draft = SpeculativeDraft.of(program, draft_tokens=6)
+        self.assertEqual(draft.mode, "block_parallel")
+        self.assertEqual(draft.stacks, ("draft",))
+        self.assertEqual(draft.forwards, 1)
+        self.assertEqual(draft.tokens_per_forward, 7)
+        self.assertEqual(
+            draft.to_wire(),
+            {"stacks": ["draft"], "mode": "block_parallel",
+             "draft_tokens": 6, "forwards": 1,
+             "tokens_per_forward": 7, "forward": "draft"})
+        self.assertEqual(
+            SpeculativeDraft.from_wire(draft.to_wire()).tokens_per_forward, 7)
+
+    def test_per_token_mode_stays_k_one_token_forwards(self):
+        from backend.inference.speculative_draft import SpeculativeDraft
+        program = SimpleNamespace(stacks=(
+            SimpleNamespace(name="mtp", aux_kind="mtp",
+                            speculative_mode=None),
+        ))
+        draft = SpeculativeDraft.of(program, draft_tokens=3)
+        self.assertEqual(draft.mode, "per_token")
+        self.assertEqual(draft.forwards, 3)
+        self.assertEqual(draft.tokens_per_forward, 1)
+
+    def test_forward_point_uses_the_mode_width(self):
+        from backend.inference.speculative_draft import SpeculativeDraft
+        self.assertEqual(
+            SpeculativeDraft.forward_point(
+                {"s_verify": 7}, mode="block_parallel")["s_verify"], 7)
+        self.assertEqual(
+            SpeculativeDraft.forward_point(
+                {"s_verify": 7}, mode="per_token")["s_verify"], 1)
 
     def test_step_folds_still_close(self):
         """The phase total equals its rows, the draft's included."""

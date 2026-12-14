@@ -58,6 +58,30 @@ class TreeStream:
     kind: str
 
 
+@dataclass(frozen=True)
+class StepLoopPlan:
+    """One resolved dynamic step-loop invocation.
+
+    `steps == 0` keeps the stored owner and runs none of it. For a running
+    step, `offset` is that invocation's window offset.
+    """
+
+    steps: int
+    slice_input: int
+    slice_axis: int
+    slice_start: int
+    slice_stride: int
+    slice_width: int
+    carry_name: str
+    carry_input: int
+    carry_next_from: str
+    offset: Optional[int] = None
+
+    @property
+    def builds_slice(self) -> bool:
+        return self.steps > 0 and self.offset is not None
+
+
 #: One layer of an inner stream's stack: the `layer_path` of the model layer
 #: whose iterations it counts (`iteration_owner`), and the iteration.
 StreamAt = Tuple[Tuple[int, ...], int]
@@ -92,6 +116,10 @@ class SpineEntry:
     #: (`ResolvedSpec.execution_schedule`). `repeat` counts stored layers;
     #: the two differ only in a looped stack. None when `repeat` is.
     iterations: Optional[int] = None
+    #: The carried formal of a dynamic step loop: `(stream, input position)`.
+    step_carry: Optional[Tuple[str, int]] = None
+    #: How a speculative aux stack runs, declared on its group.
+    speculative_mode: Optional[str] = None
 
 
 @dataclass
@@ -176,6 +204,12 @@ class BlockMeta:
     #: A single factor would be a number with no declaration behind it.
     count_raw: Optional[str] = None
     outer_repeat_raw: Optional[str] = None
+    #: How many times this invocation EXECUTES. Normally `count`; a dynamic
+    #: step loop's stored owner may execute zero times while still storing
+    #: one copy, and each later pass executes once.
+    execution_count: Optional[int] = None
+    #: The resolved dynamic step loop this invocation runs, if any.
+    step_loop: Optional[StepLoopPlan] = None
     dim_overrides: Dict[str, Any] = field(default_factory=dict)
     dim_overrides_raw: Dict[str, str] = field(default_factory=dict)
     # Where this invocation is DECLARED, so an editor can change that one

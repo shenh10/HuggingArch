@@ -1333,6 +1333,103 @@ class LoopSpec(BaseModel):
         return str(value).strip()
 
 
+class StepSliceSpec(BaseModel):
+    """One dynamic step's window into a stack input.
+
+    The stack input stays one tensor; each step receives the window this
+    declaration names. A zero-step loop builds no window and therefore asks
+    no interval question at all.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    input: int
+    axis: int
+    start: str
+    stride: str
+    width: str
+
+    @field_validator("input")
+    @classmethod
+    def _input_nonnegative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("`step_slice.input` is a zero-based input position")
+        return value
+
+    @field_validator("axis")
+    @classmethod
+    def _axis(cls, value: int) -> int:
+        return int(value)
+
+    @field_validator("start", "stride", "width")
+    @classmethod
+    def _expression(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, (int, str)) \
+                or not str(value).strip():
+            raise ValueError(
+                "step slice fields are integer or dim expressions")
+        return str(value).strip()
+
+
+class StepCarrySpec(BaseModel):
+    """One value a dynamic step hands to the next step.
+
+    `init` is the position in the stack's `inputs:` that seeds the first
+    step. `next_from` names the step template output root whose exit becomes
+    the next step's entry.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    init: int
+    next_from: str
+
+    @field_validator("init")
+    @classmethod
+    def _init_nonnegative(cls, value: int) -> int:
+        if value < 0:
+            raise ValueError("`carries.init` is a zero-based input position")
+        return value
+
+    @field_validator("next_from")
+    @classmethod
+    def _next_from(cls, value: str) -> str:
+        if not value.strip() or value != value.strip():
+            raise ValueError("`carries.next_from` names a non-empty output root")
+        return value
+
+
+class StepLoopSpec(BaseModel):
+    """A dynamic execution loop over one stored template invocation.
+
+    `repeat:` counts stored copies and is deliberately absent: this loop's
+    body is stored once and run `steps` times. A zero-step binding keeps the
+    stored body and runs none of it.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    steps: str
+    step_slice: StepSliceSpec
+    carries: Dict[str, StepCarrySpec]
+
+    @field_validator("steps")
+    @classmethod
+    def _steps(cls, value: Any) -> Any:
+        if isinstance(value, bool) or not isinstance(value, (int, str)) \
+                or not str(value).strip():
+            raise ValueError(
+                f"`step_loop.steps: {value!r}` is an integer or a dim expression")
+        return str(value).strip()
+
+    @model_validator(mode="after")
+    def _one_carry(self) -> "StepLoopSpec":
+        if len(self.carries) != 1:
+            raise ValueError(
+                "a dynamic step loop declares exactly one carried value")
+        return self
+
+
 class ModelLayer(BaseModel):
     """A single entry in the model structure (embedding, block group, lm_head, etc.)."""
     model_config = ConfigDict(extra="forbid")
@@ -1422,6 +1519,14 @@ class ModelLayer(BaseModel):
     #: A looped stack (`LoopSpec`). Left out of the dump while unset.
     loop: Optional[LoopSpec] = Field(default=None,
                                      exclude_if=lambda v: v is None)
+    #: A dynamic execution loop over one stored template. Unlike `loop:`,
+    #: the stored count is one and `steps` may resolve to zero.
+    step_loop: Optional[StepLoopSpec] = Field(
+        default=None, exclude_if=lambda v: v is None)
+    #: How a speculative aux stack runs: one forward per draft token, or one
+    #: block-parallel forward over the whole verify width.
+    speculative_mode: Optional[Literal["per_token", "block_parallel"]] = Field(
+        default=None, exclude_if=lambda v: v is None)
     tied_weight: Optional[TiedWeightSpec] = None
     #: On a `group:` or `template:` layer the loader wrote from a call site
     #: (`spec_parsing.LayerCall`): the earlier layer whose module this one
@@ -1589,7 +1694,7 @@ class ModelLayer(BaseModel):
             "weight_axes", "expert_weight", "stored_axes", "stored_split",
             "stored_without_graph_reader", "host_offload", "params",
             "tied_weight", "layers", "aux_kind", "checkpoint", "quant_metadata", "streams",
-            "reads_from", "loop",
+            "reads_from", "loop", "step_loop", "speculative_mode",
         }
         allowed = {
             "op": {
@@ -1599,9 +1704,10 @@ class ModelLayer(BaseModel):
                 "quant_metadata", "checkpoint",
             },
             "template": {"params", "streams", "checkpoint", "reads_from",
-                         "loop"},
+                         "loop", "step_loop"},
             "per_layer": {"streams", "checkpoint", "loop"},
-            "group": {"layers", "aux_kind", "checkpoint", "streams"},
+            "group": {"layers", "aux_kind", "checkpoint", "streams",
+                      "speculative_mode"},
         }
         invalid = sorted((self.model_fields_set & contextual) - allowed[form])
         if "reads_from" in invalid and form == "per_layer":
@@ -1654,6 +1760,30 @@ class ModelLayer(BaseModel):
             raise ValueError("per_layer model stacks require a `repeat` extent")
         if self.streams and self.repeat is None:
             raise ValueError("model-layer `streams` require a repeated stack")
+        if self.step_loop is not None:
+            if self.template is None:
+                raise ValueError(
+                    f"model layer {self.name!r} declares `step_loop:` on a "
+                    "template invocation")
+            if self.repeat is not None:
+                raise ValueError(
+                    f"model layer {self.name!r} declares both `repeat:` and "
+                    "`step_loop:`; a dynamic step loop stores one invocation "
+                    "and runs it `steps` times")
+            if self.loop is not None:
+                raise ValueError(
+                    f"model layer {self.name!r} declares both `loop:` and "
+                    "`step_loop:`; one stored layer may be executed by one "
+                    "loop declaration")
+        if self.speculative_mode is not None and self.group is None:
+            raise ValueError(
+                f"model layer {self.name!r} declares `speculative_mode:` "
+                "outside an auxiliary group")
+        if (self.speculative_mode is not None
+                and self.aux_kind not in ("mtp", "speculative")):
+            raise ValueError(
+                f"model layer {self.name!r} declares `speculative_mode:` on "
+                f"an aux stack of kind {self.aux_kind!r}")
         carried = [name for name, spec in self.streams.items() if spec.carries]
         if len(carried) > 1:
             raise ValueError(
@@ -1669,6 +1799,12 @@ class ModelLayer(BaseModel):
             if not self.layers:
                 raise ValueError(
                     f"Model group {self.name!r} must contain non-empty `layers`")
+            if self.repeat is not None and any(
+                    sub.step_loop is not None for sub in self.layers):
+                raise ValueError(
+                    f"Model group {self.name!r} repeats while containing a "
+                    "`step_loop:`; a dynamic step loop owns its execution "
+                    "count and cannot also be multiplied by the group")
             if self.aux_kind is None:
                 raise ValueError(
                     f"Model group {self.name!r} must declare `aux_kind`")

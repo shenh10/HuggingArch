@@ -465,6 +465,8 @@ class ArchSpec(BaseModel):
                             f"Available so far: "
                             f"{sorted(seen_names | model_inputs)}"
                         )
+            if layer.step_loop is not None:
+                self._check_step_loop(layer, seen_layers)
             self._refuse_inner_stream_read_by_stack(
                 layer, seen_inner - seen_names)
             seen_names.add(layer.name)
@@ -511,6 +513,9 @@ class ArchSpec(BaseModel):
                                     f"name in `model_inputs:`. Available: "
                                     f"{sorted(seen_names | siblings | model_inputs)}"
                                 )
+                    if sub.step_loop is not None:
+                        self._check_step_loop(
+                            sub, {**seen_layers, **sibling_layers})
                     self._refuse_inner_stream_read_by_stack(
                         sub, seen_inner - seen_names - siblings)
                     siblings.add(sub.name)
@@ -525,6 +530,69 @@ class ArchSpec(BaseModel):
                 # names.
                 if layer.name in self.encoder_groups():
                     seen_names.update(sub.name for sub in layer.layers)
+
+    def _check_step_loop(self, layer: ModelLayer,
+                         available: Mapping[str, ModelLayer]) -> None:
+        """A dynamic step loop's ports, carry and body are one closed contract."""
+        block = (self.blocks or {}).get(layer.template or "")
+        if block is None:
+            raise ValueError(
+                f"Model layer {layer.name!r} declares `step_loop:` but no "
+                f"block template named {layer.template!r}")
+        formals = tuple(block.inputs or ())
+        inputs = tuple(layer.inputs or ())
+        needed = max(layer.step_loop.step_slice.input,
+                     next(iter(layer.step_loop.carries.values())).init) + 1
+        if len(inputs) < needed or len(formals) < needed:
+            raise ValueError(
+                f"Model layer {layer.name!r} step_loop addresses input "
+                f"{needed - 1}, but it and its template declare "
+                f"{len(inputs)} / {len(formals)} inputs")
+        if layer.step_loop.step_slice.input == next(
+                iter(layer.step_loop.carries.values())).init:
+            raise ValueError(
+                f"Model layer {layer.name!r} uses one stack input both as "
+                "its sliced step input and its carried value")
+        (carry_name, carry), = layer.step_loop.carries.items()
+        if carry.next_from not in (block.outputs or ()):
+            raise ValueError(
+                f"Model layer {layer.name!r} carries {carry_name!r} from "
+                f"{carry.next_from!r}, which is not an output root of "
+                f"template {layer.template!r}")
+        next_node = (block.graph or {}).get(carry.next_from)
+        if next_node is None:
+            raise ValueError(
+                f"Model layer {layer.name!r} carries {carry_name!r} from "
+                f"{carry.next_from!r}, which is not a graph node")
+        next_decl = self._op_declaration(next_node.op)
+        if (next_decl is None or next_decl.output_kind != "tokens"
+                or next_decl.output_dtype != "I32"):
+            raise ValueError(
+                f"Model layer {layer.name!r} carries {carry_name!r} from "
+                f"{carry.next_from!r}, which does not emit an I32 token edge")
+        if block.cache is not None and block.cache.entries:
+            raise ValueError(
+                f"Model layer {layer.name!r} step template "
+                f"{layer.template!r} declares persistent cache entries; a "
+                "dynamic step loop carries its state on an edge")
+        source = formals[layer.step_loop.step_slice.input]
+        if not any(source in (node.inputs or ()) for node in block.graph.values()):
+            raise ValueError(
+                f"Model layer {layer.name!r} slices stack input "
+                f"{layer.step_loop.step_slice.input} ({source!r}), but no "
+                f"node of template {layer.template!r} reads that formal")
+        init_ref = inputs[carry.init]
+        if init_ref in self.model_inputs:
+            return
+        target = available.get(init_ref)
+        if target is None:
+            return
+        init_decl = self._op_declaration(target.op)
+        if (init_decl is None or init_decl.output_kind != "tokens"
+                or init_decl.output_dtype != "I32"):
+            raise ValueError(
+                f"Model layer {layer.name!r} seeds carry {carry_name!r} from "
+                f"{init_ref!r}, which does not emit an I32 token edge")
 
     @staticmethod
     def _refuse_inner_stream_read_by_stack(layer: ModelLayer,

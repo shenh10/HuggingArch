@@ -504,6 +504,14 @@ class ResolvedSpec:
         and pass of each (`loop_schedule`). THE one place a `loop:` is read:
         without one each stored layer runs once and ordinal = stored layer.
         """
+        step_loop = getattr(container, "step_loop", None)
+        if step_loop is not None:
+            steps = self.get_dim(step_loop.steps)
+            where = f"model layer {container.name!r}"
+            if steps < 0:
+                raise ValueError(
+                    f"{where}: `step_loop.steps: {steps}` is negative")
+            return ExecutionSchedule.step_loop(steps, where)
         stored = self.get_dim(container.repeat)
         loop = container.loop
         if loop is None:

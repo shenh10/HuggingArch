@@ -127,6 +127,17 @@ class BlockTemplate:
         return 1 if raw is None else int(raw)
 
     @property
+    def executions(self) -> int:
+        """How many times this invocation runs in the walk.
+
+        Normally the stored count. A dynamic step loop's zero-step owner
+        stores one copy and runs none, while each running pass executes once.
+        """
+        if self.meta.execution_count is not None:
+            return int(self.meta.execution_count)
+        return self.count
+
+    @property
     def stored_count(self) -> int:
         """How many of the stack's stored LAYERS this invocation holds: its
         count, except in a looped stack, where a later pass runs layers its
@@ -353,6 +364,13 @@ class Carry:
 
     owner: str
     stream: str
+    #: The formal the carried value enters on. Ordinary stacks carry formal 0;
+    #: a dynamic step loop may carry its second formal while its first is a
+    #: sliced window.
+    formal: int = 0
+    #: Whether entry and exit must be one shape, rank and layout. A step
+    #: loop's token carry is a typed fixed point, not a stream that may grow.
+    strict: bool = False
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -419,6 +437,8 @@ class Stack:
     #: `ModelLayer.call`: a model's videos through the tower its images
     #: run); it holds no weights of its own. None for a stack that owns its weights.
     reruns: Optional[str] = None
+    #: How a speculative stack runs, when its group declares it.
+    speculative_mode: Optional[str] = None
 
     @staticmethod
     def display_name(name: str) -> str:
@@ -819,7 +839,8 @@ def _first_iteration(stage: Stage) -> int:
     if not isinstance(stage, BlockStage):
         raise ValueError(
             f"stage {stage.name!r} is in a carrying chain but is not a block")
-    return min(stage.template.layer_indices)
+    indices = stage.template.layer_indices
+    return min(indices) if indices else -1
 
 
 @dataclass(frozen=True)
@@ -1596,6 +1617,18 @@ class Program:
         if direct is not None:
             return direct
         reference = bound[(node.uid, index)]
+        if not isinstance(reference, Reference) and hasattr(reference, "resolve"):
+            # A carried value is resolved into a Reference only at analysis
+            # close. A strict step-loop carry is closed at the schema and
+            # evaluator as a token edge, so a lookup may read its generated
+            # exits; an ordinary carried stream is not an ids edge.
+            if reference.model_input is not None:
+                return reference.model_input
+            if getattr(reference, "strict", False):
+                return GENERATED_TOKENS
+            raise ValueError(
+                f"{self.spec.name}: {node.display_path} reads a carried "
+                "stream as lookup ids; bind a token-producing edge instead")
         sources = tuple(
             source for _at, at_sources in reference.table
             for source in at_sources)
@@ -1831,7 +1864,12 @@ class Program:
                    group: Optional[str]) -> Optional[Carry]:
             stream = self.ir.stack_reads[tuple(entry.layer_path)].carried
             if stream is None:
-                return None
+                if entry.step_carry is None:
+                    return None
+                name, formal = entry.step_carry
+                return Carry(
+                    owner=f"{group}/{entry.name}" if group else entry.name,
+                    stream=name, formal=formal, strict=True)
             return Carry(owner=f"{group}/{entry.name}" if group else entry.name,
                          stream=stream)
 
@@ -1895,11 +1933,14 @@ class Program:
         encoders = self.spec.encoder_groups()
         named = {tuple(entry.layer_path): entry.name
                  for entry in self.ir.spine}
+        modes = {entry.stack_name: entry.speculative_mode
+                 for entry in self.ir.spine if entry.speculative_mode}
         reruns = {named[path]: named[called]
                   for path, called in self.ir.group_ties.items()}
         return tuple(Stack(
             name=k,
             aux_kind=next((st.aux_kind for st in stacks[k] if st.aux_kind), None),
+            speculative_mode=modes.get(k),
             stages=tuple(stacks[k]),
             upstream=entry_upstream.get(k, ()),
             is_aux=k in opened,

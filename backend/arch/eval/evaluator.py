@@ -74,6 +74,8 @@ class CarryEntry:
     #: The model input the stack starts from, when this stage holds the
     #: chain's first iteration and the start is one.
     model_input: Optional[str] = None
+    #: Whether this is a dynamic step loop's typed token carry.
+    strict: bool = False
 
     def resolve(self, exits: Sequence[Tuple[Tuple[int, ...], int]]
                 ) -> Reference:
@@ -535,6 +537,9 @@ class Evaluator:
                     out_shape = self._eval_link(
                         stack, stage, stage.carry, inbounds, here, walk,
                         prefix=prefix, joined=joined)
+                elif (isinstance(stage, BlockStage)
+                      and stage.template.executions == 0):
+                    out_shape = None
                 else:
                     entry = inbounds[0] if inbounds else None
                     out_shape = self._eval_stage(
@@ -577,6 +582,9 @@ class Evaluator:
             (stage,) = stages
             iteration: Optional[int] = None
         else:
+            if not any(st.template.layer_indices
+                       for st in stages if isinstance(st, BlockStage)):
+                return
             iteration, stage = max(
                 ((i, st) for st in stages
                  for i in st.template.layer_indices),
@@ -720,21 +728,29 @@ class Evaluator:
                 f"{self.program.spec.name}: stack {stage.name!r} carries "
                 f"stream {carry.stream!r} but names no `inputs:` to start "
                 f"it from")
+        if stage.template.executions == 0:
+            return None
+        if not 0 <= carry.formal < len(inbounds):
+            raise ValueError(
+                f"{self.program.spec.name}: stack {stage.name!r} carries "
+                f"stream {carry.stream!r} on formal {carry.formal}, but the "
+                f"stage has {len(inbounds)} input(s)")
         first = carry.key not in walk.carried
         template = stage.template
         indices = template.layer_indices
-        start = inbounds[0].origin
+        start = inbounds[carry.formal].origin
         entry = replace(
-            walk.carried.get(carry.key, inbounds[0]),
+            walk.carried.get(carry.key, inbounds[carry.formal]),
             origin=CarryEntry(key=carry.key, iterations=indices, start=start,
                               model_input=(start.model_input if first
-                                           else None)))
+                                           else None), strict=carry.strict))
         # Occurs more than once: a count above one, a chain the enclosing
         # group repeats, or iterations with another variant between them.
-        repeats = (template.count > 1
+        repeats = (template.executions > 1
                    or template.outer_repeat > 1
                    or max(indices) - min(indices) + 1 != len(indices))
-        bound = [entry, *inbounds[1:]]
+        bound = list(inbounds)
+        bound[carry.formal] = entry
         if template.meta.loop_gate:
             # A loop's gate reads, besides the value leaving the pass, the
             # value entering it. The chain is held to one state at every
@@ -754,6 +770,8 @@ class Evaluator:
             joined=joined)
         if out is None:
             return None
+        if carry.strict:
+            self._require_step_carry_fixed_point(stage, carry, entry, out)
         walk.chain_exits.setdefault(carry.key, []).append(
             (indices, out.producer[0]))
         if not repeats and out.state != entry.state:
@@ -771,6 +789,33 @@ class Evaluator:
                     f"state it was not evaluated at")
         walk.carried[carry.key] = out
         return out
+
+    def _require_step_carry_fixed_point(self, stage: BlockStage,
+                                        carry: Carry, entry: Carried,
+                                        out: Carried) -> None:
+        """A dynamic step's carried value is one typed edge, not a stream.
+
+        The loop may not change its rank, shape or distributed layout between
+        the value entering a step and the output root the next step reads.
+        """
+        if entry.shape is None or out.shape is None:
+            raise ValueError(
+                f"{self.program.spec.name}: stack {stage.name!r} step carry "
+                f"{carry.stream!r} has no shape at the step boundary")
+        entry_axes = tuple(entry.shape.out or ())
+        out_axes = tuple(out.shape.out or ())
+        if (len(entry_axes) != 2 or len(out_axes) != 2
+                or value_of(entry_axes[1]) != 1
+                or value_of(out_axes[1]) != 1):
+            raise ValueError(
+                f"{self.program.spec.name}: stack {stage.name!r} step carry "
+                f"{carry.stream!r} must be [B, 1], got entry {entry_axes!r} "
+                f"and exit {out_axes!r}")
+        if entry_axes != out_axes or entry.state != out.state:
+            raise ValueError(
+                f"{self.program.spec.name}: stack {stage.name!r} step carry "
+                f"{carry.stream!r} changes between entry {entry_axes!r} / "
+                f"{entry.state!r} and exit {out_axes!r} / {out.state!r}")
 
     def _append(self, stages: Sequence[Stage],
                 exits: Mapping[int, Optional[Carried]],
@@ -1285,7 +1330,7 @@ class Evaluator:
             # number of layers using it, so every node beneath here exists that
             # many times. Seeding the frame is the same statement `total()`
             # makes about cost, made once for everything derived instead.
-            inner = inner.repeated(template.count, template.count)
+            inner = inner.repeated(template.executions, template.executions)
         else:
             inner = scope
             if stage.upstream and inbounds:

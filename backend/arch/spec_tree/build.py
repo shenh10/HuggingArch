@@ -28,10 +28,12 @@ from backend.arch.schema.model import (LayerMap, NearestLayer, PassRead,
                                        StreamLayerRef, relative_distance)
 from backend.arch.schema.guards import (
     _tied_weight_shape, _validate_tied_weight_geometry)
+from backend.arch.schema.graph import GraphNode
+from backend.arch.schema.markers import OWN_NAME, _OwnName
 
 from .nodes import (
     BlockMeta, InputRef, SpecIRNode, SpecIRTree, SpineEntry, StackReads,
-    STACK_ENTRY, StreamAt, TreeStream,
+    STACK_ENTRY, StepLoopPlan, StreamAt, TreeStream,
 )
 
 
@@ -185,6 +187,7 @@ def model_spine(resolved) -> Tuple[SpineEntry, ...]:
                     children=children,
                     repeat=repeat_of(layer),
                     iterations=repeat_of(layer),
+                    speculative_mode=layer.speculative_mode,
                 ))
                 continue
             repeat = repeat_of(layer)
@@ -198,7 +201,13 @@ def model_spine(resolved) -> Tuple[SpineEntry, ...]:
                 group=group,
                 repeat=repeat,
                 iterations=(len(resolved.execution_schedule(layer))
-                            if layer.loop is not None else repeat),
+                            if (layer.loop is not None
+                                or layer.step_loop is not None) else repeat),
+                step_carry=(
+                    next(((name, spec.init)
+                          for name, spec in layer.step_loop.carries.items()), None)
+                    if layer.step_loop is not None else None),
+                speculative_mode=layer.speculative_mode,
             ))
         return tuple(out)
 
@@ -400,7 +409,9 @@ class _BlockEnumerator:
             return
         site = self.resolved.site
         schedule = (self.resolved.execution_schedule(layer)
-                    if layer.loop is not None else None)
+                    if (layer.loop is not None
+                        or layer.step_loop is not None) else None)
+        step_loop = self._step_loop_plan(layer) if layer.step_loop else None
         start = len(self.out)
         self.out.append(BlockMeta(
             tied_to=layer.call,
@@ -416,6 +427,9 @@ class _BlockEnumerator:
             checkpoint=self.stack_address(layer),
             layer_indices=(None if schedule is None
                            else schedule.layer_ordinals()),
+            execution_count=(0 if step_loop is not None and step_loop.steps == 0
+                             else None),
+            step_loop=step_loop,
             dim_overrides={},
             layer_path=layer_path,
             address=site.address if site is not None else None,
@@ -425,6 +439,31 @@ class _BlockEnumerator:
         if schedule is not None:
             self.out[start:] = self.split_by_pass(layer, self.out[start:])
             self.gate_meta(layer, layer_path)
+
+    def _step_loop_plan(self, layer) -> StepLoopPlan:
+        """Resolve the dynamic loop's counts and carry once for its metas."""
+        loop = layer.step_loop
+        (carry_name, carry), = loop.carries.items()
+        steps = self.resolve_int(loop.steps, absent=0)
+        start = self.resolve_int(loop.step_slice.start, absent=0)
+        stride = self.resolve_int(loop.step_slice.stride, absent=1)
+        width = self.resolve_int(loop.step_slice.width, absent=0)
+        if steps < 0 or start < 0 or stride <= 0 or width <= 0:
+            raise ValueError(
+                f"model layer {layer.name!r}: step_loop counts must be "
+                f"non-negative with a positive stride and width; got steps="
+                f"{steps}, start={start}, stride={stride}, width={width}")
+        return StepLoopPlan(
+            steps=steps,
+            slice_input=loop.step_slice.input,
+            slice_axis=loop.step_slice.axis,
+            slice_start=start,
+            slice_stride=stride,
+            slice_width=width,
+            carry_name=carry_name,
+            carry_input=carry.init,
+            carry_next_from=carry.next_from,
+        )
 
     def split_by_pass(self, layer, metas: List[BlockMeta]
                       ) -> List[BlockMeta]:
@@ -438,6 +477,24 @@ class _BlockEnumerator:
         not by declaration alone."""
         schedule = self.resolved.execution_schedule(layer)
         executions = schedule.executions
+        if layer.step_loop is not None:
+            if not executions:
+                (meta,) = metas
+                return [replace(
+                    meta, count=1, execution_count=0, layer_indices=(),
+                    pass_=1, loop_owner=None)]
+            stride = layer.step_loop.step_slice.stride
+            start = layer.step_loop.step_slice.start
+            try:
+                stride_value = self.resolve_int(stride, absent=1)
+                start_value = self.resolve_int(start, absent=0)
+            except ValueError as exc:
+                raise ValueError(
+                    f"model layer {layer.name!r}: {exc}") from exc
+            (meta,) = metas
+            metas[0] = replace(
+                meta, execution_count=1,
+                step_loop=replace(meta.step_loop, offset=start_value))
         owner: Dict[int, BlockMeta] = {}
         out: List[BlockMeta] = []
         later: List[Tuple[BlockMeta, List[int]]] = []
@@ -451,6 +508,10 @@ class _BlockEnumerator:
                                layer_indices=tuple(first),
                                stored_indices=tuple(executions[o].stored
                                                     for o in first))
+                if layer.step_loop is not None:
+                    kept = replace(kept, execution_count=1,
+                                   step_loop=replace(kept.step_loop,
+                                                     offset=start_value))
                 out.append(kept)
                 for o in first:
                     owner[executions[o].stored] = kept
@@ -476,6 +537,12 @@ class _BlockEnumerator:
                                        executions[o].stored
                                        for o in ordinals),
                                    pass_=pass_, loop_owner=held))
+                if layer.step_loop is not None:
+                    out[-1] = replace(
+                        out[-1], execution_count=1,
+                        step_loop=replace(
+                            out[-1].step_loop,
+                            offset=start_value + (pass_ - 1) * stride_value))
         return out
 
     def gate_meta(self, layer, layer_path) -> None:
@@ -570,6 +637,10 @@ class _BlockEnumerator:
             count = group_repeat * sub_count
             if absent_repeat(count):
                 continue
+            schedule = (self.resolved.execution_schedule(sub)
+                        if sub.step_loop is not None else None)
+            step_loop = (self._step_loop_plan(sub)
+                         if sub.step_loop is not None else None)
             site = self.resolved.site
             # A second indexed stack in the group (Qwen3-VL's
             # `deepstack_merger_list.X` beside `blocks.X`) declares its own
@@ -593,6 +664,7 @@ class _BlockEnumerator:
                                    layer.call), sub_index)
             else:
                 tied_to = tied_to_path = None
+            start = len(self.out)
             self.out.append(BlockMeta(
                 tied_to=tied_to,
                 tied_to_path=tied_to_path,
@@ -609,7 +681,11 @@ class _BlockEnumerator:
                             else group_checkpoint),
                 backbone_layers=(self.tail_index_base(own) if own is not None
                                  else group_backbone_layers),
-                layer_indices=None,
+                layer_indices=(None if schedule is None
+                               else schedule.layer_ordinals()),
+                execution_count=(0 if step_loop is not None
+                                 and step_loop.steps == 0 else None),
+                step_loop=step_loop,
                 outer_repeat=group_repeat,
                 dim_overrides={},
                 layer_path=sub_path,
@@ -617,6 +693,9 @@ class _BlockEnumerator:
                 reads=self.reads_at(sub_path),
                 **self.block_io(sub.template),
             ))
+            if schedule is not None:
+                self.out[start:] = self.split_by_pass(
+                    sub, self.out[start:])
 
     def run(self) -> List[BlockMeta]:
         for index, layer in enumerate(self.resolved.spec.model):
@@ -2105,6 +2184,8 @@ class SpecTreeWalker:
             if block is None:
                 tree.blocks.append((meta, []))
                 continue
+            if meta.step_loop is not None:
+                block = self._step_loop_graph(block, meta.step_loop)
             parent_dims = self._dims_stack[-1]
             dims = dict(parent_dims)
             dims.update(rederived_values(
@@ -2155,6 +2236,44 @@ class SpecTreeWalker:
                 self._dims_stack.pop()
 
         return tree
+
+    def _step_loop_graph(self, graph: Any, plan: StepLoopPlan) -> Any:
+        """One step's graph: the authored body with its sliced input grafted."""
+        if not plan.builds_slice:
+            return graph
+        copied = graph.model_copy(deep=True)
+        for node in copied.graph.values():
+            # Pydantic's deep copy can clone the private OWN_NAME sentinel;
+            # restore the one identity every module-name reader compares to.
+            if isinstance(node.module, _OwnName):
+                node.module = OWN_NAME
+        name = "__step_slice"
+        if name in copied.graph:
+            raise ValueError(
+                f"block template {graph!r} reserves node {name!r} for its "
+                "step_loop slice")
+        source = copied.inputs[plan.slice_input]
+        slice_node = GraphNode(
+            op="slice",
+            inputs=[source],
+            axis=plan.slice_axis,
+            dims={"out": str(plan.slice_width),
+                  "start": str(plan.offset)},
+        )
+        # The walker follows authored dictionary order; the slice must run
+        # before the body that reads it.
+        copied.graph = {name: slice_node, **copied.graph}
+        for node in copied.graph.values():
+            if node is slice_node:
+                continue
+            node.inputs = [
+                name if ref == source else ref for ref in node.inputs]
+            if node.op == "sample":
+                # The loop's own one-row window is the sampled width this
+                # body sees, not the step's whole verify block.
+                node.dims = {**node.dims,
+                             "s_sampled": str(plan.slice_width)}
+        return copied
 
     def _build_top_level_ir(self, layers, prefix, template, multiplicity,
                             active_multiplicity, role, stack_name, out,

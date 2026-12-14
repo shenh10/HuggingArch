@@ -67,6 +67,22 @@ class ExecutionSchedule:
         return ExecutionSchedule(stored_layers, tuple(out),
                                  (first, last, passes))
 
+    @staticmethod
+    def step_loop(steps: int, where: str) -> "ExecutionSchedule":
+        """One stored invocation, executed `steps` times (possibly zero).
+
+        Pass 1 owns the stored weights. Later passes are separate
+        invocations tied to that owner, and a zero-step binding keeps the
+        owner without executing it.
+        """
+        if steps < 0:
+            raise ValueError(
+                f"{where}: `step_loop.steps: {steps}` is negative")
+        return ExecutionSchedule(
+            1,
+            tuple(Execution(0, step) for step in range(1, steps + 1)),
+            (0, 0, max(steps, 1)))
+
     def __len__(self) -> int:
         return len(self.executions)
 
