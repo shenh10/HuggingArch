@@ -1153,6 +1153,31 @@ class TestDimMapValidator(unittest.TestCase):
         self.assertIn("selection from in[0][2]=0 grew to out=3",
                       plain_finding.detail)
 
+    def test_a_fused_rank_view_has_no_authored_dims_to_read(self):
+        """A fused launch is an identity, not an evaluated spec node.
+
+        It can be the `ir_node` behind a report leaf and intentionally has no
+        `dims_raw`; the validator must treat that as "labels unknown", not
+        raise before the primitive-declaration check skips the launch.
+        """
+        from types import SimpleNamespace
+        from backend.arch.eval.launch import FusedNode
+        from backend.arch.eval.projection.result import NodeReport
+        from backend.arch.validate._shapes import run_dim_map_consistency_check
+
+        nr = NodeReport(
+            name="fused",
+            op="fused_add_rmsnorm",
+            flops=0,
+            params=0,
+            declaration=None,
+            shape_in=[[1, 2]],
+            shape_out=[1, 2],
+            ir_node=FusedNode(uid=7, op="fused_add_rmsnorm", origins=(1, 2)),
+        )
+        blocks = [("blk", 1, SimpleNamespace(nodes=[nr]))]
+        self.assertEqual(run_dim_map_consistency_check(None, blocks), [])
+
     def test_symbolic_broadcast_accepts_valid_and_refuses_mutated_concrete_axis(self):
         """Symbolic axes in a broadcast op must stay symbolic (never erased
         to None with a whole-node bypass) so concrete axis mismatches are

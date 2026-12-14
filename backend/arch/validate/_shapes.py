@@ -237,7 +237,7 @@ def _declared_rank_node(nr, out_rank, in_ranks) -> ShapeProbe:
     axis = ir.axis if ir is not None else None
     if axis is None:
         axis = nr.axis
-    dims_raw = ir.dims_raw if ir is not None else None
+    dims_raw = getattr(ir, "dims_raw", None) if ir is not None else None
     if dims_raw is None:
         dims_raw = getattr(nr, "dims_raw", None)
     return _rank_node(out_rank, axes, axis, in_ranks, dims_raw)
