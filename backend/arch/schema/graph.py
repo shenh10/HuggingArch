@@ -8,6 +8,7 @@ import backend.arch.dims as dim_registry
 import backend.arch.roles as roles
 from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.law_text import literal_int
+from backend.arch.op_names import may_only_cover, op_names
 from backend.arch.ops_base import DISPATCH_OP
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
                       model_validator)
@@ -29,10 +30,14 @@ from .weights import (StoredSplitSpec, StoredWithoutGraphReaderSpec, WeightAxisS
 # checkpoint address. Generalizing this to another weight-bearing primitive
 # requires deciding what its exact per-layer header selection means; a string
 # dispatch cannot make that decision.
-_STACK_ADDRESSABLE_LEAVES = frozenset({
-    "parameter_vector",
-    "parameter_tensor",
-})
+_STACK_ADDRESSABLE_LEAVES = op_names(
+    "parameter_vector", "parameter_tensor",
+    covers=may_only_cover(
+        "a sibling checkpoint address is restricted to stored parameter "
+        "leaves whose exact header shape the walk can join; a new "
+        "weight-bearing op must first declare that rule",
+        lambda _name, spec: spec.weight_shape is not None
+        and spec.shape_kind == "explicit"))
 
 
 

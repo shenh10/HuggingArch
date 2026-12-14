@@ -1019,10 +1019,11 @@ def learned_query_attn_res(
         rule.align(
             node, prefix.layout[prefix_axis], stack.layout[stack_axis],
             label)
-    width = int(value_of(in_shapes[0][2]))
-    if int(value_of(in_shapes[2][1])) != width:
-        raise ValueError(
-            f"{node.display_path}: the query is not {width} wide")
+    require_equal(
+        in_shapes[0][2], in_shapes[2][1],
+        lambda at: ValueError(
+            f"{node.display_path}: the query is not "
+            f"{at(value_of(in_shapes[0][2]))} wide"))
     if prefix.value is not None or stack.value is not None:
         raise ValueError(
             f"{node.display_path}: learned_query_attn_res prefix and "

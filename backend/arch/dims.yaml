@@ -389,6 +389,13 @@ symbols:
       walk binds it per group of layers that see the same number
       (`BlockMeta.visible`), and it is the history axis of `stack_init` /
       `stack_append` / `attn_res_combine`. Nothing splits it.
+  n_queries:
+    kind: whole
+    group: backbone
+    meaning: >-
+      Number of learned query rows emitted by `learned_query_attn_res`. A
+      whole local axis on the op's output; the walk binds it from the query
+      operand's shape and nothing splits it.
   d_ffn:
     kind: split_width
     shardable_by: [dense_ffn]

@@ -166,7 +166,7 @@ class TestDeclaredOpNames(unittest.TestCase):
                 "softmax_with_sink", "swa_attention_apply",
                 "swa_attention_score", "swa_softmax_key0_bias",
                 "swa_softmax_with_sink", "token_sample", "token_block",
-                "unpad",
+                "unpad", "learned_query_attn_res",
             },
         )
         for forbidden in (*sorted(template_derived_explicit), "linear", "kv_cache_view"):

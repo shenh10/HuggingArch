@@ -27,11 +27,6 @@ def _resolved(n_queries: int):
     text = textwrap.dedent(f"""\
         match: {{ model_type: [learned_query], model_id: [learned_query] }}
         checkpoint: {{ root: model }}
-        dim_symbols:
-          n_queries:
-            kind: whole
-            group: per_arch_one_offs
-            meaning: learned query rows emitted by one AttnRes combine
         dims:
           d_model: config.hidden_size
           n_vocab: config.vocab_size

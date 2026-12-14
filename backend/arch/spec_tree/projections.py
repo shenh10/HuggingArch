@@ -132,7 +132,7 @@ def require_module(ir) -> None:
     scope's path is that call's own module (`BlockMeta.address`), so a
     chain null up to it stores there, as it does in the model where the
     call node names the module."""
-    if ir.checkpoint_module is not None:
+    if getattr(ir, "checkpoint_module", None) is not None:
         return
     node = ir
     while node is not None:
@@ -158,8 +158,9 @@ def compose_module(ir, hf_prefix: str) -> str:
     node no module stands for (a call whose every `module:` is null) is at
     the scope's path itself.
     """
-    if ir.checkpoint_module is not None:
-        return ir.checkpoint_module
+    checkpoint_module = getattr(ir, "checkpoint_module", None)
+    if checkpoint_module is not None:
+        return checkpoint_module
     segments = _indexed_segments(ir)
     if not segments:
         return hf_prefix[:-1] if hf_prefix.endswith(".") else hf_prefix
