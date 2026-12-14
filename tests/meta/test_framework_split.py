@@ -22,6 +22,8 @@ import json
 import sys
 from pathlib import Path
 
+import pytest
+
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from tools.corpus_pins.decisions import tp_split
@@ -95,6 +97,112 @@ def test_the_models_own_files_answer_before_an_imported_one(tmp_path):
 def test_a_module_the_table_does_not_know_is_no_answer(tmp_path):
     answer = _vllm(tmp_path).answer("blk|self_attn.indexer.wk")
     assert answer.placement is None and "Indexer" in answer.why
+
+
+STACKED_OWN = '''
+class Attention(nn.Module):
+    _STACKED_PARAMS_MAPPING = [
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.wk."),
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.weights_proj.", 1),
+    ]
+    def __init__(self):
+        self.wkv_index = MergedColumnParallelLinear(h, [k, weights], disable_tp=True)
+        self.indexer = Indexer(h)
+'''
+
+
+ANN_STACKED_OWN = '''
+class Attention(nn.Module):
+    stacked_params_mapping: list = [
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.wk.", 0),
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.weights_proj.", 1),
+    ]
+    def __init__(self):
+        self.wkv_index = MergedColumnParallelLinear(h, [k, weights], disable_tp=True)
+        self.indexer = Indexer(h)
+'''
+
+
+AUG_STACKED_OWN = '''
+class Attention(nn.Module):
+    stacked_params_mapping = []
+    stacked_params_mapping += [
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.wk.", 0),
+        (".self_attn.dsa_indexer.wkv_index.", ".self_attn.indexer.weights_proj.", 1),
+    ]
+    def __init__(self):
+        self.wkv_index = MergedColumnParallelLinear(h, [k, weights], disable_tp=True)
+        self.indexer = Indexer(h)
+'''
+
+
+@pytest.mark.parametrize("source", [STACKED_OWN, ANN_STACKED_OWN, AUG_STACKED_OWN])
+def test_vllm_stacked_params_mapping_answers_for_its_shards(tmp_path, source):
+    v = _staged(tmp_path, (("vllm/models/m/own.py", source),),
+                {"kind": "vllm", "revision": "abc", "imported": []})
+    for leaf in ("wk", "weights_proj"):
+        answer = v.answer(f"blk|self_attn.indexer.{leaf}")
+        assert answer.placement == "replicated"
+        assert answer.citation.endswith(" MergedColumnParallelLinear")
+
+
+CONFLICT_OWN = '''
+class Attention(nn.Module):
+    _STACKED_PARAMS_MAPPING = [
+        (".wkv_index", ".wk", 0),
+        (".other_index", ".wk", 1),
+    ]
+    def __init__(self):
+        self.wkv_index = MergedColumnParallelLinear(h, [k], disable_tp=True)
+        self.other_index = ColumnParallelLinear(h, k)
+'''
+
+
+def test_conflicting_stacked_mappings_have_no_answer(tmp_path):
+    v = _staged(tmp_path, (("vllm/models/m/own.py", CONFLICT_OWN),),
+                {"kind": "vllm", "revision": "abc", "imported": []})
+    answer = v.answer("blk|self_attn.indexer.wk")
+    assert answer.placement is None
+    assert "conflicting modules" in answer.why
+
+
+DIRECT_WITH_MAPPING_CONFLICT_OWN = '''
+class Attention(nn.Module):
+    packed_modules_mapping = {"wkv_index": ["wk"]}
+    _STACKED_PARAMS_MAPPING = [(".other_index", ".wk", 0)]
+    def __init__(self):
+        self.wk = ReplicatedLinear(h, k)
+        self.wkv_index = MergedColumnParallelLinear(h, [k], disable_tp=True)
+        self.other_index = ColumnParallelLinear(h, k)
+'''
+
+
+def test_a_direct_assignment_wins_over_a_mapping_conflict(tmp_path):
+    v = _staged(
+        tmp_path,
+        (("vllm/models/m/own.py", DIRECT_WITH_MAPPING_CONFLICT_OWN),),
+        {"kind": "vllm", "revision": "abc", "imported": []})
+    answer = v.answer("blk|self_attn.indexer.wk")
+    assert answer.placement == "replicated"
+    assert answer.citation.endswith(" ReplicatedLinear")
+
+
+MAPPING_CONFLICT_OWN = '''
+class Attention(nn.Module):
+    packed_modules_mapping = {"wkv_index": ["wk"]}
+    _STACKED_PARAMS_MAPPING = [(".other_index", ".wk", 0)]
+    def __init__(self):
+        self.wkv_index = MergedColumnParallelLinear(h, [k], disable_tp=True)
+        self.other_index = ColumnParallelLinear(h, k)
+'''
+
+
+def test_packed_and_stacked_mapping_conflicts_have_no_answer(tmp_path):
+    v = _staged(tmp_path, (("vllm/models/m/own.py", MAPPING_CONFLICT_OWN),),
+                {"kind": "vllm", "revision": "abc", "imported": []})
+    answer = v.answer("blk|self_attn.indexer.wk")
+    assert answer.placement is None
+    assert "conflicting modules" in answer.why
 
 
 def test_vllm_grouped_gemma_rms_norm_is_replicated(tmp_path):

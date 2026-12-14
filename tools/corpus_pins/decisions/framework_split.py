@@ -128,6 +128,8 @@ class FrameworkSplit:
         self.imported = frozenset(manifest.get("imported") or ())
         #: a checkpoint module's name -> the module it is packed into
         self.packed: Dict[str, str] = {}
+        #: checkpoint modules whose declarations disagree about that owner
+        self.packed_conflicts: Set[str] = set()
         self.assignments: Dict[str, List[Assignment]] = {}
 
     # ── reading the staged files ─────────────────────────────────────────
@@ -156,7 +158,18 @@ class FrameworkSplit:
                 continue
         self.index(trees)
         for rel, tree in trees:
-            self.packed.update(_packing(tree))
+            packed, conflicts = _packing(tree)
+            for name, owner in packed.items():
+                known = self.packed.get(name)
+                if name in self.packed_conflicts or (
+                        known is not None and known != owner):
+                    self.packed.pop(name, None)
+                    self.packed_conflicts.add(name)
+                else:
+                    self.packed[name] = owner
+            for name in conflicts:
+                self.packed.pop(name, None)
+                self.packed_conflicts.add(name)
             for owner, assign in _self_assignments(tree):
                 for call in _calls(assign.value):
                     if _on_self(call.func):
@@ -202,11 +215,17 @@ class FrameworkSplit:
     # ── answering a node ─────────────────────────────────────────────────
     def answer(self, node: str) -> NodeAnswer:
         """This source's split of a D1 node (`<template>|<dotted path>` or a
-        root entry's name): its leaf's assignment, else its nearest
-        ancestor's."""
+        root entry's name): its leaf's assignment, else its packed module,
+        else its nearest ancestor's. A direct assignment wins over a mapping
+        conflict because the mapping is only a fallback."""
         path = node.split("|")[-1].split(".")
         for attr in reversed(path):
-            hits = self.assignments.get(attr) or self.assignments.get(self.packed.get(attr, ""))
+            hits = self.assignments.get(attr)
+            if not hits:
+                if attr in self.packed_conflicts:
+                    return NodeAnswer(
+                        None, why=f"`{attr}` is mapped into conflicting modules")
+                hits = self.assignments.get(self.packed.get(attr, ""))
             if not hits:
                 continue
             own = [a for a in hits if a.path not in self.imported]
@@ -602,10 +621,28 @@ class Oracle:
 
 # ── reading the source text ─────────────────────────────────────────────
 
-def _packing(tree: ast.Module) -> Dict[str, str]:
-    """`{"fused_qkv_a_proj": ["q_a_proj", "kv_a_proj_with_mqa"]}` as
-    `{shard: packed}`."""
+def _packing(tree: ast.Module) -> Tuple[Dict[str, str], Set[str]]:
+    """The checkpoint attribute each runtime module owns, as `{shard: packed}`.
+
+    vLLM states this twice. A module may declare
+    `packed_modules_mapping = {"fused_qkv_a_proj": ["q_a_proj", ...]}`, or a
+    loader may carry `stacked_params_mapping = [(".wkv_index", ".wk", 0)]`
+    (including model-local variants such as `_DSA_STACKED_PARAMS_MAPPING`).
+    Both forms say the same thing: the second name in the checkpoint becomes a
+    shard of the first module at load time. Conflicting declarations are not a
+    winner; the shard is returned as conflicted and stays a person's to read.
+    Only literal `Assign`, `AugAssign`, and `AnnAssign` declarations are read;
+    dynamic appends and config branches stay a person's to read.
+    """
     out: Dict[str, str] = {}
+    conflicts: Set[str] = set()
+
+    def remember(param: str, owner: str) -> None:
+        if param in out and out[param] != owner:
+            conflicts.add(param)
+            return
+        out[param] = owner
+
     for node in ast.walk(tree):
         if not (isinstance(node, ast.Assign) and isinstance(node.value, ast.Dict)
                 and any(getattr(t, "id", None) == "packed_modules_mapping"
@@ -615,8 +652,33 @@ def _packing(tree: ast.Module) -> Dict[str, str]:
             if isinstance(key, ast.Constant) and isinstance(value, (ast.List, ast.Tuple)):
                 for elt in value.elts:
                     if isinstance(elt, ast.Constant) and isinstance(elt.value, str):
-                        out[elt.value] = str(key.value)
-    return out
+                        remember(elt.value, str(key.value))
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign):
+            targets, value = node.targets, node.value
+        elif (isinstance(node, ast.AugAssign)
+              or (isinstance(node, ast.AnnAssign) and node.value is not None)):
+            targets, value = [node.target], node.value
+        else:
+            continue
+        if not any(isinstance(t, ast.Name)
+                   and t.id.lower().endswith("stacked_params_mapping")
+                   for t in targets):
+            continue
+        if not isinstance(value, (ast.List, ast.Tuple)):
+            continue
+        for elt in value.elts:
+            if not (isinstance(elt, (ast.List, ast.Tuple))
+                    and len(elt.elts) in (2, 3)):
+                continue
+            shard, param = elt.elts[:2]
+            if (isinstance(shard, ast.Constant) and isinstance(shard.value, str)
+                    and isinstance(param, ast.Constant)
+                    and isinstance(param.value, str)):
+                param_leaf = param.value.strip(".").rsplit(".", 1)[-1]
+                shard_leaf = shard.value.strip(".").rsplit(".", 1)[-1]
+                remember(param_leaf, shard_leaf)
+    return out, conflicts
 
 
 def _within_classes(tree: ast.AST, want: type) -> List[Tuple[Optional[ast.ClassDef], ast.AST]]:
