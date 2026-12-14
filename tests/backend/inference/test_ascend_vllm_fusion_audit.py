@@ -47,34 +47,25 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
         dispatched = self._dispatched()
         expected = {
             "add_attn_res_combine_norm", "fused_eh_norm",
-            "fused_recurrent_kda", "causal_conv1d_packed", "rmsnorm_gated",
-            "fused_norm_rope", "fused_qk_mrope",
+            "causal_conv1d_packed", "rmsnorm_gated", "fused_qk_mrope",
             "fused_qk_rmsnorm_rope_gate", "fused_qk_norm_rope",
-            "fused_qk_norm_partial_rope", "merged_column_parallel_linear_wide",
+            "merged_column_parallel_linear_wide",
             "moe_topk_softmax_bias", "moe_topk_sqrtsoftplus",
             "moe_topk_hash_sqrtsoftplus", "indexer_logits",
             "indexer_block_score",
         }
         self.assertLessEqual(expected, dispatched.keys())
+        self.assertNotIn("fused_qk_norm_partial_rope", dispatched)
+        self.assertNotIn("fused_norm_rope", dispatched)
+        self.assertNotIn("fused_recurrent_kda", dispatched)
         for op in expected:
             with self.subTest(op=op):
                 _condition, gated = dispatched[op]
                 self.assertTrue(Answers(NPU).decide(gated))
 
-    def test_phase_and_architecture_scopes_survive_loading(self):
+    def test_architecture_scopes_survive_loading(self):
         """The graph conditions are the audit's, not the loader's defaults."""
         binding = get_binding("vllm_ascend")
-
-        recurrent = binding.get("fused_recurrent_kda").when
-        self.assertEqual(recurrent.graph.phase, ("decode",))
-        self.assertEqual(recurrent.graph.architectures,
-                         ("Glm5NextForConditionalGeneration",))
-
-        latent_kv = binding.get("fused_norm_rope").when
-        self.assertEqual(latent_kv.graph.architectures, (
-            "DeepseekV32ForCausalLM", "DeepseekV4ForCausalLM",
-            "GlmMoeDsaForCausalLM", "Glm5NextForConditionalGeneration",
-        ))
 
         packed_conv = binding.get("causal_conv1d_packed").when
         self.assertEqual(packed_conv.graph.architectures, (
@@ -103,15 +94,6 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
             "Qwen3_5ForConditionalGeneration",
             "Qwen3_5MoeForConditionalGeneration",
         ))
-
-        minimax = binding.get("fused_qk_norm_partial_rope").when
-        self.assertEqual(minimax.graph.architectures, (
-            "MiniMaxM3SparseForCausalLM",
-            "MiniMaxM3SparseForConditionalGeneration",
-        ))
-        self.assertEqual(minimax.activation_dtype, ("bf16",))
-        self.assertEqual(dict(minimax.graph.dims),
-                         {"d_head": (128,), "d_indexer_head": (128,)})
 
         wide_projection = binding.get(
             "merged_column_parallel_linear_wide").when

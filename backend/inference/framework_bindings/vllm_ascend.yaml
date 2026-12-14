@@ -111,9 +111,18 @@ precision_launches:
 #     npu_rms_norm launches, not one (patch/worker/patch_triton.py:89-104).
 #   * mhc_fused_post_pre / fused_hc_head — the plugin composes them from
 #     HcPost + HcPre or ordinary torch kernels, several launches.
-#   * the generic graph-pass spelling of fused_qk_norm_partial_rope outside
-#     MiniMax-M3 — its section boundaries were not audited one launch at a
-#     time; MiniMax's direct kernel is bound below.
+#   * fused_qk_norm_partial_rope — MiniMax-M3's direct kernel is eligible
+#     only through 262,144 tokens (minimax_m3.py:129, :482-501), and the
+#     binding vocabulary has no token-count fact to exclude the public
+#     1,048,576-token grid.
+#   * fused_norm_rope — the one-launch torch_npu call is the default cache
+#     path only; fp8/int8/TurboQuant take separate norm, rope, and quant
+#     launches (sfa_v1.py:1284-1324), and the vocabulary has no cache-format
+#     fact.
+#   * fused_recurrent_kda — GLM's pure-decode path follows the AscendC
+#     recurrence with a separate Triton output writeback when an output
+#     buffer is supplied (glm5next/ops/kda.py:34-51), so it is not one
+#     launch under the current plan boundary.
 #   * the DeepSeek-V4 cache-store compressor family — aclnnCompressor
 #     returns the compressed row; the paged cache scatter is a later launch.
 #   * fused_rmsnorm_quant — the W8A8 pass fuses the ADD + norm + quant form
@@ -351,16 +360,6 @@ op_implementations:
   fused_qk_rope_partial:
     source_anchor: "rope_forward_oot with rope_dim (vllm_ascend/ops/rotary_embedding.py:216-236) -> rope_forward_triton(rope_dim=rotary_dim) (vllm_ascend/ops/triton/rope.py:580-620), from AscendRotaryEmbedding.forward_oot (vllm_ascend/ops/rotary_embedding.py:311-322)"
 
-  # The latent-KV side: RMSNorm, partial RoPE and the paged-cache write in
-  # one torch_npu op. The plan claims only norm + rope; the cache write is a
-  # wider boundary the graph keeps outside this match.
-  fused_norm_rope:
-    source_anchor: "AscendSFAImpl.exec_kv -> torch_npu.npu_kv_rmsnorm_rope_cache(kv, norm_weight, cos, sin, slots, paged caches) (vllm_ascend/attention/sfa_v1.py:1257-1325, the call at vllm_ascend/attention/sfa_v1.py:1314-1324)"
-    when:
-      architectures: [DeepseekV32ForCausalLM, DeepseekV4ForCausalLM,
-                      GlmMoeDsaForCausalLM, Glm5NextForConditionalGeneration]
-      device: [npu]
-
   # Kimi's Attention-Residual point is one native op on NPU: the residual
   # add, the AttnRes combine and the next sublayer norm, both phases.
   add_attn_res_combine_norm:
@@ -404,17 +403,6 @@ op_implementations:
     when:
       architectures: [Step3p5ForCausalLM]
       device: [npu]
-
-  # MiniMax-M3's q/k/index-q/index-k norms and partial RoPE (plus K/V and
-  # index-K cache insertion) in one Triton launch. The plan takes the
-  # norm+RoPE part only; cache insertion stays outside its boundary.
-  fused_qk_norm_partial_rope:
-    source_anchor: "MiniMaxM3SparseAttention._run_fused_sparse_attention -> minimax_qknorm_rope_cache (vllm_ascend/models/minimax_m3/minimax_m3.py:482-540) -> one _minimax_qknorm_rope_cache_kernel launch (vllm_ascend/ops/triton/msa/minimax_qknorm_rope_cache.py:20-229); eligibility vllm_ascend/models/minimax_m3/minimax_m3.py:482-501"
-    when:
-      architectures: [MiniMaxM3SparseForCausalLM, MiniMaxM3SparseForConditionalGeneration]
-      device: [npu]
-      activation_dtype: [bf16]
-      dims: { d_head: [128], d_indexer_head: [128] }
 
   fused_add_rmsnorm:
     source_anchor: "AscendRMSNorm.forward_oot residual branch -> torch.ops._C_ascend.npu_add_rms_norm_bias (vllm_ascend/ops/layernorm.py:88-95); registered over vLLM RMSNorm/GemmaRMSNorm (vllm_ascend/utils.py:884-885)"
@@ -538,16 +526,6 @@ op_implementations:
     when:
       architectures: [Glm5NextForConditionalGeneration]
       device: [npu]
-
-  # GLM KDA decode: the AscendC recurrent op normalises q/k, forms the
-  # bounded gate and sigmoids raw beta in the same launch. Prefill keeps
-  # q/k l2norm and beta sigmoid outside the chunk op, so only decode is bound.
-  fused_recurrent_kda:
-    source_anchor: "Glm5NextLinearAttention._forward decode branch -> recurrent_kda (vllm_ascend/models/glm5next/kda.py:519-557) -> run_recurrent_kda with use_qk_l2norm_in_kernel=True, use_gate_in_kernel=True, use_beta_sigmoid_in_kernel=True (vllm_ascend/models/glm5next/ops/kda.py:14-53, vllm_ascend/ops/kda.py:16-57)"
-    when:
-      architectures: [Glm5NextForConditionalGeneration]
-      device: [npu]
-      phase: [decode]
 
   fused_gdn_gating:
     source_anchor: "fused_gdn_gating_patch (vllm_ascend/ops/triton/fused_gdn_gating.py:59-99, kernel vllm_ascend/ops/triton/fused_gdn_gating.py:14-56) via DeviceOperator.fused_gdn_gating (vllm_ascend/device/device_op.py:940-942), from AscendGatedDeltaNetAttention._forward_core (vllm_ascend/ops/gdn.py:680)"
