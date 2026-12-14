@@ -29,7 +29,7 @@ from backend.arch.schema.model import (LayerMap, NearestLayer, PassRead,
 from backend.arch.schema.guards import (
     _tied_weight_shape, _validate_tied_weight_geometry)
 from backend.arch.schema.graph import GraphNode
-from backend.arch.schema.markers import OWN_NAME, _OwnName
+from backend.arch.schema.markers import _OwnName
 
 from .nodes import (
     BlockMeta, InputRef, SpecIRNode, SpecIRTree, SpineEntry, StackReads,

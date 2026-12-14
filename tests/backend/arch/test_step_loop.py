@@ -209,7 +209,7 @@ class TestDynamicStepLoop(unittest.TestCase):
     def test_step_costs_are_zero_three_six(self):
         results = {}
         for width in (1, 4, 7):
-            resolved, program = _program(width)
+            _resolved, program = _program(width)
             analysis = _analysis(program, width)
             results[width] = _draft_step_cost(program, analysis)
             self.assertEqual(
@@ -236,7 +236,7 @@ class TestDynamicStepLoop(unittest.TestCase):
                 width - 1)
 
     def test_zero_steps_never_builds_a_slice_interval(self):
-        resolved, program = _program(1)
+        _resolved, program = _program(1)
         analysis = _analysis(program, 1)
         self.assertEqual(
             sum(template.executions for template in _step_templates(program)), 0)
