@@ -186,3 +186,6 @@ Qwen/Qwen3.8-Flash-Next
 # `skip_prefixes=["lm_head."]` when tied); the spec declares it with
 # `tied_weight.checkpoint_copy` (123,717,632 params).
 tencent/HunyuanOCR
+
+## tencent__Hy4
+tencent/Hy4
