@@ -1165,11 +1165,55 @@ class Analysis:
         ordered = sorted(pools.items(), key=lambda item: "" not in item[1])
         return {pool: frozenset(stacks) for pool, stacks in ordered}
 
+    def contribution_counts(self) -> Dict[int, int]:
+        """Each accounting root's active count at this analysis's binding.
+
+        A dynamic step loop's authored count is an expression over the
+        phase binding; this is the one place it becomes the whole number a
+        count layer reports.
+        """
+        sources: Dict[int, int] = {}
+        binding = self.binding.flat()
+        for part in self.program.contributions:
+            count = value_of(part.count)
+            if isinstance(count, sp.Basic):
+                substitutions = {
+                    symbol: value_of(binding[symbol.name])
+                    for symbol in count.free_symbols
+                    if symbol.name in binding
+                }
+                count = count.xreplace(substitutions)
+            try:
+                sources[part.node.uid] = int(count)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{part.node.display_path}: layer count {part.count!r} "
+                    "has no whole number at this analysis's binding") from exc
+        return sources
+
+    def _contribution_count(self, value: Any) -> Any:
+        """A contribution count read at this analysis's binding.
+
+        Symbolic before the point is read, numeric after it: the same helper
+        serves law totals and whole-number count layers without a second
+        substitution rule.
+        """
+        count = value_of(value)
+        if not isinstance(count, sp.Basic):
+            return count
+        binding = self.binding.flat()
+        substitutions = {
+            symbol: value_of(binding[symbol.name])
+            for symbol in count.free_symbols if symbol.name in binding
+        }
+        return count.xreplace(substitutions)
+
     def layer_multiplicity(self) -> Layer[int]:
         """How many layers of each accounting contribution the model runs:
         every root at its count (`Program.multiplicity`). One pipeline
         stage's share is `layout.stages.StageView.rows`."""
-        return self.program.multiplicity()
+        return self.program.multiplicity(
+            source_counts=self.contribution_counts())
 
     def rank_definitions(
         self, definitions: Mapping[str, Any], global_shape: Shape,
@@ -1229,6 +1273,13 @@ class Analysis:
                 raise ValueError(f"count layer uid {uid} has no layer multiplicity")
             value = int(value_of(raw))
             if source_count == 0:
+                if (value == 1 and kept == 0
+                        and uid in self.program.dynamic_step_node_uids):
+                    # One stored step-loop body, zero active steps: `counts`
+                    # holds the body, while this selection runs no layer of it.
+                    # The selected runtime count is therefore zero, not one.
+                    values[uid] = 0
+                    continue
                 if value or kept:
                     raise ValueError(
                         f"zero-layer node uid {uid} has count {value} and keeps "
@@ -1703,9 +1754,12 @@ class Analysis:
             value = layer.values.get(part.node.uid)
             if value is None:
                 continue
-            yield part.stack, (value if part.count == 1
-                               else value.scaled(storage=part.count,
-                                                 active=part.count))
+            active = self._contribution_count(part.count)
+            storage = (part.storage_count if part.storage_count is not None
+                       else active)
+            yield part.stack, (value if storage == 1 and active == 1
+                               else value.scaled(storage=storage,
+                                                 active=active))
 
     def by_stack(self, *, replica: bool = False) -> Dict[str, Cost]:
         """Cost per stack — the main backbone under `""`, each aux stack under

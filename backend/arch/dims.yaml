@@ -1696,6 +1696,45 @@ symbols:
       main-model window (source/model.py:1021-1029 get_dspark_topk_idxs).
     config: dspark_block_size
     used_by: DeepSeek-V4.1-Flash
+  n_dfly_layers:
+    kind: whole
+    group: mtp_speculative
+    meaning: >-
+      Number of DFly2 drafter layers (vLLM models/hy_v4/nvidia/dfly.py:245-257
+      builds config.num_hidden_layers of them from the derived DFly config).
+    config: dfly_num_hidden_layers
+    used_by: Hy4
+  d_fuse_in:
+    kind: whole
+    group: mtp_speculative
+    meaning: >-
+      Concatenated input width of the DFly2 mtp_fusion eh_proj and
+      hidden-correction gate/up projections: two d_model-wide normed streams
+      joined (vLLM models/hy_v4/nvidia/dfly.py:94-108 and :119-136; checkpoint
+      model.dfly_layers.mtp_fusion.eh_proj.weight [6144, 12288]).
+    derived: 2 * d_model
+    used_by: Hy4
+  d_ffn_correction:
+    kind: split_width
+    shardable_by: [dense_ffn]
+    group: mtp_speculative
+    meaning: >-
+      Intermediate width of the DFly2 hidden-correction SwiGLU. It defaults to
+      the hidden size but is split by the dense-FFN TP group, not the model
+      width (vLLM models/hy_v4/nvidia/dfly.py:119-136).
+    config: dfly_hidden_correction_intermediate_size
+    derived: d_model
+    used_by: Hy4
+  n_dfly_local_window:
+    kind: whole
+    group: mtp_speculative
+    meaning: >-
+      Extra local-history rows a DFly block-parallel drafter reads beside the
+      target's top-k snapshot (vLLM models/hy_v4/dfly_config.py:137-139 and
+      common/dfly_target_reuse.py:188-190). Zero when the config leaves the
+      window unset.
+    config: dfly_context_local_window
+    used_by: Hy4
   clamp_limit:
     kind: constant
     group: function_constants

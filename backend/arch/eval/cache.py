@@ -1313,7 +1313,7 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
                                     KVPartLineage(
                                 part_index=0,
                                 spec=_part_spec_from_node(
-                                    edges.analysis, live_node),
+                                    edges.analysis, live_node, live_port),
                                 producer=live_producer,
                                 port=live_port,
                                 seed=None,
@@ -1382,7 +1382,26 @@ def _part_spec_from_tensor(tensor: CachedTensor) -> KVPartSpec:
     )
 
 
-def _part_spec_from_node(analysis: Any, node: Identified) -> KVPartSpec:
+def _fused_origin_uid(node: Identified, port: str) -> int:
+    """The origin whose output a fused launch publishes on `port`."""
+    from .launch import FusedNode
+    if not isinstance(node, FusedNode):
+        return node.uid
+    published = port or "out"
+    origins = [origin for origin, exposed
+               in node.output_ports.items() if exposed == published]
+    if not origins:
+        origins = [origin for (_origin, _origin_port), exposed
+                   in node.secondary_ports.items() if exposed == published]
+    if len(origins) != 1:
+        raise ValueError(
+            f"{node.display_path}: fused launch publishes {published!r} "
+            f"from {len(origins)} members; a context row needs one")
+    return origins[0]
+
+
+def _part_spec_from_node(analysis: Any, node: Identified,
+                         port: str = "out") -> KVPartSpec:
     """The structural half of a live feature part.
 
     Cached parts are richer because the cache derivation already resolved their
@@ -1390,6 +1409,7 @@ def _part_spec_from_node(analysis: Any, node: Identified) -> KVPartSpec:
     plain format from the edge's dtype; a quantized live edge can carry its
     activation format in ``KVPartLineage.source`` without collapsing it here.
     """
+    node = analysis.program.by_uid(_fused_origin_uid(node, port))
     shape = analysis.shapes.get(node.uid)
     axes = tuple(shape.out or ()) if shape is not None else ()
     elements = (_per_position_elements(node, shapes=analysis.shapes)
@@ -1532,7 +1552,8 @@ def _join_positional(joined: Sequence[ContextCoverage]
     return ContextCoverage(tuple(merged), disjoint=True)
 
 
-def producer_fresh_rows(node: Optional[Identified], shapes: Any) -> Any:
+def producer_fresh_rows(node: Optional[Identified], shapes: Any,
+                        port: str = "out") -> Any:
     """The fresh sequence rows a producer's actual output lands.
 
     Row identity is read from the dimension registry (the one classification
@@ -1542,8 +1563,8 @@ def producer_fresh_rows(node: Optional[Identified], shapes: Any) -> Any:
     """
     if node is None:
         return None
-    shape = shapes.get(node.uid)
-    axes = tuple(extent for extent in (shape.out if shape else ())
+    shape = shapes.get(_fused_origin_uid(node, port))
+    axes = tuple(extent for extent in ((shape.out or ()) if shape else ())
                  if names_of(extent) & sequence_axes())
     if not axes:
         return None
@@ -1616,8 +1637,10 @@ class KVRowSchema:
     """The structure of one composite KV row.
 
     A row is a tuple of feature parts. Sequence-union compatibility is part
-    order and geometry; kind and format are branch-local storage facts and are
-    deliberately not compared.
+    order and feature geometry; kind, format and the NUMBER of rows are
+    branch-local facts. A sequence union exists precisely to add two row
+    counts, so requiring them to agree would refuse every cached-history +
+    live-query block.
     """
 
     parts: Tuple[KVPartSpec, ...] = ()
@@ -1628,7 +1651,6 @@ class KVRowSchema:
         return all(
             same_law(left.elements, right.elements)
             and same_law(left.inner, right.inner)
-            and left.rows == right.rows
             and left.positions_over == right.positions_over
             for left, right in zip(self.parts, other.parts, strict=True))
 

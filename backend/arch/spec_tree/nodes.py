@@ -62,11 +62,13 @@ class TreeStream:
 class StepLoopPlan:
     """One resolved dynamic step-loop invocation.
 
-    `steps == 0` keeps the stored owner and runs none of it. For a running
-    step, `offset` is that invocation's window offset.
+    `steps` is the active count: an int, or an expression over the phase's
+    engine-supplied `n_verify`.  `steps == 0` keeps the stored owner and runs
+    none of it.  For a running step, `offset` is that invocation's window
+    offset.  The IR body is never copied once per step.
     """
 
-    steps: int
+    steps: object
     slice_input: int
     slice_axis: int
     slice_start: int
@@ -79,7 +81,9 @@ class StepLoopPlan:
 
     @property
     def builds_slice(self) -> bool:
-        return self.steps > 0 and self.offset is not None
+        if self.offset is None:
+            return False
+        return not isinstance(self.steps, int) or self.steps > 0
 
 
 #: One layer of an inner stream's stack: the `layer_path` of the model layer

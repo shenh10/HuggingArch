@@ -507,7 +507,9 @@ def _lookup_table_params(analysis: Any, stack: Optional[str] = None) -> int:
                     and (stack is None or program.stack_of(node) == stack)):
                 cost = analysis.cost.values.get(node.uid)
                 if cost is not None:
-                    total = total + cost.params * part.count
+                    stored = (part.storage_count
+                              if part.storage_count is not None else part.count)
+                    total = total + cost.params * stored
     return _int(total)
 
 
@@ -525,7 +527,8 @@ def _whole_active(analysis: Any,
     the rows it reports (rounding the exact grand total once would not be).
     """
     program = analysis.program
-    kept = program.multiplicity(counts).values
+    kept = program.multiplicity(
+        counts, source_counts=analysis.contribution_counts()).values
     total = 0
     for part in program.contributions:
         cost = analysis.cost.values.get(part.node.uid)
@@ -597,6 +600,7 @@ def project_analysis(analysis: Any) -> ModelReport:
     program = analysis.program
     reach = prefill_reach(analysis)
     prefill = reach.counts
+    active_counts = analysis.contribution_counts()
 
     def on_stack(counts: Dict[int, int], stack: Optional[str]
                  ) -> Dict[int, int]:
@@ -604,7 +608,8 @@ def project_analysis(analysis: Any) -> ModelReport:
         (`None` keeps every stack)."""
         if stack is None:
             return counts
-        return {part.node.uid: (counts.get(part.node.uid, part.count)
+        return {part.node.uid: (counts.get(
+                    part.node.uid, active_counts.get(part.node.uid, part.count))
                                 if part.stack == stack else 0)
                 for part in program.contributions}
 

@@ -1318,7 +1318,7 @@ register_op(OpSpec("sample",
 # whole before the boundary runs.
 register_op(OpSpec("token_sample",
     couples_on=("n_vocab",),
-    flops_fn=lambda d: d["B"] * d["s_sampled"] * d["n_vocab"],
+    flops_fn=lambda d: 3 * d["B"] * d["s_sampled"] * d["n_vocab"],
     params_fn=_zero,
     input_rank_is_exact=True,
     shape_in=("B", "s_sampled", "n_vocab"),

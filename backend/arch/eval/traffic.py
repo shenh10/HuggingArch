@@ -1386,7 +1386,7 @@ def _branch_fresh_rows(branch: ContextBranch, program: Any, shapes: Any,
         if part.producer is None:
             return None
         producer = program.by_uid(part.producer)
-        rows = cache.producer_fresh_rows(producer, shapes)
+        rows = cache.producer_fresh_rows(producer, shapes, part.port or "out")
         if rows is None:
             return None
         rows = rows / exact(frame_divisor)

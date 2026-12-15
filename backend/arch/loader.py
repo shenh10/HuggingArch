@@ -508,7 +508,14 @@ class ResolvedSpec:
         if step_loop is not None:
             steps = self.get_dim(step_loop.steps)
             where = f"model layer {container.name!r}"
-            if steps < 0:
+            from backend.arch.eval.dim import names_of
+            unbound = sorted(names_of(steps))
+            if unbound and unbound != ["n_verify"]:
+                raise ValueError(
+                    f"{where}: `step_loop.steps: {step_loop.steps}` leaves "
+                    f"{unbound} unbound; a dynamic step count may read only "
+                    "the engine-supplied verify width `n_verify`")
+            if isinstance(steps, int) and steps < 0:
                 raise ValueError(
                     f"{where}: `step_loop.steps: {steps}` is negative")
             return ExecutionSchedule.step_loop(steps, where)

@@ -537,9 +537,6 @@ class Evaluator:
                     out_shape = self._eval_link(
                         stack, stage, stage.carry, inbounds, here, walk,
                         prefix=prefix, joined=joined)
-                elif (isinstance(stage, BlockStage)
-                      and stage.template.executions == 0):
-                    out_shape = None
                 else:
                     entry = inbounds[0] if inbounds else None
                     out_shape = self._eval_stage(
@@ -728,8 +725,7 @@ class Evaluator:
                 f"{self.program.spec.name}: stack {stage.name!r} carries "
                 f"stream {carry.stream!r} but names no `inputs:` to start "
                 f"it from")
-        if stage.template.executions == 0:
-            return None
+        executions = self._template_executions(stage.template, scope)
         if not 0 <= carry.formal < len(inbounds):
             raise ValueError(
                 f"{self.program.spec.name}: stack {stage.name!r} carries "
@@ -746,7 +742,8 @@ class Evaluator:
                                            else None), strict=carry.strict))
         # Occurs more than once: a count above one, a chain the enclosing
         # group repeats, or iterations with another variant between them.
-        repeats = (template.executions > 1
+        repeats = (not isinstance(executions, int)
+                   or executions > 1
                    or template.outer_repeat > 1
                    or max(indices) - min(indices) + 1 != len(indices))
         bound = list(inbounds)
@@ -1247,6 +1244,80 @@ class Evaluator:
                  "of one template hold its weights twice, so each group "
                  "binds its own adapter template over the shared body"))
 
+    def _template_executions(self, template, scope: Scope):
+        """A template's active executions at this walk's binding.
+
+        A dynamic step loop's authored expression names the engine symbol
+        (`n_verify`); the phase binds that name to the workload's verify
+        symbol.  Substituting here keeps the multiplier in the same value
+        domain as every other count and lets the point read it as a number.
+        """
+        value = template.executions
+        if not isinstance(value, sp.Basic):
+            return value
+        substitutions = {}
+        for symbol in value.free_symbols:
+            try:
+                bound = scope.binding[symbol.name]
+            except KeyError as exc:
+                raise ValueError(
+                    f"{self.program.spec.name}: template {template.name!r} "
+                    f"executions {value!r} read unbound dim "
+                    f"{symbol.name!r}") from exc
+            substitutions[symbol] = value_of(bound)
+        read = value.xreplace(substitutions)
+        return int(read) if read.is_Integer else read
+
+    def _check_step_loop_window(self, stage: BlockStage,
+                                inbounds: Sequence[Carried],
+                                scope: Scope) -> None:
+        """A dynamic step loop's whole traversal stays inside its input.
+
+        The grafted body is one one-row window, but the loop visits
+        `start + (K - 1) * stride` before reading its final `width` rows. The
+        ordinary slice op validates only the single grafted window, so this
+        states the traversal's own interval condition once, at the stage that
+        owns the loop. A numeric zero executes no window and asks no question.
+        """
+        plan = stage.template.meta.step_loop
+        if plan is None:
+            return
+        steps = value_of(self._template_executions(stage.template, scope))
+        if isinstance(steps, int) and steps == 0:
+            return
+        if (not inbounds or len(inbounds) <= plan.slice_input
+                or inbounds[plan.slice_input].shape is None):
+            return
+        axes = inbounds[plan.slice_input].shape.out
+        axis = plan.slice_axis
+        if not -len(axes) <= axis < len(axes):
+            raise ValueError(
+                f"{self.program.spec.name}: stage {stage.name!r} slices step "
+                f"input {plan.slice_input} on axis {axis}, outside its rank "
+                f"{len(axes)}")
+        if axis < 0:
+            axis += len(axes)
+        start = sp.Integer(plan.slice_start)
+        stride = sp.Integer(plan.slice_stride)
+        width = sp.Integer(plan.slice_width)
+        extent = value_of(axes[axis])
+        last = sp.Max(0, value_of(steps) - 1)
+        stop = start + last * stride + width
+
+        def refused(at):
+            shown = [at(value_of(axis_value)) for axis_value in axes]
+            return ValueError(
+                f"{self.program.spec.name}: stage {stage.name!r} step loop "
+                f"traverses [{at(start)}, {at(stop)}) "
+                f"with {at(width)}-row steps, but input "
+                f"{plan.slice_input} has shape {shown}")
+
+        with node_context(stage.name):
+            require(
+                sp.And(sp.Ge(start, 0),
+                       sp.Le(stop, extent)),
+                refused)
+
     def _eval_stage(self, stage: Stage, entry: Optional[Carried],
                     scope: Scope, walk: Walk, *,
                     inbounds: Sequence[Carried] = (),
@@ -1332,7 +1403,11 @@ class Evaluator:
             # number of layers using it, so every node beneath here exists that
             # many times. Seeding the frame is the same statement `total()`
             # makes about cost, made once for everything derived instead.
-            inner = inner.repeated(template.executions, template.executions)
+            # Storage and activity are separate for a dynamic step loop: one
+            # stored body, `steps` active executions.
+            active = self._template_executions(template, scope)
+            self._check_step_loop_window(stage, inbounds, scope)
+            inner = inner.repeated(template.meta.stored_count, active)
         else:
             inner = scope
             if stage.upstream and inbounds:

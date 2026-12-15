@@ -63,7 +63,6 @@ READERS: Dict[Tuple[str, str, str, str], str] = {
     ("backend/arch/eval/program.py", "BlockTemplate.layer_indices", "count", "self"): E,
     ("backend/arch/eval/program.py", "BlockTemplate.layer_indices", "layer_indices", "self.meta"): E,
     ("backend/arch/eval/program.py", "Program.block_stream_reads", "layer_indices", "template"): E,
-    ("backend/arch/eval/program.py", "Program.contributions", "count", "template"): E,
     ("backend/arch/eval/program.py", "Program.declared_stream_reads", "layer_indices", "template"): E,
     ("backend/arch/eval/program.py", "Program.inner_stream_reference", "layer_indices", "template"): E,
     ("backend/arch/eval/program.py", "Program.iteration_space", "layer_indices", "stage.template"): E,
@@ -105,6 +104,7 @@ READERS: Dict[Tuple[str, str, str, str], str] = {
     # invocation (`label` / `short_name` say the pass).
     ("backend/analyzer.py", "_analyze_from_spec", "count", "template"): E,
     ("backend/arch/eval/analysis.py", "Analysis._contributions", "count", "part"): E,
+    ("backend/arch/eval/analysis.py", "Analysis.contribution_counts", "count", "part"): E,
     ("backend/arch/eval/projection/formulas.py", "display_formulas", "count", "template"): E,
     ("backend/arch/eval/projection/result.py", "_block", "count", "template"): E,
     ("backend/arch/eval/projection/result.py", "_lookup_table_params", "count", "part"): E,

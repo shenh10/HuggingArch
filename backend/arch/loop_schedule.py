@@ -31,12 +31,21 @@ class Execution:
 
 @dataclass(frozen=True)
 class ExecutionSchedule:
-    """The executions of one stack, ordinal → `Execution`."""
+    """The executions of one stack, ordinal → `Execution`.
+
+    A dynamic step loop is deliberately NOT one ordinal per step.  The stored
+    body is one execution whose active multiplier is `step_count`; expanding
+    K ordinals here would expand K copies of the IR and make a runtime width a
+    model-resolution fact.  `step_count` may be a SymPy expression over the
+    phase's `n_verify` binding.
+    """
 
     stored_layers: int
     executions: Tuple[Execution, ...]
     #: The loop's stored range and pass count; None without a loop.
     loop: Optional[Tuple[int, int, int]] = None
+    #: A dynamic step loop's active executions (int or expression).
+    step_count: Optional[object] = None
 
     @staticmethod
     def unlooped(stored_layers: int) -> "ExecutionSchedule":
@@ -68,20 +77,21 @@ class ExecutionSchedule:
                                  (first, last, passes))
 
     @staticmethod
-    def step_loop(steps: int, where: str) -> "ExecutionSchedule":
-        """One stored invocation, executed `steps` times (possibly zero).
+    def step_loop(steps: object, where: str) -> "ExecutionSchedule":
+        """One stored invocation, actively executed `steps` times.
 
-        Pass 1 owns the stored weights. Later passes are separate
-        invocations tied to that owner, and a zero-step binding keeps the
-        owner without executing it.
+        A numeric zero keeps the stored owner and runs none of it.  An
+        expression stays one stored owner and one IR body; the evaluator reads
+        its number from the step binding.
         """
-        if steps < 0:
+        if isinstance(steps, int) and steps < 0:
             raise ValueError(
                 f"{where}: `step_loop.steps: {steps}` is negative")
         return ExecutionSchedule(
             1,
-            tuple(Execution(0, step) for step in range(1, steps + 1)),
-            (0, 0, max(steps, 1)))
+            (Execution(0, 1),),
+            (0, 0, 1),
+            step_count=steps)
 
     def __len__(self) -> int:
         return len(self.executions)
@@ -128,6 +138,12 @@ class ExecutionSchedule:
 
     def passes(self) -> int:
         return self.loop[2] if self.loop is not None else 1
+
+    @property
+    def active_count(self) -> object:
+        """The executions the schedule runs: its ordinal table, or a dynamic
+        step loop's runtime expression."""
+        return self.step_count if self.step_count is not None else len(self)
 
     def pass_entry(self, pass_: int) -> int:
         """The ordinal whose exit is the carried value entering pass

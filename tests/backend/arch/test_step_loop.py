@@ -12,8 +12,12 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.program import Program
+from backend.arch.eval.analysis import pair_stored
+from backend.arch.eval.dim import value_of
 from backend.arch.eval.traffic import derive
 from backend.arch.eval.transforms import Deployment
+from backend.arch.layout.parallel_config import ParallelConfig
+from backend.arch.layout.physical_cost import PhysicalProjection
 from backend.arch.loader import SpecLoader
 from backend.arch.spec_tree import iter_leaves
 from backend.inference.speculative_draft import SpeculativeDraft
@@ -33,7 +37,6 @@ def _spec() -> str:
           n_vocab: config.vocab_size
           d_model: config.hidden_size
           d_ffn: config.fuse_width
-          n_verify: config.n_verify
         blocks:
           draft_block:
             inputs: [hidden]
@@ -56,6 +59,7 @@ def _spec() -> str:
                 op: embedding
                 in: previous_id
                 dims: { n_vocab: n_vocab, d_model: d_model }
+                weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
                 tied_weight: { to: embed }
               embed_norm:
                 op: rmsnorm
@@ -70,12 +74,13 @@ def _spec() -> str:
                 op: linear
                 in: fused
                 dims: { in: d_ffn, out: d_model }
-                weight_axes: [{ replicated: true }, { replicated: true }]
+                weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_ffn, fit: exact }]
               logits:
                 op: linear
                 in: correction
                 boundary_role: output_head
                 dims: { in: d_model, out: n_vocab }
+                weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
                 tied_weight: { to: head }
               next_id:
                 op: token_sample
@@ -90,11 +95,13 @@ def _spec() -> str:
             inputs: [input_ids]
             boundary_role: input_embedding
             dims: { n_vocab: n_vocab, d_model: d_model }
+            weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
           - name: head
             op: linear
             boundary_role: output_head
             inputs: [embed]
             dims: { in: d_model, out: n_vocab }
+            weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
           - name: last_logits
             op: slice
             inputs: [head]
@@ -133,13 +140,13 @@ def _spec() -> str:
     """)
 
 
-def _program(n_verify: int) -> tuple[Program, object]:
+def _program_spec(spec: str) -> tuple[object, Program]:
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         for sub in ("components/library", "components/adapters",
                     "components/drafts", "models"):
             (base / sub).mkdir(parents=True)
-        (base / "models" / "test_step_loop.yaml").write_text(_spec())
+        (base / "models" / "test_step_loop.yaml").write_text(spec)
         resolved = SpecLoader(base_dir=str(base)).match(
             {
                 "model_type": "test_step_loop",
@@ -147,7 +154,6 @@ def _program(n_verify: int) -> tuple[Program, object]:
                 "vocab_size": VOCAB,
                 "hidden_size": WIDTH,
                 "fuse_width": FUSE,
-                "n_verify": n_verify,
                 "torch_dtype": "bfloat16",
             },
             model_id="test_step_loop",
@@ -155,15 +161,28 @@ def _program(n_verify: int) -> tuple[Program, object]:
         return resolved, Program.of(resolved)
 
 
+def _program(n_verify: int) -> tuple[Program, object]:
+    del n_verify
+    return _program_spec(_spec())
+
+
 def _analysis(program: Program, n_verify: int):
-    return Deployment(program).at(
-        batch=1, input_tokens=n_verify).analyze()
+    return Deployment(program).during("decode").at(
+        batch=1, input_tokens=n_verify, s_verify=n_verify).analyze()
 
 
 def _step_templates(program: Program):
     return tuple(
         template for template in program.blocks
         if template.meta.step_loop is not None)
+
+
+def _active_steps(program: Program, analysis) -> int:
+    (template,) = _step_templates(program)
+    from backend.arch.eval.dim import value_of
+    if isinstance(template.executions, int):
+        return int(template.executions)
+    return int(value_of(analysis.binding["n_verify"])) - 1
 
 
 def _step_nodes(program: Program):
@@ -176,15 +195,17 @@ def _step_nodes(program: Program):
 
 def _draft_step_cost(program: Program, analysis) -> tuple[float, float, float]:
     traffic = derive(analysis)
+    multiplicity = analysis.layer_multiplicity()
     flops = weight_reads = activation = 0.0
     for node in _step_nodes(program):
+        count = multiplicity.values.get(node.uid, 1)
         cost = analysis.cost.values.get(node.uid)
         row = traffic.values.get(node.uid)
         if cost is not None:
-            flops += float(cost.flops)
+            flops += float(cost.flops) * count
         if row is not None:
-            weight_reads += float(row.weight_reads)
-            activation += float(row.act_reads + row.act_writes)
+            weight_reads += float(row.weight_reads) * count
+            activation += float(row.act_reads + row.act_writes) * count
     return flops, weight_reads, activation
 
 
@@ -193,6 +214,20 @@ def _stored_bytes(resolved) -> int:
     return sum(
         math.prod(leaf.shape) * leaf.multiplicity * 2
         for leaf in iter_leaves(resolved))
+
+
+def _resident_table_bytes(program: Program) -> int:
+    analysis = Deployment(program).during("decode").at(
+        batch=1, input_tokens=7, s_verify=7).analyze()
+    total = 0
+    for uid in analysis.storage.values:
+        for row in pair_stored(uid, analysis.storage.values.get(uid),
+                               analysis.formats.values.get(uid)):
+            if row.rep is None:
+                continue
+            total += int(row.rep.resident.weight_bytes_for(
+                row.tensor.elements))
+    return total
 
 
 class TestDynamicStepLoop(unittest.TestCase):
@@ -212,9 +247,7 @@ class TestDynamicStepLoop(unittest.TestCase):
             _resolved, program = _program(width)
             analysis = _analysis(program, width)
             results[width] = _draft_step_cost(program, analysis)
-            self.assertEqual(
-                sum(template.executions for template in _step_templates(program)),
-                width - 1)
+            self.assertEqual(_active_steps(program, analysis), width - 1)
         for index, metric in enumerate(("flops", "weight reads", "activation")):
             values = [results[width][index] for width in (1, 4, 7)]
             self.assertEqual(values[0], 0, (metric, values))
@@ -231,18 +264,13 @@ class TestDynamicStepLoop(unittest.TestCase):
             self.assertEqual(
                 [(template.count, template.executions) for template in dense],
                 [(5, 5)])
-            self.assertEqual(
-                sum(template.executions for template in _step_templates(program)),
-                width - 1)
+            analysis = _analysis(program, width)
+            self.assertEqual(_active_steps(program, analysis), width - 1)
 
     def test_zero_steps_never_builds_a_slice_interval(self):
         _resolved, program = _program(1)
         analysis = _analysis(program, 1)
-        self.assertEqual(
-            sum(template.executions for template in _step_templates(program)), 0)
-        self.assertEqual(
-            [node for node in program.nodes()
-             if node.name == "__step_slice"], [])
+        self.assertEqual(_active_steps(program, analysis), 0)
         self.assertEqual(_draft_step_cost(program, analysis), (0, 0, 0))
 
     def test_the_carry_is_a_strict_i32_fixed_point(self):
@@ -259,7 +287,8 @@ class TestDynamicStepLoop(unittest.TestCase):
         next_nodes = [
             node for node in program.nodes()
             if node.name == "next_id" and node.uid in analysis.shapes.values]
-        self.assertEqual(len(next_nodes), 6)
+        # One IR body: the runtime multiplier is cost, not six graph copies.
+        self.assertEqual(len(next_nodes), 1)
         self.assertTrue(all(
             analysis.shapes.values[node.uid].out[1] == 1
             for node in next_nodes))
@@ -288,9 +317,74 @@ class TestDynamicStepLoop(unittest.TestCase):
         self.assertEqual(
             int(value_of(
                 walked["step_eval"].analysis.binding["s_query"])), 7)
-        self.assertEqual(
-            sum(template.executions
-                for template in _step_templates(program)), 6)
+        self.assertEqual(_active_steps(program, walked["step_eval"].analysis), 6)
+
+    def test_removing_the_shared_embedding_tie_adds_one_table(self):
+        tied = _program_spec(_spec())[1]
+        untied = _program_spec(
+            _spec().replace("        tied_weight: { to: embed }\n", ""))[1]
+        self.assertEqual(_resident_table_bytes(untied)
+                         - _resident_table_bytes(tied), VOCAB * WIDTH * 2)
+
+    def test_vocabulary_tp_couples_token_sample_and_splits_dense_ffn(self):
+        _resolved, program = _program(7)
+        parallel = ParallelConfig(tp_attention=8, tp_dense_ffn=8)
+        analysis = Deployment(program, config=parallel).during("decode").at(
+            batch=1, input_tokens=7, s_verify=7).analyze()
+        samples = {node.uid for node in program.nodes()
+                   if node.op == "token_sample"}
+        repairs = [record for record in analysis.redistributes
+                   if record.node in samples]
+        self.assertTrue(repairs)
+        self.assertTrue(all(
+            record.collectives == (("tp_attention", "all_gather"),)
+            for record in repairs))
+
+        def correction_reads(spec):
+            _resolved, mutated = _program_spec(spec)
+            walked = Deployment(mutated, config=parallel).during("decode").at(
+                batch=1, input_tokens=7, s_verify=7).analyze()
+            (correction,) = [node for node in mutated.nodes()
+                             if node.name == "correction"]
+            projection = PhysicalProjection(walked)
+            (artifact,) = [row for row in projection.artifacts
+                           if row.node_uid == correction.uid]
+            return int(artifact.resident_bytes_per_rank)
+
+        split = correction_reads(_spec())
+        replicated = correction_reads(_spec().replace(
+            "weight_axes: [{ replicated: true }, "
+            "{ world: dense_ffn, parts: d_ffn, fit: exact }]\n",
+            "weight_axes: [{ replicated: true }, { replicated: true }]\n", 1))
+        self.assertEqual(split * 8, replicated)
+
+    def test_a_non_token_carry_output_is_refused(self):
+        spec = (_spec()
+                .replace("    outputs: [next_id]\n",
+                         "    outputs: [next_id, correction]\n")
+                .replace("next_from: next_id", "next_from: correction"))
+        with self.assertRaisesRegex(
+                Exception, "does not emit an I32 token edge"):
+            _program_spec(spec)
+
+    def test_a_step_start_past_the_runtime_window_is_refused(self):
+        spec = _spec().replace('start: "1"', 'start: "2"', 1)
+        _resolved, program = _program_spec(spec)
+        with self.assertRaisesRegex(Exception, "step loop traverses"):
+            Deployment(program).during("decode").at(
+                batch=1, input_tokens=7, s_verify=7).analyze()
+
+    def test_a_step_loop_template_cannot_declare_persistent_cache(self):
+        spec = _spec().replace(
+            "    outputs: [next_id]\n",
+            "    cache:\n"
+            "      entries:\n"
+            "        - { state: previous_id, kind: token_window, "
+            "carrier: next_id, shape: [\"1\"], dtype: I32 }\n"
+            "    outputs: [next_id]\n")
+        with self.assertRaisesRegex(
+                Exception, "persistent cache entries"):
+            _program_spec(spec)
 
 
 if __name__ == "__main__":

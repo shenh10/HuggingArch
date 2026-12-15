@@ -127,14 +127,15 @@ class BlockTemplate:
         return 1 if raw is None else int(raw)
 
     @property
-    def executions(self) -> int:
+    def executions(self) -> Any:
         """How many times this invocation runs in the walk.
 
-        Normally the stored count. A dynamic step loop's zero-step owner
-        stores one copy and runs none, while each running pass executes once.
+        Normally the stored count. A dynamic step loop's owner stores one copy
+        and runs its active step count, which may be a runtime expression;
+        a numeric zero stores the body and runs none of it.
         """
         if self.meta.execution_count is not None:
-            return int(self.meta.execution_count)
+            return self.meta.execution_count
         return self.count
 
     @property
@@ -381,11 +382,12 @@ class Carry:
 class Contribution:
     """One root of the model total, and how many of it there are.
 
-    `count` is 1 for a top-level entry and the template's layer count for a
-    block root. It is the multiplicity of the ROOT, not of the node — every
-    `repeat:` beneath it is already folded into the walk's own per-node counts,
-    which is why applying this twice would be wrong and why it lives on the
-    root rather than on every node.
+    `count` is 1 for a top-level entry and the template's active execution
+    count for a block root. It is the multiplicity of the ROOT, not of the
+    node — every `repeat:` beneath it is already folded into the walk's own
+    per-node counts, which is why applying this twice would be wrong and why
+    it lives on the root rather than on every node.  A dynamic step loop keeps
+    `storage_count` at one while `count` follows its runtime steps.
 
     `block_index` is the root's position in `Program.blocks`, and is None for a
     top-level entry. It is here because `count` is a layer count, and a
@@ -402,9 +404,11 @@ class Contribution:
     """
 
     node: SpecIRNode
-    count: int
+    count: Any
     stack: str
     block_index: Optional[int] = None
+    #: Stored roots for a dynamic step loop; None means the same as `count`.
+    storage_count: Optional[int] = None
 
 
 @dataclass(frozen=True)
@@ -2479,6 +2483,22 @@ class Program:
         for template in self.blocks:
             yield from template.nodes()
 
+    @memo_property
+    def dynamic_step_node_uids(self) -> FrozenSet[int]:
+        """Nodes whose stored template is a runtime step loop.
+
+        `instances` counts the body the model holds; the layer selection counts
+        the executions it runs. A zero-step point therefore has one stored
+        instance but no selected runtime layers. Recount needs this structural
+        fact so it can distinguish that legal pair from an absent group that
+        kept an instance it should not hold.
+        """
+        return frozenset(
+            node.uid
+            for template in self.blocks
+            if template.meta.step_loop is not None
+            for node in template.nodes())
+
     def walked_nodes(self) -> Iterator[SpecIRNode]:
         """`nodes`, of the stacks this program's walk evaluates
         (`walk_stacks`): what an Analysis of it has values for."""
@@ -2786,13 +2806,17 @@ class Program:
         for index, template in enumerate(self.blocks):
             out.extend(
                 Contribution(
-                    node=node, count=template.count,
+                    node=node, count=template.executions,
+                    storage_count=(template.meta.stored_count
+                                   if template.meta.step_loop is not None
+                                   else None),
                     stack=self.stack_of(node), block_index=index)
                 for node in template.roots
                 if self.stack_of(node) in walked)
         return tuple(out)
 
-    def multiplicity(self, counts: Optional[Mapping[int, int]] = None
+    def multiplicity(self, counts: Optional[Mapping[int, int]] = None, *,
+                     source_counts: Optional[Mapping[int, int]] = None
                      ) -> "Layer[int]":
         """How many of each node a selection of the model runs: each
         accounting root (`contributions`) at `counts[root uid]` — its own
@@ -2810,7 +2834,14 @@ class Program:
                 f"accounting root of the model")
         values: Dict[int, int] = {}
         for contribution in self.contributions:
-            source = int(contribution.count)
+            if source_counts is not None:
+                source = int(source_counts[contribution.node.uid])
+            else:
+                # A structural selection (pipeline placement) counts the
+                # stored body, not the runtime executions it will multiply.
+                source = int(contribution.storage_count
+                             if contribution.storage_count is not None
+                             else contribution.count)
             kept = int(selected.get(contribution.node.uid, source))
             if not 0 <= kept <= source:
                 raise ValueError(

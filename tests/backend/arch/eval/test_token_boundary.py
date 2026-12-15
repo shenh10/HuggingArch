@@ -150,6 +150,21 @@ class TestTokenBoundary(unittest.TestCase):
         self.assertEqual(int(traffic[sample.uid].act_writes), 4)
         self.assertEqual(int(traffic[block.uid].act_writes), BLOCK * 4)
 
+    def test_an_activation_cannot_pose_as_lookup_ids(self):
+        spec = _spec().replace(
+            "  - name: draft_ids\n"
+            "    op: token_block\n"
+            "    inputs: [sampled]\n"
+            "    dims: { s_seed: \"1\", out: \"7\", fill_token: \"0\" }\n",
+            "  - name: draft_ids\n"
+            "    op: linear\n"
+            "    inputs: [embed]\n"
+            "    dims: { in: d_model, out: d_model }\n")
+        program = _program(spec)
+        with self.assertRaisesRegex(
+                Exception, "looks ids up in a table"):
+            Deployment(program).at(batch=1, input_tokens=1).analyze()
+
     def test_a_graph_embedding_ties_storage_but_bills_every_lookup(self):
         program = _program(_spec())
         analysis = Deployment(program).at(batch=1, input_tokens=1).analyze()

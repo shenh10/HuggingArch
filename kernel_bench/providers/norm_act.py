@@ -23,6 +23,33 @@ from ..signatures import get_signature
 # in the shape, so these declare no phase — the signature alone is the gate.
 
 
+def _torch_token_sample_build(inv: Invocation, env: Env,
+                              inputs: Dict[str, Any]) -> BenchCase:
+    """A deterministic reference for the logits-to-id boundary.
+
+    `token_sample` deliberately does not encode a sampler policy.  This torch
+    reference uses greedy argmax (the policy deterministic comparisons and
+    smoke runs can reproduce) and writes the boundary's int32 ids; a serving
+    stack's temperature/top-p kernel is a different provider for the same
+    signature, not a silently substituted policy here.
+    """
+    import torch
+    logits = inputs["logits"]
+
+    def _run():
+        return torch.argmax(logits, dim=-1).to(torch.int32)
+
+    return BenchCase(run=_run, to_canonical=lambda output: output)
+
+
+register(Provider(
+    library="torch", signature="token_sample",
+    kernel_impl="torch_argmax_token_sample", import_name="torch",
+    serves=KernelSignature(signature="token_sample", activation=TORCH_FLOAT),
+    build=_torch_token_sample_build,
+))
+
+
 
 def _rmsnorm_build(inv: Invocation, env: Env, inputs: Dict[str, Any]) -> BenchCase:
     _require_cuda()

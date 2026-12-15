@@ -201,9 +201,9 @@ def model_spine(resolved) -> Tuple[SpineEntry, ...]:
                 aux_kind=aux_kind,
                 group=group,
                 repeat=repeat,
-                iterations=(len(resolved.execution_schedule(layer))
-                            if (layer.loop is not None
-                                or layer.step_loop is not None) else repeat),
+                iterations=(None if layer.step_loop is not None
+                            else len(resolved.execution_schedule(layer))
+                            if layer.loop is not None else repeat),
                 step_carry=(
                     next(((name, spec.init)
                           for name, spec in layer.step_loop.carries.items()), None)
@@ -445,11 +445,14 @@ class _BlockEnumerator:
         """Resolve the dynamic loop's counts and carry once for its metas."""
         loop = layer.step_loop
         (carry_name, carry), = loop.carries.items()
-        steps = self.resolve_int(loop.steps, absent=0)
+        # The step count is the one count that may stay an expression: the
+ # phase binds `n_verify`, and the walk multiplies the one stored body by it.
+        steps = self.resolved.execution_schedule(layer).active_count
         start = self.resolve_int(loop.step_slice.start, absent=0)
         stride = self.resolve_int(loop.step_slice.stride, absent=1)
         width = self.resolve_int(loop.step_slice.width, absent=0)
-        if steps < 0 or start < 0 or stride <= 0 or width <= 0:
+        if (isinstance(steps, int) and steps < 0) \
+                or start < 0 or stride <= 0 or width <= 0:
             raise ValueError(
                 f"model layer {layer.name!r}: step_loop counts must be "
                 f"non-negative with a positive stride and width; got steps="
@@ -479,23 +482,23 @@ class _BlockEnumerator:
         schedule = self.resolved.execution_schedule(layer)
         executions = schedule.executions
         if layer.step_loop is not None:
-            if not executions:
-                (meta,) = metas
-                return [replace(
-                    meta, count=1, execution_count=0, layer_indices=(),
-                    pass_=1, loop_owner=None)]
-            stride = layer.step_loop.step_slice.stride
-            start = layer.step_loop.step_slice.start
-            try:
-                stride_value = self.resolve_int(stride, absent=1)
-                start_value = self.resolve_int(start, absent=0)
-            except ValueError as exc:
-                raise ValueError(
-                    f"model layer {layer.name!r}: {exc}") from exc
             (meta,) = metas
-            metas[0] = replace(
-                meta, execution_count=1,
-                step_loop=replace(meta.step_loop, offset=start_value))
+            steps = schedule.active_count
+            running = not isinstance(steps, int) or steps > 0
+            start = self.resolve_int(layer.step_loop.step_slice.start,
+                                     absent=0)
+            # One stored owner, one IR body, `steps` active executions.  The
+            # ordinal table is not expanded: a runtime width is not a set of
+            # model layers and must not become a set of graph nodes.
+            return [replace(
+                meta,
+                count=1,
+                execution_count=steps,
+                layer_indices=((0,) if running else ()),
+                stored_indices=(0,),
+                pass_=1,
+                loop_owner=None,
+                step_loop=replace(meta.step_loop, offset=start))]
         owner: Dict[int, BlockMeta] = {}
         out: List[BlockMeta] = []
         later: List[Tuple[BlockMeta, List[int]]] = []
@@ -2289,12 +2292,21 @@ class SpecTreeWalker:
                 f"block template {graph!r} reserves node {name!r} for its "
                 "step_loop slice")
         source = copied.inputs[plan.slice_input]
+        start = str(plan.offset)
+        if not isinstance(plan.steps, int):
+            # A dynamic zero-step loop still has one stored IR body, so its
+            # grafted window must be in bounds at the point that runs none of
+            # it. Clamping the authored start to the active count keeps start
+            # 1 at every positive width while making the zero-step point read
+            # [0, width) instead of [1, width + 1).
+            start = (f"Max(0, Min({plan.slice_start}, "
+                     f"({plan.steps}) * {plan.slice_stride}))")
         slice_node = GraphNode(
             op="slice",
             inputs=[source],
             axis=plan.slice_axis,
             dims={"out": str(plan.slice_width),
-                  "start": str(plan.offset)},
+                  "start": start},
         )
         # The walker follows authored dictionary order; the slice must run
         # before the body that reads it.

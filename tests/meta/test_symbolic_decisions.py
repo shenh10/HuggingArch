@@ -136,6 +136,10 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/analysis.py::Analysis._bytes_by::order-decision",
     "backend/arch/eval/analysis.py::Analysis._moe_pool_stacks::or-default",
     "backend/arch/eval/analysis.py::Analysis._padded_rows::order-decision",
+    # The expression has already been substituted at the analysis binding and
+    # the `int` cast is the whole-number gate; the except clause turns a
+    # non-integer into the named refusal rather than deciding a law.
+    "backend/arch/eval/analysis.py::Analysis.contribution_counts::except-TypeError",
     "backend/arch/eval/analysis.py::Analysis.dominant_cache_dtype::order-decision",
     "backend/arch/eval/analysis.py::Analysis.dominant_weight_scale_dtype::order-decision",
     "backend/arch/eval/analysis.py::Analysis.media_rows::equality-decision",
@@ -149,6 +153,11 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/analysis.py::Analysis.recount::bare-division",
     "backend/arch/eval/analysis.py::Analysis.recount::zero-test",
     "backend/arch/eval/analysis.py::Analysis.recount::zero-test#2",
+    # A dynamic step loop's stored body is one instance while its active
+    # layer selection is zero. Both sides are declared ints (`value` was cast
+    # and `kept` comes from `Layer[int]`); the equality identifies that legal
+    # stored/active split without deciding a symbolic magnitude.
+    "backend/arch/eval/analysis.py::Analysis.recount::equality-decision",
     # `position_bytes * positions(cache_len) / positions_over`. The two
     # halves cannot both be ints: `position_bytes` is a `float` (2.0 per BF16
     # position, 0.5 per FP4), so `Dim.__mul__` runs it through
@@ -183,6 +192,12 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/evaluator.py::Evaluator._eval_primitive::equality-decision#2",
     "backend/arch/eval/evaluator.py::Evaluator._eval_primitive::zero-test",
     "backend/arch/eval/evaluator.py::Evaluator._joined::equality-decision",
+    # `_template_executions` returns either an int or a SymPy expression; the
+    # zero-step guard explicitly receives the int side.
+    "backend/arch/eval/evaluator.py::Evaluator._check_step_loop_window::equality-decision",
+    # A non-Basic execution count is already an int; a Basic one stays an
+    # expression and is returned, not decided here.
+    "backend/arch/eval/evaluator.py::Evaluator._template_executions::zero-test",
     # The extent axes on either side of this fixed point are compared with
     # `same_law`. The remaining comparison is `EdgeState`, a frozen dataclass
     # whose equality is layout/value algebra and deliberately excludes

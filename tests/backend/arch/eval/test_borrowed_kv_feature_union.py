@@ -38,16 +38,6 @@ from backend.arch.validate._type_contracts import check_field_contracts
 
 SPEC = """
 match: { model_type: [_test_borrowed_kv_feature_union] }
-dim_symbols:
-  n_dfly_layers:
-    kind: whole
-    group: mtp_speculative
-    meaning: rows of the synthetic borrowed-KV draft stack
-  n_dfly_local_window:
-    kind: whole
-    group: mtp_speculative
-    meaning: always-attended history rows before the live draft block
-    config: dfly_context_local_window
 dims:
   d_model: config.hidden_size
   n_vocab: config.vocab_size

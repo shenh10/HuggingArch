@@ -2772,9 +2772,9 @@ register_signature(OpSignature(
     ),
     dtype_slots=("activation",),
     doc=("The logits-to-token boundary: one whole-vocabulary sampler "
-         "reduction per sampled row, writing int32 ids. No provider is "
-         "registered yet — the cell is an explicit unmeasured boundary, not "
-         "a silently absent signature."),
+         "reduction per sampled row, writing int32 ids. The torch provider "
+         "is a greedy argmax reference; a policy-bearing sampler registers "
+         "as its own provider rather than changing this boundary."),
 ))
 
 register_signature(OpSignature(
