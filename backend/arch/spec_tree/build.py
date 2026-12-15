@@ -515,10 +515,6 @@ class _BlockEnumerator:
                                layer_indices=tuple(first),
                                stored_indices=tuple(executions[o].stored
                                                     for o in first))
-                if layer.step_loop is not None:
-                    kept = replace(kept, execution_count=1,
-                                   step_loop=replace(kept.step_loop,
-                                                     offset=start_value))
                 out.append(kept)
                 for o in first:
                     owner[executions[o].stored] = kept
@@ -544,12 +540,6 @@ class _BlockEnumerator:
                                        executions[o].stored
                                        for o in ordinals),
                                    pass_=pass_, loop_owner=held))
-                if layer.step_loop is not None:
-                    out[-1] = replace(
-                        out[-1], execution_count=1,
-                        step_loop=replace(
-                            out[-1].step_loop,
-                            offset=start_value + (pass_ - 1) * stride_value))
         return out
 
     def gate_meta(self, layer, layer_path) -> None:

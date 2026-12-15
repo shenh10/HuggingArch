@@ -1391,7 +1391,7 @@ def _fused_origin_uid(node: Identified, port: str) -> int:
     origins = [origin for origin, exposed
                in node.output_ports.items() if exposed == published]
     if not origins:
-        origins = [origin for (_origin, _origin_port), exposed
+        origins = [origin for (origin, _origin_port), exposed
                    in node.secondary_ports.items() if exposed == published]
     if len(origins) != 1:
         raise ValueError(

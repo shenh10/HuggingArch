@@ -180,7 +180,6 @@ def _step_templates(program: Program):
 
 def _active_steps(program: Program, analysis) -> int:
     (template,) = _step_templates(program)
-    from backend.arch.eval.dim import value_of
     if isinstance(template.executions, int):
         return int(template.executions)
     return int(value_of(analysis.binding["n_verify"])) - 1
@@ -350,7 +349,6 @@ class TestDynamicStepLoop(unittest.TestCase):
             draft.cache_scope(program),
             program.included_stack_names())
         from backend.arch.layout.parallel_config import ParallelConfig
-        from backend.arch.eval.dim import value_of
         walked = draft.walk(
             resolved, ParallelConfig(), batch=1,
             avg_input_tokens=64, avg_output_tokens=1)
