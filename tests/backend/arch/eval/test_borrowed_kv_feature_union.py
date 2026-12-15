@@ -302,10 +302,17 @@ def test_segmented_feature_concat_merges_only_same_segments():
         branch(7, 3, 15), branch(64, None, 16)), disjoint=True)
     with pytest.raises(ValueError, match="segment 0 disagrees on row counts"):
         cache_mod._join_positional([latent, shifted])
-    with pytest.raises(ValueError, match="same segment count"):
+    with pytest.raises(ValueError, match="every operand"):
         cache_mod._join_positional([
             latent,
             cache_mod.ContextCoverage((branch(64, 2, 13),), disjoint=True),
+        ])
+    with pytest.raises(ValueError, match="same segment count"):
+        cache_mod._join_positional([
+            latent,
+            cache_mod.ContextCoverage(
+                (branch(64, 2, 13), branch(7, None, 18), branch(1, None, 19)),
+                disjoint=True),
         ])
     mixed_live = cache_mod.ContextCoverage((
         branch(64, 1, 11), branch(7, 9, 17)), disjoint=True)
@@ -314,6 +321,33 @@ def test_segmented_feature_concat_merges_only_same_segments():
     plain = cache_mod.ContextCoverage(
         (branch(64, 1, 11),), disjoint=False)
     assert cache_mod._join_positional([plain, plain]) is None
+
+
+def test_equal_segment_rows_stay_segments_not_a_flattened_join():
+    """Two `[cached 7, live 7]` operands are still positional unions."""
+    spec = cache_mod.KVPartSpec(elements=4, inner=4, rows=1)
+
+    def branch(rows: int, seed: int | None, law: int) -> cache_mod.ContextBranch:
+        return cache_mod.ContextBranch(
+            rows=rows,
+            parts=(cache_mod.KVPartLineage(
+                part_index=0, spec=spec, producer=seed, seed=seed,
+                law_node=law),),
+        )
+
+    latent = cache_mod.ContextCoverage(
+        (branch(7, 1, 11), branch(7, None, 12)), disjoint=True)
+    rope = cache_mod.ContextCoverage(
+        (branch(7, 2, 13), branch(7, None, 14)), disjoint=True)
+    merged = cache_mod._join_positional([latent, rope])
+    assert merged is not None
+    assert merged.disjoint and merged.mixed
+    assert [segment.rows for segment in merged.branches] == [7, 7]
+    assert [segment.seeds for segment in merged.branches] == [
+        frozenset((1, 2)), frozenset()]
+    plain = cache_mod.ContextCoverage((branch(7, 1, 11),), disjoint=False)
+    with pytest.raises(ValueError, match="every operand"):
+        cache_mod._join_positional([plain, latent])
 
 
 def test_span_gaps_ask_storage_availability_not_target_read_selection():
@@ -356,7 +390,8 @@ def test_reuse_index_width_rounds_up_to_128_at_hy4_scale():
 
 def test_a_reader_read_topk_prices_its_own_borrowed_gather():
     """A local window makes the borrower gather more rows than the target."""
-    for local_window, rows, pairs in ((0, 8, 56), (256, 70, 469)):
+    for local_window, rows, pairs, kv_reads in (
+            (0, 8, 56, 1344), (256, 70, 469, 11256)):
         analysis = _analysis(
             local_window=local_window, cache_len=64, input_tokens=64)
         views = [
@@ -384,6 +419,9 @@ def test_a_reader_read_topk_prices_its_own_borrowed_gather():
                 for (reader, _seed), value in caps.items()
                 if reader == score.uid
             ) == [pairs * 4 * 2, pairs * 8 * 2]
+            traffic = derive_traffic(analysis)
+            assert int(value_of(
+                traffic.values[score.uid].kv_reads)) == kv_reads
 
 
 def test_whole_cache_view_states_its_law_without_a_ratio():

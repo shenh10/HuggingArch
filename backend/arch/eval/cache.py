@@ -1454,12 +1454,16 @@ def _join_positional(joined: Sequence[ContextCoverage]
     """
     if len(joined) < 2:
         return None
+    if not any(coverage.disjoint and len(coverage.branches) > 1
+               for coverage in joined):
+        return None
+    if not all(coverage.disjoint and len(coverage.branches) > 1
+               for coverage in joined):
+        raise ValueError(
+            "feature-joining positional segments requires every operand "
+            "to be a positional union; one operand is a plain positional "
+            "stream")
     first = joined[0]
-    if not first.disjoint or not first.branches:
-        return None
-    rows = first.branches[0].rows
-    if all(same_law(branch.rows, rows) for branch in first.branches):
-        return None
     for other in joined[1:]:
         if not other.disjoint:
             raise ValueError(
