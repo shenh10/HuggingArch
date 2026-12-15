@@ -74,7 +74,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, replace
 from typing import (Any, Dict, FrozenSet, List, Optional,
-                    Mapping, Tuple)
+                    Mapping, Sequence, Tuple)
 
 import sympy as sp
 
@@ -1247,12 +1247,22 @@ def context_sources(edges: Edges, seeds: Optional[FrozenSet[int]] = None
                 # A feature JOIN reads co-positional branches: each input
                 # describes the same rows, so seeds (and feature ownership)
                 # stay separate while row counts do not add.
-                rows = _one_row(pedigree[sources[0][0].uid])
-                coverage = ContextCoverage(tuple(
-                    replace(branch, rows=rows)
-                    for found in sources for source in found
-                    for branch in pedigree[source.uid].branches),
-                    disjoint=False)
+                joined = [pedigree[source.uid]
+                          for found in sources for source in found]
+                merged = _join_positional(joined)
+                if merged is not None:
+                    # A feature join of positional unions is co-positional
+                    # PER SEGMENT: the same `[cached, live]` segmentation in
+                    # each feature part keeps its row counts and takes the
+                    # union of that segment's seeds.
+                    coverage = merged
+                else:
+                    rows = _one_row(joined[0])
+                    coverage = ContextCoverage(tuple(
+                        replace(branch, rows=rows)
+                        for found in joined
+                        for branch in found.branches),
+                        disjoint=False)
             elif is_view(node) or _restates_kv(node) or _moves(node):
                 # Re-indexing of ONE tensor. Only the first source is the
                 # tensor; a slice's bounds are not cache reads however they
@@ -1414,6 +1424,77 @@ def _one_row(coverage: ContextCoverage) -> Any:
             "co-positional context branches declare different row counts: "
             + ", ".join(repr(branch.rows) for branch in coverage.branches))
     return rows
+
+
+def _storage_shape(branch: ContextBranch) -> Tuple[bool, ...]:
+    """The cached/live shape of one positional branch, feature part by part.
+
+    Feature parts that share a position can each be cached or live, so the
+    scalar question "is this branch cached?" is not enough to prove that two
+    feature operands describe the same storage segment.
+    """
+    return tuple(part.seed is not None for part in branch.parts)
+
+
+def _join_positional(joined: Sequence[ContextCoverage]
+                     ) -> Optional[ContextCoverage]:
+    """Merge same-shaped positional unions for a feature-axis join.
+
+    A feature join is co-positional when every operand describes the same
+    rows.  That answer is per segment for operands that are themselves
+    positional unions: `concat([latent_union, rope_union])`, where each
+    operand is `[cached s_kv] ++ [live n_verify]`, agrees that segment 0 is
+    cached and segment 1 is live, but no single row count describes either
+    operand.
+
+    Returns the merged segments when every operand has that same shape.
+    Returns ``None`` for the ordinary single-row case, which the caller's
+    co-positional path already answers.  Refuses, rather than guesses, when
+    segment counts, rows, or cached/live storage disagree.
+    """
+    if len(joined) < 2:
+        return None
+    if not any(coverage.disjoint and len(coverage.branches) > 1
+               for coverage in joined):
+        return None
+    if not all(coverage.disjoint and len(coverage.branches) > 1
+               for coverage in joined):
+        raise ValueError(
+            "feature-joining positional segments requires every operand "
+            "to be a positional union; one operand is a plain positional "
+            "stream")
+    first = joined[0]
+    for other in joined[1:]:
+        if not other.disjoint:
+            raise ValueError(
+                "feature-joining positional segments requires every operand "
+                f"to be a positional union; operand rows {other.rows!r} are "
+                "not segmented")
+        if len(other.branches) != len(first.branches):
+            raise ValueError(
+                "feature-joining positional segments requires the same "
+                f"segment count in every operand: {len(first.branches)} and "
+                f"{len(other.branches)} disagree")
+    merged: List[ContextBranch] = []
+    for at, branch in enumerate(first.branches):
+        parts = list(branch.parts)
+        storage = _storage_shape(branch)
+        for other in joined[1:]:
+            part_branch = other.branches[at]
+            if not same_law(part_branch.rows, branch.rows):
+                raise ValueError(
+                    f"feature-join segment {at} disagrees on row counts "
+                    f"{branch.rows!r} and {part_branch.rows!r}")
+            other_storage = _storage_shape(part_branch)
+            if other_storage != storage:
+                raise ValueError(
+                    f"feature-join segment {at} mixes cached and live rows "
+                    f"across operands: storage {storage!r} and "
+                    f"{other_storage!r} disagree")
+            parts.extend(replace(part, part_index=len(parts))
+                         for part in part_branch.parts)
+        merged.append(replace(branch, parts=tuple(parts)))
+    return ContextCoverage(tuple(merged), disjoint=True)
 
 
 def producer_fresh_rows(node: Optional[Identified], shapes: Any) -> Any:
@@ -1657,7 +1738,14 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
     laws: Dict[int, Any] = {}
     cache_len = workload_dim(analysis, "s_kv")
     for _holder, _entry, tensor in resident(analysis).values():
-        positions = ratio(tensor.positions(cache_len, read=True),
+        # STORAGE availability, not the producer's own read selection.  A DSA
+        # target keeps every position so an indexer can choose from it, while
+        # its own kernel reads only the chosen top-k; a draft borrowing that
+        # cache may read a wider selection.  Asking the read law here turned
+        # the unselected stored rows into a false gap.  A sliding window,
+        # compressed latent, or uncached local projection still states its
+        # smaller stored law and is still checked.
+        positions = ratio(tensor.positions(cache_len, read=False),
                           tensor.positions_over, empty=0)
         laws[tensor.node] = (positions if tensor.node not in laws
                              else where(sp.Gt, (positions,
@@ -1669,7 +1757,18 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
              seeds: FrozenSet[int] = frozenset()) -> Optional[ContextSpanGap]:
         if rows is None:
             return None
-        covered = sum(laws.get(seed, 0) for seed in seeds)
+        # Seeds in one branch are co-positional feature parts of the SAME
+        # rows (an MLA latent and its RoPE key, for example).  Their stored
+        # row counts agree; adding them would count each position once per
+        # feature and could hide a genuine gap.  Take the largest stored law,
+        # which is also the available-row answer for those shared positions.
+        if not seeds:
+            covered: Any = 0
+        else:
+            ordered = [laws.get(seed, 0) for seed in sorted(seeds)]
+            covered = ordered[0]
+            for other in ordered[1:]:
+                covered = where(sp.Lt, (other, covered), other, covered)
         fresh_rows = value_of(fresh) if fresh is not None else 0
         cached_rows = value_of(covered)
         # Fresh and cached rows cover different positions: a chunked-prefill

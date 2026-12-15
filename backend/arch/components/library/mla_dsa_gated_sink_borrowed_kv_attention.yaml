@@ -57,8 +57,8 @@ graph:
   k_pe_rope:            { op: <rope>, in: k_pe_slice, dim: d_qk_rope }
 
   # Borrowed history, live rows, and their feature/sequence unions.
-  target_latent_view:   { op: kv_cache_view, in: mla_latent, dims: { compress_ratio: "1", read_topk: "n_topk_keys + n_dfly_local_window" } }
-  target_rope_view:     { op: kv_cache_view, in: mla_rope_key, dims: { compress_ratio: "1", read_topk: "n_topk_keys + n_dfly_local_window" } }
+  target_latent_view:   { op: kv_cache_view, in: mla_latent, dims: { read_topk: "n_topk_keys + n_dfly_local_window" } }
+  target_rope_view:     { op: kv_cache_view, in: mla_rope_key, dims: { read_topk: "n_topk_keys + n_dfly_local_window" } }
   target_k:             { op: kv_feature_concat, in: [target_latent_view, target_rope_view], dims: { in_a: d_kv_lora, in_b: d_qk_rope, out: "d_kv_lora + d_qk_rope" } }
   live_latent:          { op: step_kv, in: kv_a_layernorm, dims: { s_live: n_verify, causal: "1" } }
   live_rope:            { op: step_kv, in: k_pe_rope, dims: { s_live: n_verify, causal: "1" } }

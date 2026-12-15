@@ -23,6 +23,8 @@ from .groups import same
 from .layout import (
     AxisLayout,
     Block,
+    Product,
+    Segmented,
     axis_fully_replicated,
     paired_heads,
 )
@@ -77,6 +79,56 @@ ATTENTION_KERNEL_OPS = ATTENTION_SCORE_OPS | ATTENTION_APPLY_OPS
 def uses_indexer_heads(rule: "LayoutPropagation", node: Any) -> bool:
     """This score contracts indexer-head dims, not residual attention heads."""
     return indexer_heads(node, rule.env.get(node.uid) or {})
+
+
+def _axis_is_cut_on(axis: Any, family: Any) -> bool:
+    """Whether an axis is actually cut by `family`, through any layout shape.
+
+    A `Replicated` axis is the explicit negative.  A `Block` answers directly;
+    a `Product` may carry the cut beside another orthogonal cut; a
+    `Segmented` axis is cut if any of its segments is (an all-replicated
+    concat is whole, not a rank cut).
+    """
+    if isinstance(axis, Block):
+        return axis.is_sharded_on(family)
+    if isinstance(axis, Product):
+        return any(cut.is_sharded_on(family) for cut in axis.cuts)
+    if isinstance(axis, Segmented):
+        return any(
+            _axis_is_cut_on(child, family)
+            for _offset, _extent, child in axis.segments
+        )
+    return False
+
+
+def repartitions_query(rule: LayoutPropagation, state: EdgeState) -> bool:
+    """Whether a head repartition has QUERY ROWS to trade for heads.
+
+    Ulysses' entry and exit exchanges move the resident sequence cut off the
+    query rows and onto the heads.  A query axis the cut does not reach —
+    `Replicated`, as a fixed speculative block or any short local query is —
+    has no rows to trade.  Entering the interior anyway shards heads on the
+    sequence family and the exit restore hands back a `Block(cp)` axis that
+    every reader holds whole.
+    """
+    family = rule.attention.resident
+    return (family is not None
+            and _axis_is_cut_on(state.layout[2], family))
+
+
+def carries_repartition(rule: LayoutPropagation,
+                        scores: EdgeState) -> bool:
+    """Whether these scores arrived in the attention kernel's INTERIOR form.
+
+    The interior is recognizable by where the resident cut sits: Ulysses
+    moves it off the query rows and onto the heads.  The apply asks this of
+    the scores it is handed rather than of the deployment's plan because a
+    query the cut never reached ran the score locally, so there is no
+    interior to exit.
+    """
+    family = rule.attention.resident
+    return (family is not None
+            and _axis_is_cut_on(scores.layout[1], family))
 
 
 def indexer_heads(node: Any, binding: Mapping[str, Any]) -> bool:
@@ -567,6 +619,9 @@ def _score_pair(rule: LayoutPropagation, node: Any,
     provenance = rule.value_provenance(node, query=0, key=1)
     form = (AttentionForm.CONTEXT_GATHER if uses_indexer_heads(rule, node)
             else rule.attention.form)
+    if form == AttentionForm.HEAD_REPARTITION \
+            and not repartitions_query(rule, query):
+        form = None
     if form == AttentionForm.HEAD_REPARTITION:
         # The entry exchanges: Q and K are required in their interior
         # forms; each edge's difference is one all_to_all.
@@ -636,6 +691,9 @@ def attention_apply(rule: LayoutPropagation, node: Any,
         rule.replicated() if value_head_shared else value.layout[1]
     )
     form = rule.attention.form
+    if form == AttentionForm.HEAD_REPARTITION \
+            and not carries_repartition(rule, scores):
+        form = None
     if form == AttentionForm.HEAD_REPARTITION:
         # Scores arrive in the interior form; V takes it on this edge
         # (the third entry exchange), the pairing legality is checked
