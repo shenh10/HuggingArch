@@ -23,7 +23,6 @@ from .groups import same
 from .layout import (
     AxisLayout,
     Block,
-    Replicated,
     axis_fully_replicated,
     paired_heads,
 )
@@ -681,7 +680,7 @@ def attention_apply(rule: LayoutPropagation, node: Any,
     kernel_required = required
     geometry = None
     s_axis = scores.layout[3]
-    if isinstance(s_axis, Replicated):
+    if axis_fully_replicated(s_axis):
         # The V side must supply the whole context the scores span.
         rule.attention.kv_side_context(node, value, in_shapes, "s_kv")
         out_value = None
@@ -691,7 +690,7 @@ def attention_apply(rule: LayoutPropagation, node: Any,
         # Flash decode over the rank's cache shard: the kernel exit is
         # a mergeable online-attention accumulator over the dcp
         # family — the plan-defined output Value.
-        if not isinstance(value.layout[2], Replicated):
+        if not axis_fully_replicated(value.layout[2]):
             raise ValueError(
                 f"{node.display_path}: the decode V leaf arrived cut "
                 f"({value.layout[2]!r}); the new-token write is "
