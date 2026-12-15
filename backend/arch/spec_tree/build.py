@@ -208,6 +208,9 @@ def model_spine(resolved) -> Tuple[SpineEntry, ...]:
                     next(((name, spec.init)
                           for name, spec in layer.step_loop.carries.items()), None)
                     if layer.step_loop is not None else None),
+                step_carry_next_from=(
+                    next(iter(layer.step_loop.carries.values())).next_from
+                    if layer.step_loop is not None else None),
                 speculative_mode=layer.speculative_mode,
             ))
         return tuple(out)

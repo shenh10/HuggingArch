@@ -16,6 +16,7 @@ from backend.arch.eval.analysis import pair_stored
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.traffic import derive
 from backend.arch.eval.transforms import Deployment
+from backend.arch.layout.stages import StagePlacement
 from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.layout.physical_cost import PhysicalProjection
 from backend.arch.loader import SpecLoader
@@ -292,6 +293,47 @@ class TestDynamicStepLoop(unittest.TestCase):
         self.assertTrue(all(
             analysis.shapes.values[node.uid].out[1] == 1
             for node in next_nodes))
+
+    def test_the_named_step_exit_is_authoritative_not_the_last_output(self):
+        spec = _spec().replace(
+            "    outputs: [next_id]\n",
+            "      wide_id:\n"
+            "        op: token_block\n"
+            "        in: previous_id\n"
+            "        dims: { out: \"2\", fill_token: \"0\" }\n"
+            "    outputs: [next_id, wide_id]\n")
+        _resolved, program = _program_spec(spec)
+        stage = next(
+            stage for stack in program.stacks for stage in stack.stages
+            if getattr(stage, "template", None) is not None
+            and stage.template.meta.step_loop is not None)
+        self.assertEqual(stage.carry.next_from, "next_id")
+        analysis = _analysis(program, 7)
+        by_name = {node.name: node for node in program.nodes()}
+        # `wide_id` is a valid I32 output, but it is [B, 2]. Carrying it (the
+        # last output) would fail the fixed point; carrying `next_id` must not.
+        self.assertEqual(analysis.shapes.values[by_name["next_id"].uid].out,
+                         (1, 1))
+        self.assertEqual(analysis.shapes.values[by_name["wide_id"].uid].out,
+                         (1, 2))
+
+    def test_pp2_stage_rows_follow_active_steps_and_storage_stays_one(self):
+        for width, active in ((1, 0), (7, 6)):
+            with self.subTest(width=width):
+                _resolved, program = _program(width)
+                analysis = _analysis(program, width)
+                placement = StagePlacement.of(analysis, 2)
+                scope = program.included_stack_names(include_aux=True)
+                next_id = next(node for node in program.nodes()
+                               if node.name == "next_id")
+                views = [placement.view(stage) for stage in range(2)]
+                self.assertEqual(
+                    [view.rows(scope).values[next_id.uid] for view in views],
+                    [0, active])
+                self.assertEqual(
+                    [view.weights(scope).values[next_id.uid]
+                     for view in views],
+                    [0, 1])
 
     def test_block_parallel_draft_runs_one_wide_forward(self):
         resolved, program = _program(7)

@@ -369,6 +369,10 @@ class Carry:
     #: a dynamic step loop may carry its second formal while its first is a
     #: sliced window.
     formal: int = 0
+    #: The output root a dynamic step loop hands to its next execution. The
+    #: declaration is authoritative: a template with several outputs may name
+    #: any one of them, not only the last root the walk produced.
+    next_from: Optional[str] = None
     #: Whether entry and exit must be one shape, rank and layout. A step
     #: loop's token carry is a typed fixed point, not a stream that may grow.
     strict: bool = False
@@ -1873,7 +1877,8 @@ class Program:
                 name, formal = entry.step_carry
                 return Carry(
                     owner=f"{group}/{entry.name}" if group else entry.name,
-                    stream=name, formal=formal, strict=True)
+                    stream=name, formal=formal,
+                    next_from=entry.step_carry_next_from, strict=True)
             return Carry(owner=f"{group}/{entry.name}" if group else entry.name,
                          stream=stream)
 

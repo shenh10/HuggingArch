@@ -763,6 +763,7 @@ class Evaluator:
             stage, entry, scope, walk,
             inbounds=bound,
             fixed_point=repeats, close=True,
+            exit_from=carry.next_from,
             prefix=prefix,
             joined=joined)
         if out is None:
@@ -1322,6 +1323,7 @@ class Evaluator:
                     scope: Scope, walk: Walk, *,
                     inbounds: Sequence[Carried] = (),
                     fixed_point: bool = False, close: bool = False,
+                    exit_from: Optional[str] = None,
                     prefix: Mapping[str, Carried],
                     joined: Mapping[str, Carried],
                     ) -> Optional[Carried]:
@@ -1435,7 +1437,16 @@ class Evaluator:
                     if n.uid in walk.shapes and walk.shapes[n.uid].out]
         if not produced:
             return None
-        last = produced[-1]
+        if exit_from is None:
+            last = produced[-1]
+        else:
+            by_name = {node.name: node for node in produced}
+            last = by_name.get(exit_from)
+            if last is None:
+                raise ValueError(
+                    f"{self.program.spec.name}: stack {stage.name!r} declares "
+                    f"step exit {exit_from!r}, but that output root was not "
+                    "produced")
         out = Carried(shape=walk.shapes[last.uid],
                       state=walk.state_at(last.uid),
                       producer=(last.uid, "out"))

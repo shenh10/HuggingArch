@@ -122,6 +122,8 @@ class SpineEntry:
     iterations: Optional[int] = None
     #: The carried formal of a dynamic step loop: `(stream, input position)`.
     step_carry: Optional[Tuple[str, int]] = None
+    #: The template output root that dynamic step loop carries forward.
+    step_carry_next_from: Optional[str] = None
     #: How a speculative aux stack runs, declared on its group.
     speculative_mode: Optional[str] = None
 

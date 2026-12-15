@@ -23,7 +23,7 @@ the same index.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from typing import (Any, Dict, FrozenSet, Hashable, Iterator, List, Mapping,
                     Optional, Set, Tuple)
 
@@ -59,6 +59,9 @@ class StagePlacement:
 
     graph: OccurrenceGraph
     pp: int
+    #: The analysis whose binding resolves a dynamic step loop's active
+    #: executions. Direct construction still places ordinary programs.
+    analysis: Any = field(default=None, repr=False, compare=False)
 
     def __post_init__(self) -> None:
         if self.pp < 1:
@@ -72,7 +75,7 @@ class StagePlacement:
         if pp is None:
             family = analysis.rule.pipeline_family
             pp = 1 if family is None else family.group_size
-        return cls(analysis.occurrence_graph, pp)
+        return cls(analysis.occurrence_graph, pp, analysis=analysis)
 
     @property
     def program(self) -> Program:
@@ -460,6 +463,49 @@ class StagePlacement:
                           if stage is None or placed == stage else 0)
         return out
 
+    def active_block_counts(self, stage: Optional[int]) -> Dict[int, int]:
+        """Per block ordinal, how many EXECUTIONS run on `stage`.
+
+        A dynamic step loop is placed as one structural unit, but its rows and
+        FLOPs follow the active count at the analysis binding. Its stored body
+        remains one unit for residency (`block_counts`, `StageView.weights`).
+        """
+        sources = self._active_source_counts()
+        structural = self.block_counts(stage)
+        out: Dict[int, int] = {}
+        for index, block in self._block_stages.items():
+            template = block.template
+            if template.meta.step_loop is None:
+                out[index] = structural.get(index, 0)
+                continue
+            root = template.roots[0].uid
+            iteration = (template.layer_indices[0]
+                         if template.layer_indices else None)
+            placed = self.stage(Occurrence(root, iteration))
+            out[index] = (sources[root]
+                          if stage is None or placed == stage else 0)
+        return out
+
+    def _active_source_counts(self) -> Mapping[int, int]:
+        """Each accounting root's active count at the placed binding."""
+        if self.analysis is not None:
+            walked = (self.analysis.walked
+                      if self.analysis.walked is not None else self.analysis)
+            if walked.program is not self.program:
+                raise ValueError(
+                    "a stage placement and its active counts belong to "
+                    "different programs")
+            return walked.contribution_counts()
+        if any(template.meta.step_loop is not None
+               for template in self.program.blocks):
+            raise ValueError(
+                "a dynamic step loop's pipeline rows need the analysis whose "
+                "binding resolved its step count")
+        return {
+            contribution.node.uid: int(contribution.count)
+            for contribution in self.program.contributions
+        }
+
     def stored_counts(self, stage: Optional[int]) -> Dict[int, int]:
         """Per block ordinal that holds a looped stack's stored layers (a
         pass-1 invocation, the owner its later passes read), how many of
@@ -485,10 +531,12 @@ class StagePlacement:
         return out
 
     def contribution_counts(self, stage: Optional[int],
-                            scope: FrozenSet[str]) -> Dict[int, int]:
+                            scope: FrozenSet[str], *,
+                            active: bool = False) -> Dict[int, int]:
         """How many of each accounting root of `scope`'s stacks run on
-        `stage` (all stages when None)."""
-        blocks = self.block_counts(stage)
+        `stage` (all stages when None), structurally unless `active` is set."""
+        blocks = (self.active_block_counts(stage) if active
+                  else self.block_counts(stage))
         out: Dict[int, int] = {}
         for contribution in self.program.contributions:
             node = contribution.node
@@ -556,8 +604,10 @@ class StageView:
     placement: StagePlacement
     stage: int
 
-    def _layer(self, counts: Mapping[int, int]) -> Layer:
-        return self.placement.program.multiplicity(counts)
+    def _layer(self, counts: Mapping[int, int], *,
+               source_counts: Optional[Mapping[int, int]] = None) -> Layer:
+        return self.placement.program.multiplicity(
+            counts, source_counts=source_counts)
 
     def describe(self) -> str:
         """`stage 2, layers 30–45 (16 of 61)`: which rank the numbers beside
@@ -569,9 +619,17 @@ class StageView:
                 f"({len(held)} of {self.placement.n_iterations})")
 
     def rows(self, timing_scope: FrozenSet[str]) -> Layer:
-        """How many of each node this stage runs, within `timing_scope`."""
-        return self._layer(self.placement.contribution_counts(
-            self.stage, timing_scope))
+        """How many node executions this stage runs, within `timing_scope`.
+
+        Rows are active: a dynamic step-loop body contributes its runtime
+        executions (zero at a zero-step binding), while its placement and
+        storage remain one structural unit.
+        """
+        placement = self.placement
+        return self._layer(
+            placement.contribution_counts(
+                self.stage, timing_scope, active=True),
+            source_counts=placement._active_source_counts())
 
     def cache(self, cache_scope: FrozenSet[str]) -> Layer:
         """How many of each cache-holding node this stage keeps, within
