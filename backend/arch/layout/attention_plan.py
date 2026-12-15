@@ -25,6 +25,7 @@ from .layout import (
     Block,
     Product,
     Replicated,
+    Segmented,
     block,
     physical_local_extent,
     product,
@@ -593,12 +594,25 @@ class AttentionPlan:
 
     def pairing_whole(self, node: Any, axis: AxisLayout, what: str) -> None:
         """An attention pairing axis — whole, or owned by the active plan."""
-        if isinstance(axis, Replicated):
-            return
-        if (self.form is not None
-                and self.resident is not None
-                and isinstance(axis, Block)
-                and axis.is_sharded_on(self.resident)):
+        whole = isinstance(axis, Replicated)
+        if not whole and isinstance(axis, Segmented):
+            whole = all(isinstance(child, Replicated)
+                        for _offset, _extent, child in axis.segments)
+        plan_owned = self.form is not None and self.resident is not None and (
+            (isinstance(axis, Block) and axis.is_sharded_on(self.resident))
+            or (
+                isinstance(axis, Segmented)
+                and all(
+                    isinstance(child, (Replicated, Block))
+                    and (
+                        isinstance(child, Replicated)
+                        or child.is_sharded_on(self.resident)
+                    )
+                    for _offset, _extent, child in axis.segments
+                )
+            )
+        )
+        if whole or plan_owned:
             return
         raise NotImplementedError(
             f"TODO: {node.display_path}: sharded {what} is the "

@@ -4,6 +4,8 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -16,12 +18,16 @@ from backend.arch.eval.transforms import Deployment
 from backend.arch.layout.attention import (
     ATTENTION_APPLY_OPS,
     ATTENTION_SCORE_OPS,
+    AttentionForm,
 )
 from backend.arch.layout.attention_plan import (
+    AttentionPlan,
     degrees_dividing,
     head_repartition_constraints,
     legal_cp_degrees,
 )
+from backend.arch.layout.groups import ProcessGroupFamily
+from backend.arch.layout.layout import Replicated, segmented, sharded
 from backend.arch.layout.layout import physical_local_extent
 from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.loader import get_default_loader
@@ -43,6 +49,56 @@ def test_degrees_dividing_includes_one_and_the_extent():
     assert degrees_dividing(28) == (1, 2, 4, 7, 14, 28)
     assert degrees_dividing(1) == (1,)
     assert degrees_dividing(0) == (1,)
+
+
+class _Node:
+    display_path = "visual.backbone.layers.self_attn"
+
+
+def _plan(*, form, resident):
+    return AttentionPlan(
+        name=None if form is None else "ulysses",
+        form=form,
+        phase="prefill",
+        universe=resident.ranks() if resident else frozenset({0, 1}),
+        resident=resident,
+        cache=None,
+        attention_tp=None,
+        parallel=None,
+        families={},
+    )
+
+
+def test_a_segmented_pairing_axis_is_whole_when_its_children_are():
+    """A concat axis records its sum; that fact is not a rank cut."""
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, Replicated(scope=family.ranks())),
+    ))
+    _plan(form=None, resident=None).pairing_whole(_Node(), axis, "s_query")
+
+
+def test_a_segmented_pairing_axis_may_mix_whole_and_plan_owned_children():
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, sharded(family)),
+    ))
+    _plan(form=AttentionForm.HEAD_REPARTITION,
+          resident=family).pairing_whole(_Node(), axis, "s_query")
+
+
+def test_a_segmented_pairing_axis_refuses_cuts_the_plan_does_not_own():
+    family = ProcessGroupFamily("cp", ((0, 1), (2, 3)))
+    other = ProcessGroupFamily("other", ((0, 2), (1, 3)))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, sharded(other)),
+    ))
+    plan = _plan(form=AttentionForm.HEAD_REPARTITION, resident=family)
+    with pytest.raises(NotImplementedError):
+        plan.pairing_whole(_Node(), axis, "s_query")
 
 
 def test_ulysses_lists_divisors_pcp_is_unconstrained():
