@@ -42746,6 +42746,120 @@
       }
     }
   },
+  "thinkingmachines__Inkling-2-Small.json|eight": {
+    "model": {
+      "constant_kv_bytes_per_rank": 28246016.0,
+      "max_batch_per_gpu": 0,
+      "max_tokens_per_gpu": 0,
+      "per_token_kv_bytes_per_rank": 4096.0,
+      "static_kv_bytes_per_rank": 0.0,
+      "total_params": 382745293904,
+      "weight_bytes_per_rank": 178144152896.0
+    },
+    "ops": {
+      "decode": {
+        "by_op": {},
+        "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "row_digests": {},
+        "rows": 0
+      },
+      "prefill": {
+        "by_op": {},
+        "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "row_digests": {},
+        "rows": 0
+      }
+    },
+    "phases": {
+      "decode": {
+        "access_bytes_per_rank": null,
+        "activation_bytes_per_rank": null,
+        "activation_read_bytes_per_rank": null,
+        "activation_write_bytes_per_rank": null,
+        "batch": null,
+        "flops_per_step": null,
+        "kv_read_bytes_per_rank": null,
+        "mem_read_bytes": null,
+        "mem_write_bytes": null,
+        "metadata_read_bytes_per_rank": null,
+        "t_sol_s": null,
+        "time_unpublished_reason": "weights (165.91 GiB) + recurrent state (0.03 GiB) exceed usable HBM (72.00 GiB) on H100-SXM at this parallel config. Raise TP/EP or use a smaller-weight model.",
+        "weight_read_bytes_per_rank": null
+      },
+      "prefill": {
+        "access_bytes_per_rank": null,
+        "activation_bytes_per_rank": null,
+        "activation_read_bytes_per_rank": null,
+        "activation_write_bytes_per_rank": null,
+        "batch": null,
+        "flops_per_step": null,
+        "kv_read_bytes_per_rank": null,
+        "mem_read_bytes": null,
+        "mem_write_bytes": null,
+        "metadata_read_bytes_per_rank": null,
+        "t_sol_s": null,
+        "time_unpublished_reason": "weights (165.91 GiB) + recurrent state (0.03 GiB) exceed usable HBM (72.00 GiB) on H100-SXM at this parallel config. Raise TP/EP or use a smaller-weight model.",
+        "weight_read_bytes_per_rank": null
+      }
+    }
+  },
+  "thinkingmachines__Inkling-2-Small.json|single": {
+    "model": {
+      "constant_kv_bytes_per_rank": 176422912.0,
+      "max_batch_per_gpu": 0,
+      "max_tokens_per_gpu": 0,
+      "per_token_kv_bytes_per_rank": 32768.0,
+      "static_kv_bytes_per_rank": 0.0,
+      "total_params": 382745293904,
+      "weight_bytes_per_rank": 389401061696.0
+    },
+    "ops": {
+      "decode": {
+        "by_op": {},
+        "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "row_digests": {},
+        "rows": 0
+      },
+      "prefill": {
+        "by_op": {},
+        "digest": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+        "row_digests": {},
+        "rows": 0
+      }
+    },
+    "phases": {
+      "decode": {
+        "access_bytes_per_rank": null,
+        "activation_bytes_per_rank": null,
+        "activation_read_bytes_per_rank": null,
+        "activation_write_bytes_per_rank": null,
+        "batch": null,
+        "flops_per_step": null,
+        "kv_read_bytes_per_rank": null,
+        "mem_read_bytes": null,
+        "mem_write_bytes": null,
+        "metadata_read_bytes_per_rank": null,
+        "t_sol_s": null,
+        "time_unpublished_reason": "weights (362.66 GiB) + recurrent state (0.16 GiB) exceed usable HBM (72.00 GiB) on H100-SXM at this parallel config. Raise TP/EP or use a smaller-weight model.",
+        "weight_read_bytes_per_rank": null
+      },
+      "prefill": {
+        "access_bytes_per_rank": null,
+        "activation_bytes_per_rank": null,
+        "activation_read_bytes_per_rank": null,
+        "activation_write_bytes_per_rank": null,
+        "batch": null,
+        "flops_per_step": null,
+        "kv_read_bytes_per_rank": null,
+        "mem_read_bytes": null,
+        "mem_write_bytes": null,
+        "metadata_read_bytes_per_rank": null,
+        "t_sol_s": null,
+        "time_unpublished_reason": "weights (362.66 GiB) + recurrent state (0.16 GiB) exceed usable HBM (72.00 GiB) on H100-SXM at this parallel config. Raise TP/EP or use a smaller-weight model.",
+        "weight_read_bytes_per_rank": null
+      }
+    }
+  },
   "zai-org__GLM-4.5-Air.json|eight": {
     "model": {
       "constant_kv_bytes_per_rank": 0.0,
