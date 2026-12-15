@@ -397,10 +397,13 @@ def parse_component_source(
             resolved = resolve_op_declaration(node.op, custom_ops)
             if resolved is None or not resolved.is_custom:
                 continue
-            check_custom_op_callsite_dims(
-                node.op, resolved.spec, node.dims, dim=node.dim,
-                where=f"Node {node_name!r} in component {identity!r}",
-            )
+                check_custom_op_callsite_dims(
+                    node.op, resolved.spec, node.dims, dim=node.dim,
+                    where=f"Node {node_name!r} in component {identity!r}",
+                )
+    runtime_error = graph.runtime_dims_error(custom_ops=custom_ops)
+    if runtime_error is not None:
+        raise ValueError(f"Component {identity!r}: {runtime_error}")
     if claims_root is not None:
         graph = _attach_claims(graph, identity, claims_root)
     return ComponentDocument(name=identity, graph=graph, custom_ops=custom_ops)

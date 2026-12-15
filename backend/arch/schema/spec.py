@@ -1373,7 +1373,8 @@ class ArchSpec(BaseModel):
         components: Dict[str, BlockGraph] = {
             **(self.components or {}), **(self.blocks or {})}
         for graph_name, graph in _all_graphs(self):
-            error = graph.runtime_dims_error(components.get)
+            error = graph.runtime_dims_error(
+                components.get, self.custom_ops or {})
             if error is not None:
                 raise ValueError(f"Component {graph_name!r}: {error}")
         for _path, layer in self.layer_paths():

@@ -160,37 +160,41 @@ def _video_model() -> str:
     """)
 
 
-def _resolve_video_model(model_text: str | None = None):
-    model_text = _video_model() if model_text is None else model_text
+def _resolve_authored_model(model_text: str, model_type: str, config: dict):
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         (base / "models").mkdir()
         os.symlink(
             PROJECT_ROOT / "backend" / "arch" / "components",
             base / "components", target_is_directory=True)
-        (base / "models" / "test_vit_convmerge_newline_video.yaml").write_text(
-            model_text)
-        resolved = SpecLoader(base_dir=str(base)).match(
-            {
-                "model_type": "test_vit_convmerge_newline_video",
-                "model_id": "test_vit_convmerge_newline_video",
+        (base / "models" / f"{model_type}.yaml").write_text(model_text)
+        return SpecLoader(base_dir=str(base)).match(
+            config, model_id=model_type)
+
+
+def _resolve_video_model(model_text: str | None = None):
+    model_text = _video_model() if model_text is None else model_text
+    return _resolve_authored_model(
+        model_text,
+        "test_vit_convmerge_newline_video",
+        {
+            "model_type": "test_vit_convmerge_newline_video",
+            "model_id": "test_vit_convmerge_newline_video",
+            "hidden_size": 8,
+            "vocab_size": 16,
+            "torch_dtype": "bfloat16",
+            "vision_config": {
                 "hidden_size": 8,
-                "vocab_size": 16,
-                "torch_dtype": "bfloat16",
-                "vision_config": {
-                    "hidden_size": 8,
-                    "num_attention_heads": 2,
-                    "intermediate_size": 16,
-                    "num_hidden_layers": 1,
-                    "num_channels": 3,
-                    "patch_size": 2,
-                    "spatial_merge_size": 2,
-                    "max_image_size": 8,
-                },
+                "num_attention_heads": 2,
+                "intermediate_size": 16,
+                "num_hidden_layers": 1,
+                "num_channels": 3,
+                "patch_size": 2,
+                "spatial_merge_size": 2,
+                "max_image_size": 8,
             },
-            model_id="test_vit_convmerge_newline_video",
-        )
-        return resolved
+        },
+    )
 
 
 def _video_program() -> Program:
@@ -285,8 +289,7 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
             inputs=["x"],
             graph={"proj": GraphNode(
                 op="linear", inputs=["x"],
-                dims={"in": "runtime_width", "out": "runtime_width"},
-                weight_axes=[{"replicated": True}, {"replicated": True}])},
+                dims={"in": "runtime_width", "out": "runtime_width"})},
             outputs=["proj"],
             runtime_dims=("runtime_width",),
         )
@@ -309,6 +312,90 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
         error = outer.runtime_dims_error({"inner": inner}.get)
         self.assertIn("n_img", error)
         self.assertIn("copy count", error)
+
+    def test_runtime_dims_cannot_reach_a_custom_ops_weight_shape(self):
+        model = textwrap.dedent("""\
+            match: { model_type: [test_runtime_weight], model_id: [test_runtime_weight] }
+            dims:
+              d_model: config.hidden_size
+              n_vocab: config.vocab_size
+            custom_ops:
+              review_weight:
+                flops: "out * In"
+                params: "out * In"
+                signature: { x: [In] }
+                shape_kind: axis_replace
+                out_key: out
+                couples_on: [In]
+                description: test weight-bearing custom op
+                weight_shape: [out, In]
+            blocks:
+              runtime_weight:
+                runtime_dims: [img_w]
+                graph:
+                  proj: { op: review_weight, in: x, dims: { In: img_w, out: img_w } }
+                outputs: [proj]
+            model_inputs:
+              input_ids: { kind: tokens }
+            model:
+              - { name: embed, op: embedding, inputs: [input_ids],
+                  boundary_role: input_embedding,
+                  dims: { n_vocab: n_vocab, d_model: d_model } }
+              - { name: weight, template: runtime_weight, inputs: [embed],
+                  dims: { img_w: img_w } }
+              - { name: head, op: linear, boundary_role: output_head,
+                  inputs: [weight], dims: { in: d_model, out: n_vocab } }
+        """)
+        with pytest.raises(
+                Exception,
+                match=r"Component 'runtime_weight'.*runtime dim\(s\) \['img_w'\]"):
+            _resolve_authored_model(
+                model, "test_runtime_weight",
+                {"model_type": "test_runtime_weight", "hidden_size": 8,
+                 "vocab_size": 16})
+
+    def test_runtime_dims_cannot_hide_in_an_open_component_parameter(self):
+        model = textwrap.dedent("""\
+            match: { model_type: [test_runtime_param], model_id: [test_runtime_param] }
+            dims:
+              d_model: config.hidden_size
+              n_vocab: config.vocab_size
+            blocks:
+              review_inner:
+                graph:
+                  layers: { op: identity, in: x, chain: depth }
+                outputs: [layers]
+              review_outer:
+                params:
+                  inner: { kind: component }
+                graph:
+                  tower: { op: <inner>, in: x, dims: { depth: img_w } }
+                outputs: [tower]
+              review_wrapper:
+                runtime_dims: [img_w]
+                graph:
+                  tower: { op: review_outer, in: x,
+                           params: { inner: review_inner },
+                           dims: { img_w: img_w } }
+                outputs: [tower]
+            model_inputs:
+              input_ids: { kind: tokens }
+            model:
+              - { name: embed, op: embedding, inputs: [input_ids],
+                  boundary_role: input_embedding,
+                  dims: { n_vocab: n_vocab, d_model: d_model } }
+              - { name: wrapper, template: review_wrapper, inputs: [embed],
+                  dims: { img_w: img_w } }
+              - { name: head, op: linear, boundary_role: output_head,
+                  inputs: [wrapper], dims: { in: d_model, out: n_vocab } }
+        """)
+        with pytest.raises(
+                Exception,
+                match=r"Component 'review_wrapper'.*runtime dim\(s\) \['img_w'\]"):
+            _resolve_authored_model(
+                model, "test_runtime_param",
+                {"model_type": "test_runtime_param", "hidden_size": 8,
+                 "vocab_size": 16})
 
     def test_a_call_cannot_rebind_the_tower_layer_count(self):
         with pytest.raises(Exception, match=r"n_vis_layers.*runtime_dims"):

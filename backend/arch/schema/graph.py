@@ -748,14 +748,18 @@ class BlockGraph(BaseModel):
     def structural_dims(
         self,
         resolve: Optional[Callable[[str], Optional["BlockGraph"]]] = None,
+        custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
         _seen: Optional[set[int]] = None,
+        _param_bindings: Optional[Dict[str, Any]] = None,
     ) -> set[str]:
         """Every local dim that can reach stored geometry or a copy count.
 
         The walk follows component calls when `resolve` can answer them: a
         nested component's structural formal is structural here too, either
         by the same name when this call does not rebind it, or by every name
-        the binding expression reads when it does.
+        the binding expression reads when it does. Parameterized calls carry
+        their component bindings into the callee; an unresolved open slot is
+        treated conservatively.
         """
         def names_in(text: Optional[str]) -> set[str]:
             if not text:
@@ -773,8 +777,28 @@ class BlockGraph(BaseModel):
 
         seen = set() if _seen is None else set(_seen)
         seen.add(id(self))
+        bindings = dict(_param_bindings or {})
         structural: set[str] = set()
+
+        def effective_call(node: GraphNode) -> tuple[str, Optional["BlockGraph"], bool]:
+            op = node.op
+            if op.startswith("<") and op.endswith(">") and len(op) > 2:
+                slot = op[1:-1]
+                if slot not in (self.params or {}):
+                    return op, None, False
+                actual = node.params.get(slot)
+                if actual is None:
+                    actual = bindings.get(slot)
+                if actual is None:
+                    actual = self.params[slot].default
+                if isinstance(actual, str):
+                    callee = None if resolve is None else resolve(actual)
+                    return actual, callee, False
+                return op, None, True
+            return op, None if resolve is None else resolve(op), False
+
         for node in self.graph.values():
+            effective_op, callee, open_parameter = effective_call(node)
             structural.update(names_in(node.repeat))
             structural.update(names_in(node.chain))
             structural.update(names_in(node.active))
@@ -785,7 +809,21 @@ class BlockGraph(BaseModel):
                 structural.update(names_in(node.stored_split.parts))
             # `expert_weight` has no dim text today; its presence still marks
             # this node as stored geometry, so its `dims:`/`dim:` are checked.
-            stored_geometry = any((
+            declaration = resolve_op_declaration(effective_op, custom_ops)
+            op_weight_template: tuple[Any, ...] = ()
+            if declaration is not None:
+                spec = declaration.spec
+                if declaration.is_custom:
+                    has_weight = bool(spec.weight_shape) or (
+                        spec.is_linear_map
+                        and str(spec.params or "0").strip() != "0")
+                    if has_weight:
+                        op_weight_template = tuple(spec.weight_shape or spec.linear_labels)
+                else:
+                    has_weight = spec.has_weight()
+                    if has_weight:
+                        op_weight_template = tuple(spec.weight_shape or ())
+            stored_geometry = bool(op_weight_template) or any((
                 node.weight_axes is not None,
                 node.shape is not None,
                 node.expert_weight is not None,
@@ -797,10 +835,21 @@ class BlockGraph(BaseModel):
                 structural.update(
                     name for value in node.dims.values()
                     for name in names_in(value))
+                structural.update(
+                    name for axis in op_weight_template
+                    for name in names_in(str(axis)))
 
-            callee = None if resolve is None else resolve(node.op)
+            if open_parameter:
+                structural.update(node.dims)
+                structural.update(names_in(node.dim))
+                structural.update(
+                    name for value in node.dims.values()
+                    for name in names_in(value))
+
             if callee is not None and id(callee) not in seen:
-                for nested_name in callee.structural_dims(resolve, seen):
+                nested_bindings = dict(node.params or {})
+                for nested_name in callee.structural_dims(
+                        resolve, custom_ops, seen, nested_bindings):
                     binding = node.dims.get(nested_name)
                     if binding is None:
                         structural.add(nested_name)
@@ -818,6 +867,7 @@ class BlockGraph(BaseModel):
     def runtime_dims_error(
         self,
         resolve: Optional[Callable[[str], Optional["BlockGraph"]]] = None,
+        custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
     ) -> Optional[str]:
         """Why `runtime_dims` is not an activation-only contract, or None."""
         if not self.runtime_dims:
@@ -852,11 +902,14 @@ class BlockGraph(BaseModel):
                         "parameter, not an invocation axis the stage "
                         "supplies")
 
-        hit = sorted(set(self.runtime_dims) & self.structural_dims(resolve))
+        hit = sorted(
+            set(self.runtime_dims)
+            & self.structural_dims(resolve, custom_ops))
         if hit:
             return (f"runtime dim(s) {hit} reach stored geometry, a copy "
-                    "count, or persistent cache state; a template call may "
-                    "rebind activations only")
+                    "count, persistent cache state, or an unresolved "
+                    "component parameter; a template call may rebind "
+                    "activations only")
         return None
 
     def routes_tokens(
