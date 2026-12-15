@@ -104,16 +104,24 @@ finish, a checker compares every tag with this run's snapshot:
       the same name, e.g. vLLM's `amd/model.py` and `nvidia/model.py`), the
       line range, and the code quoted verbatim from those lines (whitespace-insensitive; `...` elides). Write the line numbers
       as digits (`:120`, `:120-122`, never `:L120`), one quoted excerpt per
-      tag, and quote marks inside the code as they are, unescaped
+      tag, and quote marks inside the code as they are, unescaped. Open the
+      exact lines before writing the tag; an approximate line number is an
+      unverified citation even when the quoted code appears elsewhere in the
+      file. Non-adjacent statements need separate `src:` tags, not one
+      invented contiguous range
   `cfg: text_config.sliding_window = 128`
       a config.json key path and the value it holds. A bare key also matches
       nested keys of the same name, so a key that occurs more than once
       cannot be checked: write `config.rope_theta` for the top-level one.
       `= absent` for a key config.json omits (then cite the
       configuration-class default with `src:`)
-  `ckpt: model.layers.X.mlp.gate_proj.weight = [2048, 6144]`
-      a tensor's full path from the table and its stored shape; `= absent`
-      for one the checkpoint does not have
+  `ckpt: model.layers.12.mlp.gate_proj.weight = [2048, 6144]`
+      one tensor's full path from the table and its stored shape; `= absent`
+      for one the checkpoint does not have. Use a concrete layer index or an
+      explicit range such as `{{0-2,5}}`. `X` is acceptable only when every
+      tensor it names has the same stored shape; if a family has more than
+      one shape, cite each shape's exact subset rather than guessing one
+      shape for the whole family
   `count: model.mtp.layers = 3`
       how many layer indices the checkpoint stores under a prefix (see
       below); `= 0` when it stores none

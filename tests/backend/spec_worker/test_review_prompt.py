@@ -80,6 +80,23 @@ def test_requested_report_block_round_trips_through_parser():
         assert _extract(block.replace("{verdict}", token))[0] == parsed
 
 
+def test_the_evidence_contract_names_the_two_citation_failure_modes():
+    """A review may pass only when its evidence is mechanically checkable.
+
+    Two recurring failures make an otherwise correct report an `error`: an
+    approximate source line (the quote exists elsewhere in the file), and a
+    tensor wildcard whose family has more than one stored shape. The prompt
+    has to state both failures before the agent writes its report, not let
+    the checker discover them afterwards.
+    """
+    body = " ".join(_review_body().split())
+    assert "an approximate line number is an unverified citation" in body
+    assert "Non-adjacent statements need separate `src:` tags" in body
+    assert "`ckpt: model.layers.12.mlp.gate_proj.weight" in body
+    assert "`X` is acceptable only when every tensor it names has the same stored shape" in body
+    assert "cite each shape's exact subset" in body
+
+
 def test_every_self_check_shares_the_review_standard():
     doc = forward_alignment_doc()
     assert doc in _review_body()
