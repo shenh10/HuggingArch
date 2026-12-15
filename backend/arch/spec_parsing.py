@@ -108,6 +108,7 @@ _BLOCK_GRAPH_SOURCE_KEYS = frozenset({
     "attn_variant", "cache",
     "decode_variant",
     "description", "formula", "graph", "inputs", "outputs", "params",
+    "runtime_dims",
     "reads", "role", "secondary_outputs", "stream_out", "variant_phases",
 })
 
@@ -263,6 +264,13 @@ def _parse_block_graph(raw: Dict[str, Any],
     if isinstance(raw_so, dict):
         stream_out = {str(k): str(v) for k, v in raw_so.items()}
 
+    runtime_dims_raw = raw.get("runtime_dims") or ()
+    if not isinstance(runtime_dims_raw, (list, tuple)):
+        raise ValueError(
+            f"runtime_dims must be a list of dim names, got "
+            f"{type(runtime_dims_raw).__name__}")
+    runtime_dims = tuple(str(name) for name in runtime_dims_raw)
+
     # What the component keeps between decode steps. Read explicitly, like
     # everything else here, because the loader doesn't `**raw`. Cache
     # cardinality/windowing is derived from op laws; there is deliberately
@@ -312,6 +320,7 @@ def _parse_block_graph(raw: Dict[str, Any],
             f"internal-child ref, got {type(secondary_outputs_raw).__name__}"
         )
     return BlockGraph(inputs=inputs, graph=graph, outputs=outputs,
+                      runtime_dims=runtime_dims,
                       secondary_outputs={str(k): str(v) for k, v in secondary_outputs_raw.items()},
                       params=params,
                       role=role,

@@ -1,6 +1,7 @@
 """GraphNode / BlockGraph — the DAG of compute nodes within a transformer block."""
 from __future__ import annotations
 
+import re
 from typing import (Any, Callable, Dict, List, Literal, Optional,
                     Tuple, Union)
 
@@ -722,6 +723,141 @@ class BlockGraph(BaseModel):
     graph: Dict[str, GraphNode]                  # name → node
     outputs: List[str] = Field(
         json_schema_extra={"boundary_output": True})  # output node names
+    # Invocation axes this component promises a caller may rebind with a
+    # template call's runtime `dims:`. They are activation facts supplied by
+    # the stage (for example another media input's item count and grid), not
+    # model structure: the load-time runtime-dim gate refuses a name that
+    # reaches a count, stored/weight shape, weight-axis part, expert bank, or
+    # persistent cache state. Empty means the component has no call-rebindable
+    # axes and every template `dims:` binding is an authoring error.
+    runtime_dims: Tuple[str, ...] = Field(
+        default=(), exclude_if=lambda v: not v)
+
+    @field_validator("runtime_dims")
+    @classmethod
+    def _runtime_dims_are_names(
+        cls, value: Tuple[str, ...]
+    ) -> Tuple[str, ...]:
+        if any(not name or name != name.strip() for name in value):
+            raise ValueError(
+                "runtime_dims entries must be non-empty, trimmed dim names")
+        if len(set(value)) != len(value):
+            raise ValueError("runtime_dims repeats a dim name")
+        return value
+
+    def structural_dims(
+        self,
+        resolve: Optional[Callable[[str], Optional["BlockGraph"]]] = None,
+        _seen: Optional[set[int]] = None,
+    ) -> set[str]:
+        """Every local dim that can reach stored geometry or a copy count.
+
+        The walk follows component calls when `resolve` can answer them: a
+        nested component's structural formal is structural here too, either
+        by the same name when this call does not rebind it, or by every name
+        the binding expression reads when it does.
+        """
+        def names_in(text: Optional[str]) -> set[str]:
+            if not text:
+                return set()
+            return set(re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", str(text)))
+
+        def weight_axis_names(axis: WeightAxisSpec) -> set[str]:
+            found = names_in(axis.parts)
+            for symbol, placement in axis.placement_by_symbol.items():
+                found.update(names_in(symbol))
+                found.update(names_in(placement.parts))
+            for segment in axis.segments or ():
+                found.update(names_in(segment.extent))
+            return found
+
+        seen = set() if _seen is None else set(_seen)
+        seen.add(id(self))
+        structural: set[str] = set()
+        for node in self.graph.values():
+            structural.update(names_in(node.repeat))
+            structural.update(names_in(node.chain))
+            structural.update(names_in(node.active))
+            structural.update(names_in(node.shape))
+            for axis in node.weight_axes or ():
+                structural.update(weight_axis_names(axis))
+            if node.stored_split is not None:
+                structural.update(names_in(node.stored_split.parts))
+            # `expert_weight` has no dim text today; its presence still marks
+            # this node as stored geometry, so its `dims:`/`dim:` are checked.
+            stored_geometry = any((
+                node.weight_axes is not None,
+                node.shape is not None,
+                node.expert_weight is not None,
+                node.stored_split is not None,
+            ))
+            if stored_geometry:
+                structural.update(node.dims)
+                structural.update(names_in(node.dim))
+                structural.update(
+                    name for value in node.dims.values()
+                    for name in names_in(value))
+
+            callee = None if resolve is None else resolve(node.op)
+            if callee is not None and id(callee) not in seen:
+                for nested_name in callee.structural_dims(resolve, seen):
+                    binding = node.dims.get(nested_name)
+                    if binding is None:
+                        structural.add(nested_name)
+                    else:
+                        structural.update(names_in(binding))
+
+        if self.cache is not None:
+            for entry in self.cache.entries:
+                structural.update(
+                    name for axis in entry.shape or ()
+                    for name in names_in(str(axis)))
+                structural.update(names_in(str(entry.reads or "")))
+        return structural
+
+    def runtime_dims_error(
+        self,
+        resolve: Optional[Callable[[str], Optional["BlockGraph"]]] = None,
+    ) -> Optional[str]:
+        """Why `runtime_dims` is not an activation-only contract, or None."""
+        if not self.runtime_dims:
+            return None
+
+        base = dim_registry.base_symbols()
+        structural_kinds = {
+            "layer_count", "head_count", "split_width", "vocab",
+            "expert_copies",
+        }
+        for name in self.runtime_dims:
+            symbol = base.get(name)
+            if symbol is None:
+                continue
+            if symbol.derived:
+                return (f"runtime dim {name!r} is derived "
+                        f"({symbol.derived}); derive it in each invocation "
+                        "instead of rebinding it")
+            if symbol.kind in structural_kinds:
+                return (f"runtime dim {name!r} has structural kind "
+                        f"{symbol.kind!r}; a template call cannot rebind "
+                        "stored model geometry")
+            if symbol.unit == "layers":
+                return (f"runtime dim {name!r} counts layers; a template "
+                        "call cannot change the called component's depth")
+            if symbol.group == "phase_binding":
+                return (f"runtime dim {name!r} is phase-bound; the phase "
+                        "supplies it for the whole step, not one template "
+                        "invocation")
+            if not symbol.engine_supplied:
+                return (f"runtime dim {name!r} is a registered model "
+                        "parameter, not an invocation axis the stage "
+                        "supplies")
+
+        hit = sorted(set(self.runtime_dims) & self.structural_dims(resolve))
+        if hit:
+            return (f"runtime dim(s) {hit} reach stored geometry, a copy "
+                    "count, or persistent cache state; a template call may "
+                    "rebind activations only")
+        return None
 
     def routes_tokens(
         self, resolve: Callable[[str], Optional["BlockGraph"]],

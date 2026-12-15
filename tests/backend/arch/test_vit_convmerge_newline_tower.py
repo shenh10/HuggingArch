@@ -8,6 +8,8 @@ import textwrap
 import unittest
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
@@ -15,6 +17,7 @@ from backend.arch.eval.program import Program
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.transforms import Deployment
 from backend.arch.loader import SpecLoader
+from backend.arch.schema.graph import BlockGraph, GraphNode
 
 
 COMPONENT = (PROJECT_ROOT / "backend" / "arch" / "components" / "library"
@@ -157,7 +160,8 @@ def _video_model() -> str:
     """)
 
 
-def _video_program() -> Program:
+def _resolve_video_model(model_text: str | None = None):
+    model_text = _video_model() if model_text is None else model_text
     with tempfile.TemporaryDirectory() as directory:
         base = Path(directory)
         (base / "models").mkdir()
@@ -165,7 +169,7 @@ def _video_program() -> Program:
             PROJECT_ROOT / "backend" / "arch" / "components",
             base / "components", target_is_directory=True)
         (base / "models" / "test_vit_convmerge_newline_video.yaml").write_text(
-            _video_model())
+            model_text)
         resolved = SpecLoader(base_dir=str(base)).match(
             {
                 "model_type": "test_vit_convmerge_newline_video",
@@ -186,7 +190,23 @@ def _video_program() -> Program:
             },
             model_id="test_vit_convmerge_newline_video",
         )
-        return Program.of(resolved)
+        return resolved
+
+
+def _video_program() -> Program:
+    return Program.of(_resolve_video_model())
+
+
+def _video_model_rebinding(dim: str, value: str) -> str:
+    text = _video_model().replace(
+        "dims: { n_img: n_img, img_h: img_h, img_w: img_w } }",
+        f"dims: {{ n_img: n_img, img_h: img_h, img_w: img_w, "
+        f"{dim}: {dim} }} }}")
+    text = text.replace(
+        "img_h: vid_h, img_w: vid_w } }",
+        f"img_h: vid_h, img_w: vid_w, {dim}: {value} }} }}")
+    assert text != _video_model()
+    return text
 
 
 class TestVitConvmergeNewlineTower(unittest.TestCase):
@@ -250,6 +270,63 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
         self.assertEqual(
             int(value_of(shape[0])) * int(value_of(shape[-2])), 8)
         self.assertEqual(int(value_of(shape[-1])), 8)
+
+    def test_runtime_dims_cannot_reach_a_layer_count_or_weight_geometry(self):
+        layer_count = BlockGraph(
+            inputs=["x"],
+            graph={"layers": GraphNode(
+                op="identity", inputs=["x"], chain="n_vis_layers")},
+            outputs=["layers"],
+            runtime_dims=("n_vis_layers",),
+        )
+        self.assertIn("counts layers", layer_count.runtime_dims_error())
+
+        weight_geometry = BlockGraph(
+            inputs=["x"],
+            graph={"proj": GraphNode(
+                op="linear", inputs=["x"],
+                dims={"in": "runtime_width", "out": "runtime_width"},
+                weight_axes=[{"replicated": True}, {"replicated": True}])},
+            outputs=["proj"],
+            runtime_dims=("runtime_width",),
+        )
+        self.assertIn("stored geometry", weight_geometry.runtime_dims_error())
+
+    def test_runtime_dims_cannot_reach_structure_through_a_nested_component(self):
+        inner = BlockGraph(
+            inputs=["x"],
+            graph={"layers": GraphNode(
+                op="identity", inputs=["x"], chain="depth")},
+            outputs=["layers"],
+        )
+        outer = BlockGraph(
+            inputs=["x"],
+            graph={"tower": GraphNode(
+                op="inner", inputs=["x"], dims={"depth": "n_img"})},
+            outputs=["tower"],
+            runtime_dims=("n_img",),
+        )
+        error = outer.runtime_dims_error({"inner": inner}.get)
+        self.assertIn("n_img", error)
+        self.assertIn("copy count", error)
+
+    def test_a_call_cannot_rebind_the_tower_layer_count(self):
+        with pytest.raises(Exception, match=r"n_vis_layers.*runtime_dims"):
+            _resolve_video_model(_video_model_rebinding(
+                "n_vis_layers", "vid_frames"))
+
+    def test_a_call_cannot_rebind_a_weight_dim(self):
+        with pytest.raises(Exception, match=r"d_vis_model.*runtime_dims"):
+            _resolve_video_model(_video_model_rebinding(
+                "d_vis_model", "vid_h"))
+
+    def test_a_call_cannot_rebind_a_derived_or_undeclared_dim(self):
+        with pytest.raises(Exception, match=r"n_expert_copies.*derived"):
+            _resolve_video_model(_video_model_rebinding(
+                "n_expert_copies", "n_vid"))
+        with pytest.raises(Exception, match=r"n_media.*runtime_dims"):
+            _resolve_video_model(_video_model_rebinding(
+                "n_media", "n_vid"))
 
 
 if __name__ == "__main__":

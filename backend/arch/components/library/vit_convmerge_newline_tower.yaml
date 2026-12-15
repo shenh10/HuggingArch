@@ -28,6 +28,7 @@
 # frames to items). The component names no model input by name.
 role: aux_block
 description: "ViT tower with a conv patch merger to text width and one newline token per merged row. Singleton wrapper (bare vit.* paths)."
+runtime_dims: [n_img, img_h, img_w]
 graph:
   vit.embeddings.patch_embedding:  { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # A learned position table used only as a weight table, never indexed by

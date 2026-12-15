@@ -254,6 +254,7 @@ class ArchSpec(BaseModel):
         self._check_custom_op_callsites()
         self.check_call_bindings()
         self._check_call_site_dims()
+        self._check_template_runtime_dims()
         self._check_carried_streams()
         self._check_stream_scopes()
         self._check_stream_seeds()
@@ -1358,6 +1359,39 @@ class ArchSpec(BaseModel):
             error = call_site_dims_error(layer.op, layer.dims or {})
             if error is not None:
                 raise ValueError(f"Model layer {layer.name!r}: {error}")
+
+    def _check_template_runtime_dims(self) -> None:
+        """A template's `dims:` may bind only axes its component declares as
+        invocation facts.
+
+        This is the machine side of the activation-only boundary. An
+        undeclared name — a layer count, a weight width, a derived name, or a
+        typo — is refused before the evaluator can open a nested scope and
+        change stored-geometry arithmetic. Assignment variants keep their own
+        `dim_overrides` path and are deliberately not affected.
+        """
+        components: Dict[str, BlockGraph] = {
+            **(self.components or {}), **(self.blocks or {})}
+        for graph_name, graph in _all_graphs(self):
+            error = graph.runtime_dims_error(components.get)
+            if error is not None:
+                raise ValueError(f"Component {graph_name!r}: {error}")
+        for _path, layer in self.layer_paths():
+            if layer.template is None or not layer.dims:
+                continue
+            component = components.get(layer.template)
+            if component is None:
+                continue
+            allowed = set(component.runtime_dims)
+            invalid = sorted(set(layer.dims) - allowed)
+            if invalid:
+                raise ValueError(
+                    f"Model layer {layer.name!r} binds runtime dim(s) "
+                    f"{invalid} on template {layer.template!r}, whose "
+                    f"component declares runtime_dims "
+                    f"{list(component.runtime_dims)}. Bind only those axes; "
+                    "stored geometry and layer counts stay the called "
+                    "component's")
 
     def _check_carried_streams(self) -> None:
         """Where a `carries: true` stream may be declared, and who may name
