@@ -55,6 +55,14 @@ class _Node:
     display_path = "visual.backbone.layers.self_attn"
 
 
+class _State:
+    def __init__(self, rows):
+        self.layout = (Replicated(scope=frozenset({0})),
+                       Replicated(scope=frozenset({0})),
+                       rows,
+                       Replicated(scope=frozenset({0})))
+
+
 def _plan(*, form, resident):
     return AttentionPlan(
         name=None if form is None else "ulysses",
@@ -99,6 +107,54 @@ def test_a_segmented_pairing_axis_refuses_cuts_the_plan_does_not_own():
     plan = _plan(form=AttentionForm.HEAD_REPARTITION, resident=family)
     with pytest.raises(NotImplementedError):
         plan.pairing_whole(_Node(), axis, "s_query")
+
+
+def test_a_segmented_kv_side_axis_is_context_when_its_children_are():
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, Replicated(scope=family.ranks())),
+    ))
+    plan = _plan(form=None, resident=None)
+    assert plan.kv_side_context(
+        _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+    ) == axis
+
+
+def test_a_segmented_kv_side_axis_can_be_the_decode_new_token_write():
+    cache = ProcessGroupFamily("dcp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=cache.ranks())),
+        (1, 7, Replicated(scope=cache.ranks())),
+    ))
+    plan = AttentionPlan(
+        name="dcp",
+        form=AttentionForm.CACHE_SHARD,
+        phase="decode",
+        universe=cache.ranks(),
+        resident=None,
+        cache=cache,
+        attention_tp=None,
+        parallel=None,
+        families={},
+    )
+    assert plan.kv_side_context(
+        _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+    ) == sharded(cache)
+
+
+def test_a_segmented_kv_side_axis_refuses_a_real_cut():
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    other = ProcessGroupFamily("other", ((0, 2), (1, 3)))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, sharded(other)),
+    ))
+    plan = _plan(form=None, resident=None)
+    with pytest.raises(NotImplementedError):
+        plan.kv_side_context(
+            _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+        )
 
 
 def test_ulysses_lists_divisors_pcp_is_unconstrained():
