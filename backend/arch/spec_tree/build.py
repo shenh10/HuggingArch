@@ -417,6 +417,8 @@ class _BlockEnumerator:
                         or layer.step_loop is not None) else None)
         step_loop = self._step_loop_plan(layer) if layer.step_loop else None
         start = len(self.out)
+        call_dims = {str(key): str(value)
+                     for key, value in (layer.dims or {}).items()}
         self.out.append(BlockMeta(
             tied_to=layer.call,
             tied_to_path=(
@@ -435,6 +437,7 @@ class _BlockEnumerator:
                              else None),
             step_loop=step_loop,
             dim_overrides={},
+            call_dims=call_dims,
             layer_path=layer_path,
             address=site.address if site is not None else None,
             reads=self.reads_at(layer_path),
@@ -662,6 +665,8 @@ class _BlockEnumerator:
             else:
                 tied_to = tied_to_path = None
             start = len(self.out)
+            call_dims = {str(key): str(value)
+                         for key, value in (sub.dims or {}).items()}
             self.out.append(BlockMeta(
                 tied_to=tied_to,
                 tied_to_path=tied_to_path,
@@ -685,6 +690,7 @@ class _BlockEnumerator:
                 step_loop=step_loop,
                 outer_repeat=group_repeat,
                 dim_overrides={},
+                call_dims=call_dims,
                 layer_path=sub_path,
                 address=site.address if site is not None else None,
                 reads=self.reads_at(sub_path),

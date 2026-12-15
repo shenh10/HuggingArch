@@ -1351,6 +1351,18 @@ class Evaluator:
             # KV share.
             scope = scope.frame(template.dim_overrides,
                                 template.meta.dim_overrides_raw)
+            if template.meta.call_dims:
+                # A template invocation can rebind RUNTIME axes the model does
+                # not bind: a video through an image tower rebinds the tower's
+                # item and grid axes to the video's. Resolve those values in
+                # this stage's frame — the encode frame that owns the media
+                # axes — rather than at program build, where no request exists.
+                flat = scope.flat_dims()
+                binds = {
+                    name: eval_dim_expr(value, flat)
+                    for name, value in template.meta.call_dims.items()
+                }
+                scope = scope.frame(binds, template.meta.call_dims)
             walk.stage_frames[self.program.block_index(template)] = \
                 scope.binding
             # Streams: the producer tensor is the edge. An inner stream is

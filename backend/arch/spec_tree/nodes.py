@@ -161,15 +161,22 @@ class BlockMeta:
       dim_overrides : per-assignment dim overrides (`assignments[].dims`),
                       applied when walking the BlockGraph.
       dim_overrides_raw : the same rebinding as the spec WROTE it —
-                      `n_kv_heads: n_kv_heads_full`, not `n_kv_heads: 1`.
+                          `n_kv_heads: n_kv_heads_full`, not `n_kv_heads: 1`.
                       An assignment's `dims:` is an invocation binding like
                       any other, but the invocation has no IR node to carry
                       it, so the resolved ints were all that survived and
                       every leaf below reported the template's LOCAL axis
-                      name. Identity is not a display detail — it decides
-                      which world divides the axis — so gemma-4's full
-                      layers claimed the sliding-window `n_kv_heads` and
-                      sharded on its extent.
+                          name. Identity is not a display detail — it decides
+                          which world divides the axis — so gemma-4's full
+                          layers claimed the sliding-window `n_kv_heads` and
+                          sharded on its extent.
+      call_dims         : a template invocation's runtime `dims:` bindings,
+                          kept as written. Unlike assignment dims, these may
+                          name an encoder's media axes (`img_h`, `n_img`, …),
+                          which the workload rather than the model binds. The
+                          stage resolves them in its own encode frame, so one
+                          tower body can run for another media input without a
+                          model-specific copy of its graph or weights.
     """
     template_name: str
     count: int
@@ -218,6 +225,7 @@ class BlockMeta:
     step_loop: Optional[StepLoopPlan] = None
     dim_overrides: Dict[str, Any] = field(default_factory=dict)
     dim_overrides_raw: Dict[str, str] = field(default_factory=dict)
+    call_dims: Dict[str, str] = field(default_factory=dict)
     # Where this invocation is DECLARED, so an editor can change that one
     # declaration and nothing else. `layer_path` indexes `spec.model` —
     # `(i,)` for a top-level layer, `(i, j)` for sub-layer `j` of group `i`;

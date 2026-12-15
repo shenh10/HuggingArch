@@ -719,6 +719,50 @@
       }
     }
   },
+  "tencent__Hy4": {
+    "1": {
+      "vit": {
+        "bytes_per_rank": 2470253568,
+        "nodes": {
+          "vit_convmerge_newline_tower@vit|vit.embeddings.patch_embedding": 2362368,
+          "vit_convmerge_newline_tower@vit|vit.embeddings.position_embedding.weight": 50334720,
+          "vit_convmerge_newline_tower@vit|vit.layers.input_layernorm": 245760,
+          "vit_convmerge_newline_tower@vit|vit.layers.mlp.mlp.fc1": 755466240,
+          "vit_convmerge_newline_tower@vit|vit.layers.mlp.mlp.fc2": 755097600,
+          "vit_convmerge_newline_tower@vit|vit.layers.post_attention_layernorm": 245760,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.k_proj": 188866560,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.o_proj": 188866560,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.q_proj": 188866560,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.v_proj": 188866560,
+          "vit_convmerge_newline_tower@vit|vit.perceive.image_newline": 12288,
+          "vit_convmerge_newline_tower@vit|vit.perceive.norm": 3072,
+          "vit_convmerge_newline_tower@vit|vit.perceive.proj.0": 75509760,
+          "vit_convmerge_newline_tower@vit|vit.perceive.proj.2": 75509760
+        }
+      }
+    },
+    "8": {
+      "vit": {
+        "bytes_per_rank": 487692288,
+        "nodes": {
+          "vit_convmerge_newline_tower@vit|vit.embeddings.patch_embedding": 2362368,
+          "vit_convmerge_newline_tower@vit|vit.embeddings.position_embedding.weight": 50334720,
+          "vit_convmerge_newline_tower@vit|vit.layers.input_layernorm": 245760,
+          "vit_convmerge_newline_tower@vit|vit.layers.mlp.mlp.fc1": 94433280,
+          "vit_convmerge_newline_tower@vit|vit.layers.mlp.mlp.fc2": 94494720,
+          "vit_convmerge_newline_tower@vit|vit.layers.post_attention_layernorm": 245760,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.k_proj": 23608320,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.o_proj": 23715840,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.q_proj": 23608320,
+          "vit_convmerge_newline_tower@vit|vit.layers.self_attn.v_proj": 23608320,
+          "vit_convmerge_newline_tower@vit|vit.perceive.image_newline": 12288,
+          "vit_convmerge_newline_tower@vit|vit.perceive.norm": 3072,
+          "vit_convmerge_newline_tower@vit|vit.perceive.proj.0": 75509760,
+          "vit_convmerge_newline_tower@vit|vit.perceive.proj.2": 75509760
+        }
+      }
+    }
+  },
   "zai-org__GLM-5.3-Flash": {
     "1": {
       "vision": {

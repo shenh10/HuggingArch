@@ -266,26 +266,23 @@ model:
         dims: { patch: s_patch, temporal: "1", channels: n_vis_channels, align: "s_patch * n_spatial_merge" }
         segment: temporal_patch
         source_anchor: "modeling_hy_v4_vl.py:886-894 pixel_values reshape (num_patches, C, 16, 16), patch_size 16 / num_channels 3 / temporal_patch_size 1 (vision_config); :1125 get_vision_attention_seqlens one cu_seqlens segment per temporal patch; merger proj_conv kernel=stride=spatial_merge_size=2 at :910-915"
-      - { name: vit, template: vit_convmerge_newline_tower, inputs: [vit.patchify] }
+      # The tower's item/grid extents are invocation facts. The image call
+      # binds them to this group's image axes; the video call below rebinds
+      # the same names to the video's frame count and grid. The library body
+      # stays media-neutral and the weights stay tied to this one call.
+      - { name: vit, template: vit_convmerge_newline_tower, inputs: [vit.patchify],
+          dims: { n_img: n_img, img_h: img_h, img_w: img_w } }
   # The videos, through the same tower with the same weights in a call of
   # their own (modeling_hy_v4_vl.py:1481-1488 get_video_features =
   # get_image_features); each frame is merged on its own (:1136-1144).
   # Each video frame is merged on its own, as an image of its own grid
   # (modeling_hy_v4_vl.py:929-946 reshape(-1, *size, ...) moves frames to the
   # batch axis before the merge conv; :1481-1488 get_video_features calls
-  # get_image_features with the video's own grid_thw). The review asked to
-  # rebind the call's grid sides (img_h/img_w) and per-encode item count
-  # (n_img) to the video's own axes; the loader refuses that rebind here
-  # (`Layer 'vit' rebinds ['img_h', 'img_w', 'n_img'], which 'vit' does not
-  # read` — confirmed by running the validator) because library
-  # `vit_convmerge_newline_tower` reads img_h/img_w/n_img as spec-wide
-  # symbols resolved from the active `kind: image` input, not as a template
-  # parameter its call site can rebind (its own documented "Required dims"
-  # list omits them). Every other video-capable spec in this registry
-  # (Qwen3-VL, Qwen3.8, Qwen3.5-MoE, GLM-5.3-Flash, gemma4_unified, MiMo-V2.5)
-  # calls its tower the same unrebound way; this is a library-component gap,
-  # not one this spec can close without editing the read-only tower.
-  - { name: video, call: vit, inputs: [pixel_values_videos] }
+  # get_image_features with the video's own grid_thw). temporal_patch_size is
+  # 1, so each frame is one tower item; its own height and width are the grid.
+  # The call rebinds the image tower's three invocation axes accordingly.
+  - { name: video, call: vit, inputs: [pixel_values_videos],
+      dims: { n_img: "n_vid * ceiling(vid_frames / 1)", img_h: vid_h, img_w: vid_w } }
 
   # Image and video features overwrite their placeholder rows of the token
   # embeddings before the decoder runs (modeling_hy_v4_vl.py:1635-1651

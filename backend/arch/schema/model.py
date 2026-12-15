@@ -1491,6 +1491,11 @@ class ModelLayer(BaseModel):
     # field and gate as a graph node's call-site `role:`; quant routing
     # (`quant_context.per_role`) and cost attribution read it.
     role: Optional[str] = None
+    # On an op layer these are the op's own call-site dims. On a template
+    # invocation they are the invocation's runtime bindings — the axes a call
+    # of the same body can rebind to another media input (an image tower run
+    # on video frames). They reach activations only; the template's stored
+    # weights and layer count stay the called one's.
     dims: Dict[str, str] = {}
     dim: Optional[str] = None                    # shorthand for single-dim ops
     # Axis selector for view-ops at the model top level (broadcast,
@@ -1718,7 +1723,7 @@ class ModelLayer(BaseModel):
                 "quant_metadata", "checkpoint",
             },
             "template": {"params", "streams", "checkpoint", "reads_from",
-                         "loop", "step_loop"},
+                         "loop", "step_loop", "dims"},
             "per_layer": {"streams", "checkpoint", "loop"},
             "group": {"layers", "aux_kind", "checkpoint", "streams",
                       "speculative_mode"},

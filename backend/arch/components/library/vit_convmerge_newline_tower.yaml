@@ -21,7 +21,11 @@
 #
 # Required dims: n_vis_channels, s_patch, d_vis_model, n_vis_heads, d_vis_head,
 #                d_vis_ffn, n_vis_layers, n_spatial_merge, d_model,
-#                n_vis_pos_slots
+#                n_vis_pos_slots, n_img, img_h, img_w
+#
+# `n_img`, `img_h` and `img_w` are invocation facts, not image-only facts: the
+# caller may rebind them to another media input's axes (Hy4's videos flatten
+# frames to items). The component names no model input by name.
 role: aux_block
 description: "ViT tower with a conv patch merger to text width and one newline token per merged row. Singleton wrapper (bare vit.* paths)."
 graph:

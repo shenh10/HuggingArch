@@ -2733,6 +2733,208 @@
       }
     }
   },
+  "tencent__Hy4": {
+    "1": {
+      "one": {
+        "max_tokens_per_item": 224,
+        "media": {
+          "pixel_values": {
+            "img_h": 224,
+            "img_w": 224,
+            "n_img": 1
+          },
+          "pixel_values_videos": {
+            "n_vid": 1,
+            "vid_frames": 4,
+            "vid_h": 224,
+            "vid_w": 224
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 56,
+          "pixel_values_videos": 224
+        },
+        "output_cache_bytes_per_token": 12288,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 55151616,
+            "act_read_bytes": 78487552,
+            "act_write_bytes": 70389760,
+            "flops": 1847682228224,
+            "handoff_rows": {
+              "video": [
+                224
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vit": {
+            "act_peak_bytes_per_rank": 51538944,
+            "act_read_bytes": 19631104,
+            "act_write_bytes": 17597440,
+            "flops": 461920557056,
+            "handoff_rows": {
+              "vit": [
+                56
+              ]
+            },
+            "params": 1235126784,
+            "weight_bytes_per_rank": 2470253568
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 210,
+        "media": {
+          "pixel_values": {
+            "img_h": 448,
+            "img_w": 224,
+            "n_img": 2
+          },
+          "pixel_values_videos": {
+            "n_vid": 2,
+            "vid_frames": 5,
+            "vid_h": 224,
+            "vid_w": 160
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 224,
+          "pixel_values_videos": 420
+        },
+        "output_cache_bytes_per_token": 12288,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 58936320,
+            "act_read_bytes": 135129088,
+            "act_write_bytes": 120924160,
+            "flops": 3279914086400,
+            "handoff_rows": {
+              "video": [
+                420
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vit": {
+            "act_peak_bytes_per_rank": 55151616,
+            "act_read_bytes": 88322048,
+            "act_write_bytes": 80224256,
+            "flops": 1885938417664,
+            "handoff_rows": {
+              "vit": [
+                224
+              ]
+            },
+            "params": 1235126784,
+            "weight_bytes_per_rank": 2470253568
+          }
+        }
+      }
+    },
+    "8": {
+      "one": {
+        "max_tokens_per_item": 224,
+        "media": {
+          "pixel_values": {
+            "img_h": 224,
+            "img_w": 224,
+            "n_img": 1
+          },
+          "pixel_values_videos": {
+            "n_vid": 1,
+            "vid_frames": 4,
+            "vid_h": 224,
+            "vid_w": 224
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 56,
+          "pixel_values_videos": 224
+        },
+        "output_cache_bytes_per_token": 12288,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 55151616,
+            "act_read_bytes": 78487552,
+            "act_write_bytes": 70389760,
+            "flops": 1847682228224,
+            "handoff_rows": {
+              "video": [
+                224
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vit": {
+            "act_peak_bytes_per_rank": 51538944,
+            "act_read_bytes": 19631104,
+            "act_write_bytes": 17597440,
+            "flops": 461920557056,
+            "handoff_rows": {
+              "vit": [
+                56
+              ]
+            },
+            "params": 1235126784,
+            "weight_bytes_per_rank": 487692288
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 210,
+        "media": {
+          "pixel_values": {
+            "img_h": 448,
+            "img_w": 224,
+            "n_img": 2
+          },
+          "pixel_values_videos": {
+            "n_vid": 2,
+            "vid_frames": 5,
+            "vid_h": 224,
+            "vid_w": 160
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 224,
+          "pixel_values_videos": 420
+        },
+        "output_cache_bytes_per_token": 12288,
+        "stacks": {
+          "video": {
+            "act_peak_bytes_per_rank": 58936320,
+            "act_read_bytes": 135129088,
+            "act_write_bytes": 120924160,
+            "flops": 3279914086400,
+            "handoff_rows": {
+              "video": [
+                420
+              ]
+            },
+            "params": 0,
+            "weight_bytes_per_rank": 0
+          },
+          "vit": {
+            "act_peak_bytes_per_rank": 55151616,
+            "act_read_bytes": 88322048,
+            "act_write_bytes": 80224256,
+            "flops": 1885938417664,
+            "handoff_rows": {
+              "vit": [
+                224
+              ]
+            },
+            "params": 1235126784,
+            "weight_bytes_per_rank": 487692288
+          }
+        }
+      }
+    }
+  },
   "zai-org__GLM-5.3-Flash": {
     "1": {
       "one": {
