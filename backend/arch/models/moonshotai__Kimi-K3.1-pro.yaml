@@ -1,0 +1,339 @@
+# Kimi-K3.1 Pro (moonshotai/Kimi-K3.1-pro) — native-multimodal latent-MoE,
+# ~10.9T params (config.model_type kimi_k31, KimiK31ForConditionalGeneration).
+#
+# Structurally Kimi-K3 (models/kimi_k3.yaml) with ONE change, stated by the
+# model card: "Compared with Kimi K3, we replace the full-attention Gated MLA
+# layers with Gated DeepSeek Sparse Attention (Gated DSA) layers". Those 24
+# layers (text_config.dsa_config.dsa_layers == linear_attn_config.
+# full_attn_layers, 1-based: 4,8,…,92,93) keep K3's Gated-MLA tensors and add
+# a DSA lightning indexer (self_attn.indexer.{wq_b,wk,k_norm,weights_proj}).
+# The kimi_k3 base cannot be reused by identity because its `block_mla_moe`
+# hard-wires `mla_output_gate_attention`; this spec restates the K3 structure
+# with the DSA layer bound to the draft `mla_nope_dsa_output_gate_attention`.
+#
+# Text backbone (language_model.model, 93 layers), a KimiLinear decoder with:
+#   - Hybrid attention: 69 KDA (Kimi Delta Attention) layers
+#     (linear_attn_config.kda_layers, 1-based) + 24 Gated DSA layers.
+#       KDA:       kimi_k3_kda_attention (tensor set identical to K3's).
+#       Gated DSA: NoPE MLA (mla_use_nope = true; q-LoRA 1536, kv-LoRA 512,
+#                  decoupled 64-wide k_pe lane left unrotated) + DSA indexer
+#                  (index_num_heads 32 × index_head_dim 128, index_rope_dim 0
+#                  → no indexer rope, k_norm = LayerNorm w+b, index_topk 2048)
+#                  + sigmoid output gate g_proj (mla_use_output_gate = true).
+#                  index_topk_freq = 1: every DSA layer computes its own top-k
+#                  and ships its own indexer weights, so no top-k sharing
+#                  stream is declared.
+#   - "Attention Residuals" (AttnRes; attn_res_block_size = 12): each layer
+#     carries `hidden` (prefix sum) and the history `block_residual`; every
+#     12 layers (0, 12, …, 84) the layer's entry joins the history and the
+#     prefix sum restarts. Before attention (history non-empty) and before the
+#     FFN the sub-layer input is attn_res_combine(prefix, history) scored by
+#     that call's `*_res_norm` gain and `*_res_proj` row. After the last layer
+#     output_attn_res_* score one more combine, then `norm`. Same wiring as
+#     kimi_k3.yaml (vllm/models/kimi_k3/nvidia/model.py:966-995 `_pre_attn_norm`,
+#     :997-1029 `_post_attn_norm`, :1348-1372 the loop, :1404-1415 the exit
+#     combine; vllm/models/kimi_k3/nvidia/ops/attn_res.py:34-166 the kernel).
+#   - FFN: layer 0 (first_k_dense_replace = 1) dense SiTU-gated FFN
+#     (d_ffn 33792); layers 1-92 Stable LatentMoE (kimi_k3_latent_moe):
+#     896 routed experts (top-16, noaux_tc sigmoid + correction bias) in a
+#     3584-d latent space + 2 fused shared experts (6144).
+#
+# Vision path: MoonViT-3D tower (27 RMSNorm bias-free ViT blocks, qkv_hidden
+# 1536) + PatchMergerMLPV2 projector — kimi_k3_vision_tower, unchanged.
+#
+# Source availability: the checkpoint ships only configuration_kimi_k3.py
+# (no transformers modeling file); the forward evidence is vLLM's
+# implementation, vllm/models/kimi_k3/* — the AttnRes wiring above is
+# vllm/models/kimi_k3/nvidia/model.py:966-1030 (`_pre_attn_norm` /
+# `_post_attn_norm`), :1348-1372 (the block_residual buffer, prefix_sum seed
+# and layer loop), :1404-1415 (the output combine) and
+# vllm/models/kimi_k3/nvidia/ops/attn_res.py:34-166 (the kernel: prefix +=
+# delta, the block write, the softmax over the history plus the prefix, and
+# the fused output norm). The Gated DSA layer is
+# vllm/models/kimi_k3/nvidia/dsa.py:109-660 and the KDA layers
+# vllm/models/kimi_k3/nvidia/kda.py.
+#
+# Config fields intentionally not consumed as structure:
+#   dsa_config.index_topk_freq (1) / index_skip_topk_offset (1) — top-k
+#     recompute cadence / index sharing. vLLM rejects any freq but 1 for
+#     this family (vllm/models/kimi_k3/nvidia/dsa.py:613-614
+#     `"Kimi-K3.1 DSA does not support index_topk_freq != 1 "` +
+#     `f"(index share), got {dsa_config.index_topk_freq}."`), so every DSA layer computes
+#     its own top-k and ships its own indexer weights. The offset only
+#     enters the freq > 1 sharing predicate
+#     (`max(layer_id - index_skip_topk_offset + 1, 0) % index_topk_freq`,
+#     vllm/model_executor/models/deepseek_v2.py:1084-1091), which is
+#     identically 0 — every layer a source — at freq 1.
+#   dsa_config.index_rope_dim (0) — no rope node in the indexer.
+#   linear_attn_config.use_full_rank_gate — f_a/f_b decay gate and full-rank
+#     g_proj, already in kimi_k3_kda_attention.
+#   moe_layer_freq (1), use_grouped_topk with num_expert_group = topk_group = 1
+#     — every post-dense layer is MoE; group limit is a no-op.
+#   num_nextn_predict_layers (0) — no MTP stack.
+drafts:
+  - mla_nope_dsa_output_gate_attention
+  - mla_nope_dsa_output_gate_attention_absorbed
+
+match:
+  model_id: [moonshotai/Kimi-K3.1-pro]
+  model_type: [kimi_k31]
+
+components:
+  norm: rmsnorm
+
+dims:
+  # --- text backbone ---
+  d_model:    config.text_config.hidden_size                 # 7168
+  n_heads:    config.text_config.num_attention_heads         # 96
+  n_kv_heads:   config.text_config.num_key_value_heads
+  d_qk_nope:    config.text_config.qk_nope_head_dim            # 128
+  d_qk_rope:    config.text_config.qk_rope_head_dim            # 64 (unrotated lane, mla_use_nope)
+  d_v_head:   config.text_config.v_head_dim                  # 128
+  d_kv_lora:    config.text_config.kv_lora_rank                # 512
+  d_q_lora:   config.text_config.q_lora_rank                 # 1536
+  d_ffn:    config.text_config.intermediate_size           # 33792 (dense FFN, layer 0)
+  n_vocab:    config.text_config.vocab_size                  # 163840
+  n_layers:    config.text_config.num_hidden_layers           # 93
+  n_dense_layers:   config.text_config.first_k_dense_replace       # 1
+  Kar:  config.text_config.attn_res_block_size         # 12 (AttnRes history stride)
+  # --- DSA indexer (text_config.dsa_config) ---
+  n_topk_keys:     config.text_config.dsa_config.index_topk       # 2048
+  n_indexer_heads: config.text_config.dsa_config.index_num_heads  # 32
+  d_indexer_head:  config.text_config.dsa_config.index_head_dim   # 128
+  # --- MoE ---
+  n_experts:    config.text_config.num_experts                 # 896
+  n_experts_active:    config.text_config.num_experts_per_token       # 16
+  n_shared_experts:   config.text_config.num_shared_experts          # 2
+  d_ffn_expert:   config.text_config.moe_intermediate_size       # 3072
+  d_moe_latent: config.text_config.routed_expert_hidden_size   # 3584
+  d_ffn_shared:   "n_shared_experts * d_ffn_expert"            # 6144 (fused shared-expert intermediate)
+  n_expert_groups:   config.text_config.num_expert_group            # 1
+  n_groups_active:   config.text_config.topk_group                  # 1
+  # --- KDA linear attention (config.linear_attn_config) ---
+  n_lin_k_heads:  config.text_config.linear_attn_config.num_heads             # 96
+  n_lin_v_heads:  config.text_config.linear_attn_config.num_heads             # 96
+  d_lin_k_head:  config.text_config.linear_attn_config.head_dim              # 128
+  d_lin_v_head:  config.text_config.linear_attn_config.head_dim              # 128
+  s_conv_kernel:   config.text_config.linear_attn_config.short_conv_kernel_size  # 4
+  d_gate_lowrank:  config.text_config.linear_attn_config.head_dim              # 128 (f_a_proj [128, 7168])
+  n_gate_lower_bound: present(config.text_config.linear_attn_config.gate_lower_bound) ?? "0"   # 1 (-5.0)
+  # --- vision tower (config.vision_config) ---
+  d_vis_model:   config.vision_config.vt_hidden_size            # 1024
+  n_vis_heads:   config.vision_config.vt_num_attention_heads    # 12
+  d_vis_qkv: config.vision_config.qkv_hidden_size           # 1536
+  d_vis_head:  "d_vis_qkv // n_vis_heads"                    # 128
+  d_vis_ffn:   config.vision_config.vt_intermediate_size      # 4096
+  n_vis_layers:   config.vision_config.vt_num_hidden_layers      # 27
+  n_vis_channels:   "3"                                       # RGB patch channels (patch_embed.proj [1024, 3, 14, 14])
+  s_patch:   config.vision_config.patch_size                # 14
+  n_spatial_merge:   "2"                                      # merge_kernel_size (2x2)
+  d_proj_in:   "d_vis_model * n_spatial_merge * n_spatial_merge"   # 4096 projector input
+  PeH:  config.vision_config.init_pos_emb_height       # 64
+  PeW:  config.vision_config.init_pos_emb_width        # 64
+  s_max: config.text_config.max_position_embeddings
+  # SiTU gate betas (hidden_act = situ).
+  situ_beta:        config.text_config.activation_situ_beta          # 4.0
+  situ_linear_beta: config.text_config.activation_situ_linear_beta   # 25.0
+
+view:
+  hidden_act: config.text_config.hidden_act
+  norm.eps: config.text_config.rms_norm_eps
+
+# --- AttnRes decoder blocks (wiring identical to kimi_k3.yaml) ---
+#   normal layer:        a_in = combine(x, H); p1 = x + attn(norm1(a_in));
+#                        out = p1 + ffn(norm2(combine(p1, H)))
+#   segment start (l % 12 == 0, l > 0): the entry joins the history and the
+#                        prefix sum restarts, so p1 = attn and out = ffn
+#   layer 0:             the history is empty — no first combine; its
+#                        history is the one entry `x`.
+blocks:
+  block_kda_dense_first:
+    graph:
+      # Layer 0: `block_residual` is empty, so attention reads `x` directly;
+      # the layer's self_attention_res_* weights are stored and never read.
+      self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: forward_unread, reason: "layer 0's AttnRes history is empty, so no combine runs before attention", source_anchor: "vllm/models/kimi_k3/nvidia/model.py:936 `self.prev_valid_blocks = cdiv(layer_idx, self.attn_res_block_size)` (0 at layer 0) and :990 `num_blocks=self.prev_valid_blocks`; vllm/models/kimi_k3/nvidia/ops/attn_res.py:96-97 `if num_blocks == 0: mixed = updated_prefix` returns before loading norm_weight / qk_weight" } }
+      self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }], stored_without_graph_reader: { kind: forward_unread, reason: "layer 0's AttnRes history is empty, so no combine runs before attention", source_anchor: "vllm/models/kimi_k3/nvidia/model.py:936 `self.prev_valid_blocks = cdiv(layer_idx, self.attn_res_block_size)` (0 at layer 0) and :990 `num_blocks=self.prev_valid_blocks`; vllm/models/kimi_k3/nvidia/ops/attn_res.py:96-97 `if num_blocks == 0: mixed = updated_prefix` returns before loading norm_weight / qk_weight" } }
+      input_layernorm:           { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attn:                 { op: kimi_k3_kda_attention, in: input_layernorm }
+      block_residual_init:       { op: stack_init, in: x }
+      mlp_res_norm.weight:       { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp_res_proj.weight:       { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res:                   { op: attn_res_combine, in: [self_attn, block_residual_init, mlp_res_norm.weight, mlp_res_proj.weight] }
+      post_attention_layernorm:  { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:                       { op: gated_ffn, params: { act: situ }, in: post_attention_layernorm, dims: { d_model: d_model, d_ffn: d_ffn } }
+      # Block-write layer (0 % Kar == 0): the prefix sum restarts to the attention output and
+      # the MLP output is the delta added onto it (vllm/models/kimi_k3/nvidia/model.py:1010-1011
+      # `prefix_sum = hidden_states`; vllm/models/kimi_k3/nvidia/ops/attn_res.py:77 `updated_prefix += delta`).
+      mlp_residual:              { op: add, in: [self_attn, mlp], dim: d_model }
+    outputs: [mlp_residual]
+
+  block_kda_moe_start:
+    reads: [block_residual]
+    graph:
+      self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res:                  { op: attn_res_combine, in: [x, block_residual, self_attention_res_norm.weight, self_attention_res_proj.weight] }
+      input_layernorm:           { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attn:                 { op: kimi_k3_kda_attention, in: input_layernorm }
+      block_residual_append:     { op: stack_append, in: [block_residual, x] }
+      mlp_res_norm.weight:       { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp_res_proj.weight:       { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res:                   { op: attn_res_combine, in: [self_attn, block_residual_append, mlp_res_norm.weight, mlp_res_proj.weight] }
+      post_attention_layernorm:  { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      block_sparse_moe:          { op: kimi_k3_latent_moe, in: post_attention_layernorm }
+      # Block-write layer: prefix sum = attention output, MLP output is the delta
+      # (vllm/models/kimi_k3/nvidia/model.py:1010-1015; vllm/models/kimi_k3/nvidia/ops/attn_res.py:77 `updated_prefix += delta`,
+      # :83-90 the block write of the entry prefix sum).
+      mlp_residual:              { op: add, in: [self_attn, block_sparse_moe], dim: d_model }
+    outputs: [mlp_residual]
+
+  block_kda_moe:
+    reads: [block_residual]
+    graph:
+      self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res:                  { op: attn_res_combine, in: [x, block_residual, self_attention_res_norm.weight, self_attention_res_proj.weight] }
+      input_layernorm:           { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attn:                 { op: kimi_k3_kda_attention, in: input_layernorm }
+      attn_residual:             { op: add, in: [x, self_attn], dim: d_model }
+      mlp_res_norm.weight:       { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp_res_proj.weight:       { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res:                   { op: attn_res_combine, in: [attn_residual, block_residual, mlp_res_norm.weight, mlp_res_proj.weight] }
+      post_attention_layernorm:  { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      block_sparse_moe:          { op: kimi_k3_latent_moe, in: post_attention_layernorm }
+      mlp_residual:              { op: add, in: [attn_residual, block_sparse_moe], dim: d_model }
+    outputs: [mlp_residual]
+
+  # Gated DSA layer: K3's block_mla_moe with the attention swapped.
+  block_dsa_moe:
+    reads: [block_residual]
+    graph:
+      self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res:                  { op: attn_res_combine, in: [x, block_residual, self_attention_res_norm.weight, self_attention_res_proj.weight] }
+      input_layernorm:           { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      self_attn:                 { op: mla_nope_dsa_output_gate_attention, in: input_layernorm }
+      attn_residual:             { op: add, in: [x, self_attn], dim: d_model }
+      mlp_res_norm.weight:       { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp_res_proj.weight:       { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res:                   { op: attn_res_combine, in: [attn_residual, block_residual, mlp_res_norm.weight, mlp_res_proj.weight] }
+      post_attention_layernorm:  { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      block_sparse_moe:          { op: kimi_k3_latent_moe, in: post_attention_layernorm }
+      mlp_residual:              { op: add, in: [attn_residual, block_sparse_moe], dim: d_model }
+    outputs: [mlp_residual]
+
+model_inputs:
+  input_ids: { kind: tokens }
+  pixel_values: { kind: image, axes: [n_img, img_h, img_w] }
+
+model:
+  - { name: language_model.model.embed_tokens, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
+  - name: vision
+    group: true
+    aux_kind: vision
+    layers:
+      # Kimi-K2.5 / K3 MoonViT processor: each image resized to a multiple of
+      # merge_kernel_size * patch_size = 2 * 14 = 28, cut into 14x14 patches
+      # of 3 channels; one attention segment per image.
+      - name: vision.patchify
+        op: patchify
+        inputs: [pixel_values]
+        dims: { patch: s_patch, temporal: "1", channels: n_vis_channels, align: "n_spatial_merge * s_patch" }
+        segment: item
+        source_anchor: "vllm/models/kimi_k3/common/mm_preprocess.py:76-85 factor = merge_kernel_size * patch_size, every processed side padded to it; :107-115 one grid_thw (t=1 for an image) and one flat pixel_values block per image, which vllm/models/kimi_k3/nvidia/model.py:2198-2207 hands to the shared K2.5 MoonViT tower one attention segment per image"
+      - { name: vision, inputs: [vision.patchify], template: kimi_k3_vision_tower }
+  - name: language_model.model.embed_merge
+    op: scatter_rows_replace
+    inputs: [language_model.model.embed_tokens, vision]
+    prompt_slots: { domain: pixel_values, defines: true, source_anchor: "vllm/models/kimi_k3/nvidia/model.py:2209-2218 embed_multimodal returns one row block per image, which the framework scatters onto the `<|media_pad|>` rows the prompt update reserved (vllm/models/kimi_k3/common/mm_preprocess.py:385-440 _get_prompt_updates, :197-213 config.media_placeholder_token_id)" }
+  - name: language_model.model.layers
+    repeat: n_layers
+    streams:
+      hidden: { carries: true }
+      # The AttnRes history: the entry of layers 0, Kar, 2·Kar, …. The append
+      # is the block write of the pre-attention combine — vllm/models/kimi_k3/
+      # nvidia/model.py:934 `self.is_block_write_layer = layer_idx %
+      # self.attn_res_block_size == 0`, :991 `block_write_idx=(self.block_write_idx
+      # if self.is_block_write_layer else -1)`, and
+      # vllm/models/kimi_k3/nvidia/ops/attn_res.py:83-90, which stores the entry
+      # prefix sum into `block_residual[:, block_write_idx]` (the buffer allocated
+      # at vllm/models/kimi_k3/nvidia/model.py:1349-1353). The `src` below is the
+      # recorded forward source for this checkpoint (configuration_kimi_k3.py),
+      # whose field sets the cadence; vLLM is the implementation evidence.
+      block_residual:
+        from: hidden
+        before: { every: Kar }
+        read: all
+        src: "self.attn_res_block_size = attn_res_block_size"
+    inputs: [language_model.model.embed_merge]
+    per_layer:
+      assign:
+        # Layer 0: empty history; the one dense layer (first_k_dense_replace = 1); KDA.
+        - { type: kda_dense_first, range: ["0", "n_dense_layers - 1"] }
+        # Gated DSA layers: dsa_config.dsa_layers lists 1-based layer numbers.
+        - { type: dsa_moe, from: config.text_config.dsa_config.dsa_layers, base: 1 }
+        # Layers 12, 24, …, 84: entry joins the history, prefix sum restarts
+        # (all KDA in this config: 1-based 13, 25, …, 85 are in kda_layers).
+        - { type: kda_moe_start, stride: Kar, offset: Kar }
+        # Remaining layers: KDA (linear_attn_config.kda_layers) + LatentMoE.
+        - { type: kda_moe, rest: true }
+      map:
+        kda_dense_first: { template: block_kda_dense_first }
+        dsa_moe:         { template: block_dsa_moe }
+        kda_moe_start:   { template: block_kda_moe_start }
+        kda_moe:         { template: block_kda_moe }
+  - { name: language_model.model.output_attn_res_norm.weight, op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+  - { name: language_model.model.output_attn_res_proj.weight, op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+  - { name: language_model.model.output_attn_res, op: attn_res_combine, inputs: [language_model.model.layers, block_residual, language_model.model.output_attn_res_norm.weight, language_model.model.output_attn_res_proj.weight] }
+  - { name: language_model.model.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [language_model.model.output_attn_res] }
+  - { name: language_model.lm_head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], in: language_model.model.norm }
+
+# Only the routed MoE experts (block_sparse_moe.experts.X.w1/w3/w2) are
+# quantized: compressed-tensors "mxfp4-pack-quantized" (U8-packed FP4, per-32
+# UE8M0 scales), weight-only (input_activations null). Everything matched by
+# config.quantization_config.ignore — self_attn.* (KDA, DSA incl. indexer),
+# shared_experts.*, dense mlp.*, block_sparse_moe.gate, routed_expert_up/down,
+# lm_head, vision_tower.*, mm_projector.* — is BF16 (F32 where noted).
+quant_context:
+  per_role:
+    ffn_moe: { method: mxfp4-pack-quantized, group_size: 32,
+               input_activations: none }
+    ffn_moe_shared: { method: none }
+    ffn_moe_latent: { method: none }
+    router: { method: none }
+    attention_short_conv: { method: none, dtype: F32 }
+    default: { method: none }
+  overrides:
+    - tensors_re: 'block_sparse_moe\.gate\.e_score_correction_bias$'
+      dtype: F32
+    - tensors_re: 'self_attn\.A_log$'
+      dtype: F32
+    - tensors_re: 'self_attn\.dt_bias$'
+      dtype: F32
+    - tensors_re: 'self_attn\.o_norm\.weight$'
+      dtype: F32
+  # Indexer keys are FP8 with one 4-byte scale per head_dim (128) group, and
+  # that scale is rounded to a power of two: scale_fmt = "ue8m0"
+  # (vllm/models/kimi_k3/nvidia/dsa.py:185 "Index cache scales use ue8m0
+  # (power-of-2 rounding at write), the" :186 "convention of upstream DeepSeek
+  # V3.2; the DeepGEMM scoring kernels" :187 "read the scales as full fp32,
+  # which is exact for power-of-2 values."; vllm/models/kimi_k3/common/
+  # dsa_cache.py:69 `return head_dim + 4` bytes per token) — this is the
+  # model's own default (vllm/models/kimi_k3/common/dsa_cache.py:38
+  # "FP8 (132 B/token) indexer keys by default (`indexer_kv_dtype='auto'`);"),
+  # so it is declared here.
+  #
+  # The MLA latent is NOT declared here: its dtype follows
+  # `self.kv_cache_dtype = cache_config.cache_dtype` (vllm/models/kimi_k3/
+  # nvidia/mla.py:324-326), the serving `--kv-cache-dtype` flag — "auto" (BF16,
+  # the model dtype) by default, with the 656-byte-per-token "fp8_ds_mla"
+  # packed layout (vllm/models/kimi_k3/nvidia/ops/
+  # fused_mla_key_concat_kv_cache.py:14,442,773,980,1043-1047) available
+  # only when the deployment opts into it. The forward does not simulate that
+  # quantization itself (unlike the indexer's fp8, which is unconditional), so
+  # per the schema's `cache_formats` rule it is a deployment precision choice,
+  # not a `cache_formats` entry: the deployment-wide KV dtype selection covers
+  # it, the same as any other framework-opt-in cache dtype.
+  cache_formats:
+    index_key: fp8_pow2_group128
+  default_dtype: BF16

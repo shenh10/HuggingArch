@@ -927,6 +927,1242 @@
       "verdict": "framework_replicated"
     }
   },
+  "moonshotai__Kimi-K3.1-pro": {
+    "": {
+      "citations": {
+        "block_dsa_moe[Sar=1]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=1]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=1]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=1]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=1]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=1]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=1]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=1]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=1]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=1]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=1]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=1]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=1]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=1]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=1]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=1]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=1]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=1]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=2]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=2]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=2]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=2]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=2]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=2]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=2]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=2]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=2]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=2]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=2]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=2]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=2]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=2]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=2]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=2]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=2]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=2]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=3]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=3]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=3]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=3]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=3]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=3]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=3]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=3]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=3]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=3]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=3]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=3]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=3]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=3]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=3]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=3]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=3]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=3]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=4]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=4]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=4]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=4]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=4]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=4]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=4]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=4]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=4]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=4]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=4]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=4]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=4]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=4]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=4]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=4]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=4]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=4]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=5]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=5]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=5]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=5]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=5]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=5]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=5]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=5]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=5]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=5]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=5]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=5]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=5]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=5]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=5]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=5]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=5]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=5]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=6]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=6]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=6]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=6]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=6]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=6]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=6]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=6]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=6]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=6]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=6]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=6]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=6]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=6]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=6]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=6]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=6]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=6]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=7]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=7]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=7]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=7]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=7]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=7]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=7]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=7]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=7]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=7]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=7]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=7]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=7]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=7]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=7]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=7]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=7]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=7]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_dsa_moe[Sar=8]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_dsa_moe[Sar=8]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=8]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=8]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_dsa_moe[Sar=8]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=8]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_dsa_moe[Sar=8]|self_attn.g_proj": "vllm/models/kimi_k3/nvidia/dsa.py:558 ColumnParallelLinear",
+        "block_dsa_moe[Sar=8]|self_attn.indexer.k_norm": "vllm/model_executor/models/deepseek_v2.py:715 LayerNorm",
+        "block_dsa_moe[Sar=8]|self_attn.indexer.weights_proj": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=8]|self_attn.indexer.wk": "vllm/models/kimi_k3/nvidia/dsa.py:164 MergedColumnParallelLinear",
+        "block_dsa_moe[Sar=8]|self_attn.indexer.wq_b": "vllm/model_executor/models/deepseek_v2.py:707 ReplicatedLinear",
+        "block_dsa_moe[Sar=8]|self_attn.kv_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:513 RMSNorm",
+        "block_dsa_moe[Sar=8]|self_attn.kv_a_proj_with_mqa": "vllm/models/kimi_k3/nvidia/dsa.py:499 ReplicatedLinear",
+        "block_dsa_moe[Sar=8]|self_attn.kv_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:514 ColumnParallelLinear",
+        "block_dsa_moe[Sar=8]|self_attn.o_proj": "vllm/models/kimi_k3/nvidia/dsa.py:521 RowParallelLinear",
+        "block_dsa_moe[Sar=8]|self_attn.q_a_layernorm": "vllm/models/kimi_k3/nvidia/dsa.py:490 RMSNorm",
+        "block_dsa_moe[Sar=8]|self_attn.q_a_proj": "vllm/model_executor/models/deepseek_v2.py:497 ReplicatedLinear",
+        "block_dsa_moe[Sar=8]|self_attn.q_b_proj": "vllm/models/kimi_k3/nvidia/dsa.py:491 ColumnParallelLinear",
+        "block_kda_dense_first|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_dense_first|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_dense_first|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_dense_first|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_dense_first|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_dense_first|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=1]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=1]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=1]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=1]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=1]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=1]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=2]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=2]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=2]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=2]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=2]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=2]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=3]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=3]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=3]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=3]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=3]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=3]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=4]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=4]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=4]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=4]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=4]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=4]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=5]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=5]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=5]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=5]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=5]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=5]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=6]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=6]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=6]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=6]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=6]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=6]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=7]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=7]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=7]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=7]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=7]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=7]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=8]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe[Sar=8]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=8]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=8]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe[Sar=8]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe[Sar=8]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=1]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=1]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=1]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=1]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=1]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=1]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=2]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=2]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=2]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=2]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=2]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=2]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=3]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=3]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=3]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=3]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=3]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=3]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=4]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=4]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=4]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=4]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=4]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=4]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=5]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=5]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=5]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=5]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=5]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=5]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=6]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=6]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=6]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=6]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=6]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=6]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=7]|input_layernorm": "vllm/models/kimi_k3/nvidia/model.py:924 RMSNorm",
+        "block_kda_moe_start[Sar=7]|mlp_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=7]|mlp_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=7]|post_attention_layernorm": "vllm/models/kimi_k3/nvidia/model.py:925 RMSNorm",
+        "block_kda_moe_start[Sar=7]|self_attention_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "block_kda_moe_start[Sar=7]|self_attention_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "language_model.lm_head": "vllm/models/kimi_k3/nvidia/model.py:1636 ParallelLMHead",
+        "language_model.model.embed_tokens": "vllm/models/kimi_k3/nvidia/model.py:1118 VocabParallelEmbedding",
+        "language_model.model.norm": "vllm/models/kimi_k3/nvidia/model.py:1196 RMSNorm",
+        "language_model.model.output_attn_res_norm.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter",
+        "language_model.model.output_attn_res_proj.weight": "vllm/models/kimi_k3/nvidia/dsa.py:100 Parameter"
+      },
+      "encoder": false,
+      "nodes": {
+        "block_dsa_moe[Sar=1]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=1]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=2]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=2]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=3]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=3]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=4]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=4]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=5]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=5]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=6]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=6]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=7]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=7]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=8]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.g_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.indexer.k_norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.indexer.weights_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.indexer.wk": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.indexer.wq_b": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.kv_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.kv_a_proj_with_mqa": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.kv_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.o_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.q_a_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.q_a_proj": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_dsa_moe[Sar=8]|self_attn.q_b_proj": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "block_kda_dense_first|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_dense_first|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_dense_first|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_dense_first|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_dense_first|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_dense_first|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=1]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=2]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=3]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=4]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=5]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=6]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=7]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe[Sar=8]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=1]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=2]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=3]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=4]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=5]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=6]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|input_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|mlp_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|mlp_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|post_attention_layernorm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|self_attention_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "block_kda_moe_start[Sar=7]|self_attention_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "language_model.lm_head": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "language_model.model.embed_tokens": {
+          "decided_by": "vllm",
+          "framework": "split"
+        },
+        "language_model.model.norm": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "language_model.model.output_attn_res_norm.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        },
+        "language_model.model.output_attn_res_proj.weight": {
+          "decided_by": "vllm",
+          "framework": "replicated"
+        }
+      },
+      "source": "vLLM 082951b789551a85f4469b2785137b9daea7c6a8: each node's assignment, read by tools/corpus_pins/decisions/framework_split.py",
+      "verdict": "framework_split"
+    }
+  },
   "stepfun-ai__Step-3.7-Flash": {
     "vision": {
       "encoder": true,

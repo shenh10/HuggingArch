@@ -1,0 +1,1149 @@
+{
+  "config": {
+    "dtype": "bfloat16",
+    "auto_map": {
+      "AutoConfig": "configuration_kimi_k3.KimiK3Config"
+    },
+    "model_type": "kimi_k31",
+    "text_config": {
+      "dtype": "bfloat16",
+      "top_k": 50,
+      "top_p": 1.0,
+      "prefix": null,
+      "id2label": {
+        "0": "LABEL_0",
+        "1": "LABEL_1"
+      },
+      "label2id": {
+        "LABEL_0": 0,
+        "LABEL_1": 1
+      },
+      "do_sample": false,
+      "num_beams": 1,
+      "typical_p": 1.0,
+      "use_cache": true,
+      "dsa_config": {
+        "dsa_layers": [
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          28,
+          32,
+          36,
+          40,
+          44,
+          48,
+          52,
+          56,
+          60,
+          64,
+          68,
+          72,
+          76,
+          80,
+          84,
+          88,
+          92,
+          93
+        ],
+        "index_topk": 2048,
+        "index_head_dim": 128,
+        "index_rope_dim": 0,
+        "index_num_heads": 32,
+        "index_topk_freq": 1,
+        "index_k_norm_type": "layernorm",
+        "index_skip_topk_offset": 1
+      },
+      "hidden_act": "situ",
+      "is_decoder": false,
+      "max_length": 20,
+      "min_length": 0,
+      "model_type": "kimi_linear",
+      "topk_group": 1,
+      "v_head_dim": 128,
+      "vocab_size": 163840,
+      "hidden_size": 7168,
+      "num_experts": 896,
+      "q_lora_rank": 1536,
+      "return_dict": true,
+      "temperature": 1.0,
+      "topk_method": "noaux_tc",
+      "torchscript": false,
+      "bos_token_id": 163584,
+      "eos_token_id": 163586,
+      "kv_lora_rank": 512,
+      "mla_use_nope": true,
+      "pad_token_id": 163839,
+      "problem_type": null,
+      "pruned_heads": {},
+      "rms_norm_eps": 1e-05,
+      "sep_token_id": null,
+      "use_bfloat16": false,
+      "_name_or_path": "",
+      "architectures": [
+        "KimiLinearForCausalLM"
+      ],
+      "bad_words_ids": null,
+      "output_scores": false,
+      "early_stopping": false,
+      "length_penalty": 1.0,
+      "moe_layer_freq": 1,
+      "tf_legacy_loss": false,
+      "finetuning_task": null,
+      "moe_renormalize": true,
+      "num_beam_groups": 1,
+      "suppress_tokens": null,
+      "tokenizer_class": null,
+      "num_expert_group": 1,
+      "qk_nope_head_dim": 128,
+      "qk_rope_head_dim": 64,
+      "use_grouped_topk": true,
+      "diversity_penalty": 0.0,
+      "initializer_range": 0.02,
+      "intermediate_size": 33792,
+      "num_hidden_layers": 93,
+      "output_attentions": false,
+      "is_encoder_decoder": false,
+      "linear_attn_config": {
+        "head_dim": 128,
+        "num_heads": 96,
+        "kda_layers": [
+          1,
+          2,
+          3,
+          5,
+          6,
+          7,
+          9,
+          10,
+          11,
+          13,
+          14,
+          15,
+          17,
+          18,
+          19,
+          21,
+          22,
+          23,
+          25,
+          26,
+          27,
+          29,
+          30,
+          31,
+          33,
+          34,
+          35,
+          37,
+          38,
+          39,
+          41,
+          42,
+          43,
+          45,
+          46,
+          47,
+          49,
+          50,
+          51,
+          53,
+          54,
+          55,
+          57,
+          58,
+          59,
+          61,
+          62,
+          63,
+          65,
+          66,
+          67,
+          69,
+          70,
+          71,
+          73,
+          74,
+          75,
+          77,
+          78,
+          79,
+          81,
+          82,
+          83,
+          85,
+          86,
+          87,
+          89,
+          90,
+          91
+        ],
+        "full_attn_layers": [
+          4,
+          8,
+          12,
+          16,
+          20,
+          24,
+          28,
+          32,
+          36,
+          40,
+          44,
+          48,
+          52,
+          56,
+          60,
+          64,
+          68,
+          72,
+          76,
+          80,
+          84,
+          88,
+          92,
+          93
+        ],
+        "gate_lower_bound": -5.0,
+        "use_full_rank_gate": true,
+        "short_conv_kernel_size": 4
+      },
+      "num_shared_experts": 2,
+      "repetition_penalty": 1.0,
+      "add_cross_attention": false,
+      "attn_res_block_size": 12,
+      "forced_bos_token_id": null,
+      "forced_eos_token_id": null,
+      "latent_moe_use_norm": true,
+      "mla_use_output_gate": true,
+      "num_attention_heads": 96,
+      "num_key_value_heads": 96,
+      "quantization_config": {
+        "format": "mxfp4-pack-quantized",
+        "ignore": [
+          "re:.*self_attn.*",
+          "re:.*shared_experts.*",
+          "re:.*mlp\\.(gate|up|gate_up|down)_proj.*",
+          "re:.*block_sparse_moe\\.gate$",
+          "re:.*block_sparse_moe\\.routed_expert_(up|down)_proj.*",
+          "re:.*lm_head.*",
+          "re:.*vision_tower.*",
+          "re:.*mm_projector.*"
+        ],
+        "quant_method": "compressed-tensors",
+        "config_groups": {
+          "group_0": {
+            "format": "mxfp4-pack-quantized",
+            "targets": [
+              "Linear"
+            ],
+            "weights": {
+              "type": "float",
+              "dynamic": false,
+              "actorder": null,
+              "num_bits": 4,
+              "observer": "minmax",
+              "strategy": "group",
+              "zp_dtype": null,
+              "symmetric": true,
+              "group_size": 32,
+              "scale_dtype": "torch.uint8",
+              "block_structure": null,
+              "observer_kwargs": {}
+            },
+            "input_activations": null,
+            "output_activations": null
+          }
+        },
+        "kv_cache_scheme": null,
+        "quantization_status": "compressed",
+        "global_compression_ratio": null
+      },
+      "tie_encoder_decoder": false,
+      "tie_word_embeddings": false,
+      "activation_situ_beta": 4.0,
+      "no_repeat_ngram_size": 0,
+      "num_return_sequences": 1,
+      "output_hidden_states": false,
+      "task_specific_params": null,
+      "transformers_version": "4.57.6",
+      "begin_suppress_tokens": null,
+      "first_k_dense_replace": 1,
+      "moe_intermediate_size": 3072,
+      "num_experts_per_token": 16,
+      "remove_invalid_values": false,
+      "routed_scaling_factor": 1.0,
+      "decoder_start_token_id": null,
+      "chunk_size_feed_forward": 0,
+      "max_position_embeddings": 1048576,
+      "return_dict_in_generate": false,
+      "num_nextn_predict_layers": 0,
+      "routed_expert_hidden_size": 3584,
+      "moe_router_activation_func": "sigmoid",
+      "activation_situ_linear_beta": 25.0,
+      "cross_attention_hidden_size": null,
+      "encoder_no_repeat_ngram_size": 0,
+      "exponential_decay_length_penalty": null
+    },
+    "bos_token_id": 163584,
+    "eos_token_id": 163586,
+    "ignore_index": -100,
+    "pad_token_id": 163839,
+    "architectures": [
+      "KimiK31ForConditionalGeneration"
+    ],
+    "vision_config": {
+      "mlp_type": "mlp2",
+      "attn_bias": false,
+      "norm_type": "rmsnorm",
+      "merge_type": "sd2_tpool",
+      "patch_size": 14,
+      "linear_bias": false,
+      "pos_emb_type": "divided_fixed",
+      "mm_hidden_size": 1024,
+      "vt_hidden_size": 1024,
+      "activation_func": "gelu_pytorch_tanh",
+      "qkv_hidden_size": 1536,
+      "projector_ln_eps": 1e-05,
+      "text_hidden_size": 7168,
+      "init_pos_emb_time": 4,
+      "merge_kernel_size": [
+        2,
+        2
+      ],
+      "mm_projector_type": "patchmergerv2",
+      "init_pos_emb_width": 64,
+      "init_pos_emb_height": 64,
+      "_attn_implementation": "flash_attention_2",
+      "projector_hidden_act": "gelu",
+      "vt_intermediate_size": 4096,
+      "vt_num_hidden_layers": 27,
+      "patch_embed_proj_bias": false,
+      "vt_num_attention_heads": 12,
+      "pos_emb_interpolation_mode": "bilinear"
+    },
+    "image_placeholder": "<|kimi_image_placeholder|>",
+    "tie_word_embeddings": false,
+    "media_placeholder_token_id": 163605
+  },
+  "metadata": {
+    "header": {
+      "tensors": [
+        {
+          "name": "language_model.lm_head.weight",
+          "dtype": "BF16",
+          "shape": [
+            163840,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.embed_tokens.weight",
+          "dtype": "BF16",
+          "shape": [
+            163840,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w1.weight_packed",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3072,
+            1792
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w1.weight_scale",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3072,
+            112
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w2.weight_packed",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3584,
+            1536
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w2.weight_scale",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3584,
+            96
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w3.weight_packed",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3072,
+            1792
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.experts.{}.w3.weight_scale",
+          "dtype": "U8",
+          "index": [
+            [
+              "1-92",
+              "0-895"
+            ]
+          ],
+          "shape": [
+            3072,
+            112
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.gate.e_score_correction_bias",
+          "dtype": "F32",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            896
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.gate.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            896,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.routed_expert_down_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            3584,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.routed_expert_norm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            3584
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.routed_expert_up_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            7168,
+            3584
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.shared_experts.down_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            7168,
+            6144
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.shared_experts.gate_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            6144,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.block_sparse_moe.shared_experts.up_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "1-92"
+            ]
+          ],
+          "shape": [
+            6144,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.input_layernorm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.mlp.down_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0"
+            ]
+          ],
+          "shape": [
+            7168,
+            33792
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.mlp.gate_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0"
+            ]
+          ],
+          "shape": [
+            33792,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.mlp.up_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0"
+            ]
+          ],
+          "shape": [
+            33792,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.mlp_res_norm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.mlp_res_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            1,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.post_attention_layernorm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attention_res_norm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attention_res_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            1,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.A_log",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            128
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.b_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            96,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.dt_bias",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.f_a_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            128,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.f_b_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            128
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.g_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            12288,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.indexer.k_norm.bias",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            128
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.indexer.k_norm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            128
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.indexer.weights_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            32,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.indexer.wk.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            128,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.indexer.wq_b.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            4096,
+            1536
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.k_conv1d.weight",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            1,
+            4
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.k_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.kv_a_layernorm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            512
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.kv_a_proj_with_mqa.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            576,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.kv_b_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            24576,
+            512
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.o_norm.weight",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            128
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.o_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-92"
+            ]
+          ],
+          "shape": [
+            7168,
+            12288
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.q_a_layernorm.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            1536
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.q_a_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            1536,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.q_b_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "3,7,11,15,19,23,27,31,35,39,43,47,51,55,59,63,67,71,75,79,83,87,91-92"
+            ]
+          ],
+          "shape": [
+            18432,
+            1536
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.q_conv1d.weight",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            1,
+            4
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.q_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.v_conv1d.weight",
+          "dtype": "F32",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            1,
+            4
+          ]
+        },
+        {
+          "name": "language_model.model.layers.{}.self_attn.v_proj.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-2,4-6,8-10,12-14,16-18,20-22,24-26,28-30,32-34,36-38,40-42,44-46,48-50,52-54,56-58,60-62,64-66,68-70,72-74,76-78,80-82,84-86,88-90"
+            ]
+          ],
+          "shape": [
+            12288,
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.norm.weight",
+          "dtype": "BF16",
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.output_attn_res_norm.weight",
+          "dtype": "BF16",
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "language_model.model.output_attn_res_proj.weight",
+          "dtype": "BF16",
+          "shape": [
+            1,
+            7168
+          ]
+        },
+        {
+          "name": "mm_projector.post_norm.weight",
+          "dtype": "BF16",
+          "shape": [
+            7168
+          ]
+        },
+        {
+          "name": "mm_projector.proj.{}.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0"
+            ]
+          ],
+          "shape": [
+            4096,
+            4096
+          ]
+        },
+        {
+          "name": "mm_projector.proj.{}.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "2"
+            ]
+          ],
+          "shape": [
+            7168,
+            4096
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.mlp.fc0.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            4096,
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.mlp.fc1.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            1024,
+            4096
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.norm0.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.norm1.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.wo.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            1024,
+            1536
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.blocks.{}.wqkv.weight",
+          "dtype": "BF16",
+          "index": [
+            [
+              "0-26"
+            ]
+          ],
+          "shape": [
+            4608,
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.encoder.final_layernorm.weight",
+          "dtype": "BF16",
+          "shape": [
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.patch_embed.pos_emb.weight",
+          "dtype": "BF16",
+          "shape": [
+            64,
+            64,
+            1024
+          ]
+        },
+        {
+          "name": "vision_tower.patch_embed.proj.weight",
+          "dtype": "BF16",
+          "shape": [
+            1024,
+            3,
+            14,
+            14
+          ]
+        }
+      ],
+      "revision": "80aff651e9b2d2f5b9f70f92a0a7a77054418e16",
+      "total_size": 1561217377280
+    },
+    "num_bits": 4,
+    "quant_scheme": "compressed-tensors"
+  },
+  "model_id": "moonshotai/Kimi-K3.1-pro",
+  "forward_source": {
+    "files": [
+      {
+        "path": "hf-cache/moonshotai/Kimi-K3.1-pro/configuration_kimi_k3.py",
+        "text": "from typing import Optional\n\nfrom transformers.configuration_utils import PretrainedConfig\n\n\nclass KimiLinearConfig(PretrainedConfig):\n    model_type = \"kimi_linear\"\n    keys_to_ignore_at_inference = [\"past_key_values\"]\n\n    def __init__(\n        self,\n        model_type=\"kimi_linear\",\n        vocab_size=163840,\n        hidden_size=4096,\n        head_dim=None,\n        intermediate_size=11008,\n        num_hidden_layers=32,\n        num_attention_heads=32,\n        num_key_value_heads=None,\n        hidden_act=\"silu\",\n        initializer_range=0.02,\n        rms_norm_eps=1e-6,\n        use_cache=True,\n        pad_token_id=0,\n        bos_token_id=1,\n        eos_token_id=2,\n        rope_theta=10000.0,\n        rope_scaling=None,\n        tie_word_embeddings=False,\n        moe_intermediate_size: Optional[int] = None,\n        moe_renormalize: bool = True,\n        moe_router_activation_func: str = \"sigmoid\",\n        num_experts: Optional[int] = None,\n        num_experts_per_token: Optional[int] = None,\n        num_shared_experts: int = 0,\n        routed_scaling_factor: float = 1.0,\n        first_k_dense_replace: int = 0,\n        moe_layer_freq: int = 1,\n        use_grouped_topk: bool = True,\n        num_expert_group: int = 1,\n        topk_group: int = 1,\n        q_lora_rank: Optional[int] = None,\n        kv_lora_rank: Optional[int] = None,\n        qk_nope_head_dim: Optional[int] = None,\n        qk_rope_head_dim: Optional[int] = None,\n        v_head_dim: Optional[int] = None,\n        mla_use_nope: Optional[bool] = False,\n        mla_use_output_gate: Optional[bool] = False,\n        num_nextn_predict_layers: int = 0,\n        linear_attn_config: Optional[dict] = None,\n        dsa_config: Optional[dict] = None,\n        attn_res_block_size: Optional[int] = None,\n        latent_moe_use_norm: bool = False,\n        activation_situ_beta: Optional[float] = None,\n        activation_situ_linear_beta: Optional[float] = None,\n        max_position_embeddings: int = 4096,\n        routed_expert_hidden_size: Optional[int] = None,\n        topk_method: str = \"noaux_tc\",\n        **kwargs,\n    ):\n        self.model_type = model_type\n        self.vocab_size = vocab_size\n        self.hidden_size = hidden_size\n        self.head_dim = (head_dim if head_dim is not None else hidden_size //\n                         num_attention_heads)\n        self.intermediate_size = intermediate_size\n        self.num_hidden_layers = num_hidden_layers\n        self.num_attention_heads = num_attention_heads\n\n        # for backward compatibility\n        if num_key_value_heads is None:\n            num_key_value_heads = num_attention_heads\n\n        self.num_key_value_heads = num_key_value_heads\n        self.hidden_act = hidden_act\n        self.initializer_range = initializer_range\n        self.rms_norm_eps = rms_norm_eps\n        self.use_cache = use_cache\n        self.rope_theta = rope_theta\n        self.rope_scaling = rope_scaling\n\n        self.q_lora_rank = q_lora_rank\n        self.kv_lora_rank = kv_lora_rank\n        self.qk_nope_head_dim = qk_nope_head_dim\n        self.qk_rope_head_dim = qk_rope_head_dim\n        self.v_head_dim = v_head_dim\n        self.mla_use_nope = mla_use_nope\n        self.mla_use_output_gate = mla_use_output_gate\n        # moe config\n        self.num_experts = num_experts\n        self.num_experts_per_token = num_experts_per_token\n        self.moe_renormalize = moe_renormalize\n        self.num_shared_experts = num_shared_experts\n        self.routed_scaling_factor = routed_scaling_factor\n        self.moe_router_activation_func = moe_router_activation_func\n        assert self.moe_router_activation_func in (\"softmax\", \"sigmoid\")\n        self.moe_intermediate_size = moe_intermediate_size\n        self.first_k_dense_replace = first_k_dense_replace\n        self.moe_layer_freq = moe_layer_freq\n        self.use_grouped_topk = use_grouped_topk\n        self.num_expert_group = num_expert_group\n        self.topk_group = topk_group\n        self.num_nextn_predict_layers = num_nextn_predict_layers\n\n        self.attn_res_block_size = attn_res_block_size\n        self.latent_moe_use_norm = latent_moe_use_norm\n        self.activation_situ_beta = activation_situ_beta\n        self.activation_situ_linear_beta = activation_situ_linear_beta\n        self.max_position_embeddings = max_position_embeddings\n        self.routed_expert_hidden_size = routed_expert_hidden_size\n        self.topk_method = topk_method\n\n        if linear_attn_config is not None:\n            assert linear_attn_config[\"kda_layers\"] is not None\n            assert linear_attn_config[\"full_attn_layers\"] is not None\n        self.linear_attn_config = linear_attn_config\n        # k31(KDA + DSA 混合):DSA 参数以嵌套子结构随包导出\n        self.dsa_config = dsa_config\n\n        super().__init__(\n            pad_token_id=pad_token_id,\n            bos_token_id=bos_token_id,\n            eos_token_id=eos_token_id,\n            tie_word_embeddings=tie_word_embeddings,\n            **kwargs,\n        )\n\n    @property\n    def is_mla(self):\n        return (self.q_lora_rank is not None or self.kv_lora_rank is not None\n                or self.qk_nope_head_dim is not None\n                or self.qk_rope_head_dim is not None\n                or self.v_head_dim is not None or self.mla_use_nope is True)\n\n    @property\n    def is_moe(self):\n        return self.num_experts is not None\n\n    @property\n    def is_linear_attn(self) -> bool:\n        return not (self.linear_attn_config is None or\n                    (isinstance(self.linear_attn_config, dict)\n                     and self.linear_attn_config[\"kda_layers\"] is not None\n                     and len(self.linear_attn_config[\"kda_layers\"]) == 0))\n\n    def is_kda_layer(self, layer_idx: int):\n        return (self.linear_attn_config is not None\n                and (layer_idx + 1) in self.linear_attn_config[\"kda_layers\"])\n\n\nclass KimiK3VisionConfig(PretrainedConfig):\n\n    def __init__(\n            self,\n            patch_size: int = 14,\n            init_pos_emb_height: int = 64,\n            init_pos_emb_width: int = 64,\n            init_pos_emb_time: int = 4,\n            pos_emb_type: str = 'divided_fixed',\n            vt_num_attention_heads: int = 12,\n            vt_num_hidden_layers: int = 27,\n            vt_hidden_size: int = 1024,\n            vt_intermediate_size: int = 4096,\n            merge_kernel_size: tuple = (2, 2),\n            merge_type: str = 'sd2_tpool',\n            _attn_implementation: str = 'flash_attention_2',\n            # MM Projector parameters\n            mm_projector_type: str = 'patchmergerv2',\n            mm_hidden_size: int | None = None,\n            projector_hidden_act: str = \"gelu\",\n            projector_ln_eps: float = 1e-5,\n            # vision tower parameters\n            qkv_hidden_size: int = 1536,\n            norm_type: str = 'rmsnorm',\n            attn_bias: bool = False,\n            patch_embed_proj_bias: bool = False,\n            mlp_type: str = 'mlp2',\n            linear_bias: bool = False,\n            activation_func: str = 'gelu_pytorch_tanh',\n            pos_emb_interpolation_mode: str = 'bilinear',\n            # Other parameters\n            ignore_index: int = -100,\n            media_placeholder_token_id: int = 163605,\n            pad_token_id: int = 0,\n            text_hidden_size=7168,\n            **kwargs):\n\n        self.patch_size = patch_size\n        self.init_pos_emb_height = init_pos_emb_height\n        self.init_pos_emb_width = init_pos_emb_width\n        self.init_pos_emb_time = init_pos_emb_time\n        self.pos_emb_type = pos_emb_type\n        self.vt_num_attention_heads = vt_num_attention_heads\n        self.vt_num_hidden_layers = vt_num_hidden_layers\n        self.vt_hidden_size = vt_hidden_size\n        self.vt_intermediate_size = vt_intermediate_size\n        self.merge_kernel_size = merge_kernel_size\n        self.merge_type = merge_type\n        self._attn_implementation = _attn_implementation\n\n        # MM Projector config\n        self.mm_projector_type = mm_projector_type\n        self.mm_hidden_size = mm_hidden_size if mm_hidden_size is not None else vt_hidden_size\n        self.projector_hidden_act = projector_hidden_act\n        self.projector_ln_eps = projector_ln_eps\n        self.text_hidden_size = text_hidden_size\n\n        # vision tower parameters\n        self.qkv_hidden_size = qkv_hidden_size\n        self.norm_type = norm_type\n        self.attn_bias = attn_bias\n        self.patch_embed_proj_bias = patch_embed_proj_bias\n        self.mlp_type = mlp_type\n        self.linear_bias = linear_bias\n        self.activation_func = activation_func\n        self.pos_emb_interpolation_mode = pos_emb_interpolation_mode\n\n        super().__init__(**kwargs)\n\n\nclass KimiK3Config(PretrainedConfig):\n    \"\"\"Kimi-K3 model configuration.\n\n    Args:\n        text_config (dict | KimiLinearConfig): Configuration for the text model.\n        \n        Vision Tower Parameters (from MoonViT3dConfig):\n            patch_size (int): Patch size for vision tower.\n            init_pos_emb_height (int): Initial position embedding height.\n            init_pos_emb_width (int): Initial position embedding width.\n            init_pos_emb_time (int): Initial position embedding time dimension.\n            pos_emb_type (str): Type of position embedding.\n            vt_num_attention_heads (int): Number of attention heads in vision tower.\n            vt_num_hidden_layers (int): Number of hidden layers in vision tower.\n            vt_hidden_size (int): Hidden size of vision tower.\n            vt_intermediate_size (int): Intermediate size in vision tower FFN.\n            merge_kernel_size (tuple): Kernel size for patch merging.\n            merge_type (str): Type of merge operation.\n            _attn_implementation (str): Attention implementation type.\n        \n        MM Projector Parameters (from MultiModalProjectorConfig):\n            mm_projector_type (str): Type of multimodal projector.\n            mm_hidden_size (int): Hidden size from vision tower (should match vt_hidden_size).\n            projector_hidden_act (str): Activation function for projector.\n            projector_ln_eps (float): Layer norm epsilon for projector.\n        \n        Other Parameters:\n            ignore_index (int): The ignore index for the loss function.\n            media_placeholder_token_id (int): The token ID to use for media placeholders.\n            pad_token_id (int): The token ID to use for padding.\n    \"\"\"\n\n    model_type = \"kimi_k31\"\n\n    def __init__(\n        self,\n        text_config: dict | KimiLinearConfig = None,\n        vision_config: dict | KimiK3VisionConfig = None,\n        # Other parameters\n        ignore_index: int = -100,\n        media_placeholder_token_id: int = 163605,\n        pad_token_id: int = 0,\n        **kwargs,\n    ):\n        if isinstance(text_config, dict):\n            text_config = KimiLinearConfig(**text_config)\n        if isinstance(vision_config, dict):\n            vision_config = KimiK3VisionConfig(**vision_config)\n        self.text_config = text_config\n        self.vision_config = vision_config\n        # Other config\n        self.ignore_index = ignore_index\n        self.media_placeholder_token_id = media_placeholder_token_id\n        if getattr(self.text_config, \"quantization_config\", None) is not None:\n            self.quantization_config = self.text_config.quantization_config\n\n        super().__init__(pad_token_id=pad_token_id, **kwargs)\n"
+      }
+    ],
+    "paths": [
+      "hf-cache/moonshotai/Kimi-K3.1-pro/configuration_kimi_k3.py"
+    ],
+    "source": "hf_modeling_files"
+  },
+  "schema_version": 4
+}

@@ -1,0 +1,124 @@
+# Gated DSA — NoPE MLA (Q-LoRA + KV-LoRA) + a rope-free DSA lightning indexer
+# + a sigmoid per-channel output gate. Kimi-K3.1 full-attention layers.
+#
+# Kimi-K3.1 replaces Kimi-K3's Gated-MLA layers (`mla_output_gate_attention`)
+# with "Gated DeepSeek Sparse Attention" (model card: "we replace the
+# full-attention Gated MLA layers with Gated DSA layers"). The checkpoint
+# holds exactly K3's Gated-MLA tensors (q_a/q_b/kv_a/kv_b/o_proj, g_proj,
+# q_a/kv_a layernorms) plus a DSA indexer (`indexer.wq_b`, `indexer.wk`,
+# `indexer.k_norm` LayerNorm weight+bias, `indexer.weights_proj`).
+#
+# Differences from the library neighbours, none reachable by a binding:
+#   - `mla_dsa_attention` (DSv3.2 / GLM-5): rotates q_pe / k_pe on the main
+#     path and the first d_qk_rope channels of every indexer head/key. Here
+#     `text_config.mla_use_nope = true` (no rotation on the main path, as in
+#     Kimi-K3's gated MLA) and `dsa_config.index_rope_dim = 0` (no rotation in
+#     the indexer); it also has no output gate.
+#   - `mla_dsa_gated_sink_attention` (Hy4): carries per-head learnable sinks
+#     (an extra stored tensor) and a tail-RoPE indexer.
+#   - `mla_output_gate_attention` (Kimi-K3): dense softmax, no indexer.
+#
+# NoPE: the d_qk_rope-wide decoupled lanes still exist (kv_a_proj_with_mqa is
+# [d_kv_lora + d_qk_rope, d_model] = [576, 7168]; q_b_proj is
+# n_heads·(d_qk_nope + d_qk_rope) = 18432 rows) — the cache stores the k_pe
+# lane and the score contracts over it — but nothing rotates it.
+#
+# Ordinary-prefill forward (no Kimi-K3.1 modeling file ships with this run;
+# the dense attention is `mla_output_gate_attention`, with the DSA indexer of
+# `mla_dsa_attention` at index_rope_dim = 0):
+#   q_resid = q_a_layernorm(q_a_proj(x));  q = q_b_proj(q_resid)
+#   latent  = kv_a_layernorm(kv_a_proj_with_mqa(x)[:d_kv_lora]); k_pe = ...[d_kv_lora:]
+#   k_nope, v = split(kv_b_proj(latent))
+#   iq_hat = fp8_quant(wq_b(q_resid));  ik = k_norm(wk(x))  # the key insert into the indexer cache for later decode steps
+#   # the fused indexer op receives `dense_mha_metadata_layer_name` for this
+#   # layer and, on dense-MHA prefill rows, skips the logits+top-k scoring
+#   # entirely (dsa.py:218 "Set by KimiK3DSAAttention to skip scoring
+#   # dense-MHA prefills."); no indexer_logits / dsa_topk_mask node is built here.
+#   o = dense_mha(q, [k_nope, k_pe], v)
+#   out = o_proj(o · sigmoid(g_proj(x)))
+# Decode selects the sparse absorbed variant below.
+#
+# Required dims: d_model, n_heads, d_qk_nope, d_qk_rope, d_v_head, d_kv_lora,
+#   d_q_lora, n_topk_keys (index_topk), n_indexer_heads (index_num_heads),
+#   d_indexer_head (index_head_dim).
+
+role: attention
+description: "NoPE MLA (Q-LoRA + KV-LoRA, unrotated decoupled k_pe lane) + rope-free DSA lightning indexer (top-K KV positions) + sigmoid per-channel output gate g_proj. Kimi-K3.1 Gated DSA layers."
+attn_variant: DSA
+cache:
+  family: MLA
+  entries:
+    - { node: kv_a_layernorm, kind: latent }
+    - { node: k_pe_slice, kind: rope_key, dtype: BF16 }
+    # index_rope_dim = 0: the cached indexer key is the LayerNorm output itself.
+    - { node: indexer.k_norm, kind: index_key }
+decode_variant: mla_nope_dsa_output_gate_attention_absorbed
+# Ordinary prefill is dense MHA, and the fused indexer op is told this layer's
+# prefill is dense MHA (dsa.py:685-686 `indexer.dense_mha_metadata_layer_name
+# = self.mla_attn.mla_attn.layer_name`), so it SKIPS the logits+top-k scoring
+# on those rows and leaves them sentinel-filled (dsa.py:218 "Set by
+# KimiK3DSAAttention to skip scoring dense-MHA prefills."). No
+# indexer_logits / dsa_topk_mask node — and no `dsa_topk` stream — is built on
+# this prefill graph; only decode runs the real scoring, in the absorbed form.
+variant_phases: [decode]
+
+graph:
+  # --- MLA Q / KV path, NoPE ---
+  q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  q_a_layernorm:      { op: rmsnorm, in: q_a_proj, dim: d_q_lora, weight_axes: [{ replicated: true }] }
+  q_b_proj:           { op: linear, in: q_a_layernorm, dims: { in: d_q_lora, out: "n_heads * (d_qk_nope + d_qk_rope)" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  q_split_heads:      { op: head_split, in: q_b_proj, dims: { n_heads: n_heads, d_head: "d_qk_nope + d_qk_rope" } }
+  kv_a_proj_with_mqa: { op: linear, in: x, dims: { in: d_model, out: "d_kv_lora + d_qk_rope" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  kv_latent_slice:    { op: slice, in: kv_a_proj_with_mqa, dims: { in: "d_kv_lora + d_qk_rope", out: d_kv_lora, start: "0" } }
+  k_pe_slice:         { op: slice, in: kv_a_proj_with_mqa, dims: { in: "d_kv_lora + d_qk_rope", out: d_qk_rope, start: d_kv_lora } }
+  kv_a_layernorm:     { op: rmsnorm, in: kv_latent_slice, dim: d_kv_lora, weight_axes: [{ replicated: true }] }
+  # Dense prefill decompresses every cached latent row and reads every cached
+  # decoupled key, exactly as the library's dense gated-MLA graph does.
+  kv_latent_read:     { op: kv_cache_view, in: kv_a_layernorm, dims: { compress_ratio: "1" } }
+  kv_b_proj:          { op: linear, in: kv_latent_read, dims: { in: d_kv_lora, out: "n_heads * (d_qk_nope + d_v_head)" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  kv_split_heads:     { op: head_split, in: kv_b_proj, dims: { n_heads: n_heads, d_head: "d_qk_nope + d_v_head" } }
+  k_nope_slice:       { op: slice, in: kv_split_heads, dims: { in: "d_qk_nope + d_v_head", out: d_qk_nope, start: "0" } }
+  value_slice:        { op: slice, in: kv_split_heads, dims: { in: "d_qk_nope + d_v_head", out: d_v_head, start: d_qk_nope } }
+  # k_pe is one head shared by all query heads; unrotated (mla_use_nope).
+  k_pe_read:          { op: kv_cache_view, in: k_pe_slice, dims: { compress_ratio: "1" } }
+  k_pe_split:         { op: head_broadcast, in: k_pe_read, dims: { n_heads: n_heads } }
+  k_split_heads:      { op: concat, in: [k_nope_slice, k_pe_split], dims: { in_a: d_qk_nope, in_b: d_qk_rope, out: "d_qk_nope + d_qk_rope" } }
+
+  # --- DSA lightning indexer, no rope (dsa_config.index_rope_dim = 0) ---
+  # Replicated on every rank, as in the library DSA components.
+  indexer.weights_proj: { op: linear, role: attention_indexer, in: x, dims: { in: d_model, out: n_indexer_heads }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  indexer.wk:           { op: linear, in: x, dims: { in: d_model, out: d_indexer_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  # dsa_config.index_k_norm_type = layernorm: weight and bias stored.
+  indexer.k_norm:       { op: layernorm, in: indexer.wk, dim: d_indexer_head, weight_axes: [{ replicated: true }] }
+  # Every prefill row still inserts its normed key into the indexer's KV
+  # cache for later decode steps to score against (dsa.py `_fused_k_insert` /
+  # `_index_k_insert`); this zero-cost view node is the cache's read-back
+  # law (full, per position) so CP context-parallel analysis of the write can
+  # anchor an exit exchange on it, even though this dense-MHA prefill graph
+  # itself performs no scoring over it (see the indexer note below).
+  indexer.k_read:       { op: kv_cache_view, in: indexer.k_norm, dims: { compress_ratio: "1" } }
+  # Serving quantizes each query head and folds the same dynamic scale into
+  # its weight (vllm/models/kimi_k3/nvidia/dsa.py:381-390). In the dequantized
+  # graph those scale factors cancel, so the logits read the projected query
+  # and statically scaled weights directly.
+  # wq_b, weights_proj and wk/k_norm above still run their projections every
+  # forward (the python wq_index/wkv_index calls are unconditional); what the
+  # fused indexer op skips on this dense-MHA prefill path is the logits +
+  # top-k scoring itself, so no indexer_logits / dsa_topk_mask node is built
+  # here — see the `decode_variant` / `variant_phases` note above.
+  indexer.wq_b:         { op: linear, in: q_a_layernorm, dims: { in: d_q_lora, out: "n_indexer_heads * d_indexer_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  indexer.q_split_heads: { op: head_split, in: indexer.wq_b, dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }
+  indexer.weights_scaled: { op: scale_const, in: indexer.weights_proj, dims: { in: n_indexer_heads }, formula: "w = weights_proj(x) · d_indexer_head^-0.5 · n_indexer_heads^-0.5" }
+
+  # --- Ordinary prefill: dense MHA ---
+  qk_score:      { op: attention_score, in: [q_split_heads, k_split_heads], dims: { n_heads: n_heads, d_head: "d_qk_nope + d_qk_rope" } }
+  softmax:       { op: softmax, in: qk_score, dims: { n_heads: n_heads } }
+  attn_apply:    { op: attention_apply, in: [softmax, value_slice], dims: { n_heads: n_heads, d_head: d_v_head } }
+  o_merge_heads: { op: head_merge, in: attn_apply, dims: { n_heads: n_heads, d_head: d_v_head } }
+
+  # --- Sigmoid output gate (mla_use_output_gate), from the block input ---
+  g_proj:        { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_v_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  g_act:         { op: sigmoid, in: g_proj, dim: "n_heads * d_v_head" }
+  o_gated:       { op: mul, in: [o_merge_heads, g_act], dim: "n_heads * d_v_head" }
+  o_proj:        { op: linear, in: o_gated, dims: { in: "n_heads * d_v_head", out: d_model }, weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }] }
+outputs: [o_proj]
