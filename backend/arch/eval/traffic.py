@@ -3725,7 +3725,7 @@ def _reaches_read_topk(program: Any, node: Any) -> bool:
                 or "read_topk" in (current.dims_raw or {}):
             return True
         for ref in current.inputs_obj or ():
-            source = getattr(ref, "src", None)
+            source = ref.src
             if source is not None:
                 stack.append(source)
     return False

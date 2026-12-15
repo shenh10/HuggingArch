@@ -1754,7 +1754,8 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
 
     def _gap(reader: Identified, index: int, producer: Identified,
              rows: Any, fresh: Any,
-             seeds: FrozenSet[int] = frozenset()) -> Optional[ContextSpanGap]:
+             seeds: FrozenSet[int] = frozenset(), *,
+             co_positional: bool = False) -> Optional[ContextSpanGap]:
         if rows is None:
             return None
         # Seeds in one branch are co-positional feature parts of the SAME
@@ -1764,11 +1765,14 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
         # which is also the available-row answer for those shared positions.
         if not seeds:
             covered: Any = 0
+        elif not co_positional:
+            covered = sum(laws.get(seed, 0) for seed in seeds)
         else:
+            # Feature parts of one row describe the same positions.
             ordered = [laws.get(seed, 0) for seed in sorted(seeds)]
             covered = ordered[0]
             for other in ordered[1:]:
-                covered = where(sp.Lt, (other, covered), other, covered)
+                covered = where(sp.Gt, (other, covered), other, covered)
         fresh_rows = value_of(fresh) if fresh is not None else 0
         cached_rows = value_of(covered)
         # Fresh and cached rows cover different positions: a chunked-prefill
@@ -1870,7 +1874,8 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
                 found.rows if found is not None and found.rows is not None
                 else rows,
                 producer_fresh_rows(producer, analysis.shapes),
-                found.seeds if found is not None else frozenset()))
+                found.seeds if found is not None else frozenset(),
+                co_positional=(found is not None and not found.disjoint)))
     return tuple(gap for gap in out if gap is not None)
 
 
