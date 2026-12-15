@@ -1541,6 +1541,10 @@ def derive(analysis: Any, *,
     # writes its own output on the rest.
     launches = _RunLaunches(edges, effective_rewrite, program)
     context_srcs = _context_sources(edges)
+    # A reader that bounds the rows it gathers of a borrowed cache states its
+    # own law at that bound, beside the cache owner's law.
+    gathered_caps = _gathered_read_caps(
+        analysis, context_srcs, edges, cache_layer)
 
     # The declared cache nodes. A reader's ref names that child
     # (`v_split_heads`), so the walk stops on the same uid the ledger
@@ -1802,7 +1806,8 @@ def derive(analysis: Any, *,
                                 shapes=shapes)
     _settle_cache_reads(out, reads_cache, cache_laws, state_carriers,
                         rows_of=launches.rows_of,
-                        gathered_laws=gathered_laws, gatherers=gatherers)
+                        gathered_laws=gathered_laws, gatherers=gatherers,
+                        gathered_caps=gathered_caps)
     _settle_state_writes(out, _state_writes(analysis, cache_layer=cache_layer),
                          rows_of=launches.rows_of)
 
@@ -3469,6 +3474,8 @@ def _settle_cache_reads(out: Dict[int, Traffic],
                         state_carriers: FrozenSet[int], *,
                         gathered_laws: Optional[Mapping[int, Extent]] = None,
                         gatherers: Optional[Mapping[int, Extent]] = None,
+                        gathered_caps: Optional[Mapping[Tuple[int, int],
+                                                         Extent]] = None,
                         rows_of: Any = None,
                         ) -> None:
     """Bill every kernel that reads a cache its own read of it.
@@ -3536,8 +3543,13 @@ def _settle_cache_reads(out: Dict[int, Traffic],
         for uid, reads in flags.items():
             # Which law is a membership and an `is not None`, not a
             # magnitude: whether this kernel gathers is the evaluator's.
-            if gathered is not None and uid in gatherers:
-                law = gathered * gatherers[uid]
+            cap = (gathered_caps or {}).get((uid, seed))
+            if uid in gatherers and (gathered is not None
+                                     or cap is not None):
+                # A reader that bounds its own gather reads that many of the
+                # tensor's rows, at the tensor's bytes per row.
+                law = ((cap if cap is not None else gathered)
+                       * gatherers[uid])
             else:
                 law = cache_laws.get(seed)
             if law is None or same_law(law, 0):
@@ -3691,6 +3703,93 @@ def _gathered_reads(analysis: Any, *,
                 continue
             batch = cache.workload_dim(analysis, "B")
             out[tensor.node] = out.get(tensor.node, 0) + read * batch
+    return out
+
+
+def _reaches_read_topk(program: Any, node: Any) -> bool:
+    """Whether a KV law node reaches a bounded `kv_cache_view`.
+
+    The law a feature part carries may name the view itself, or a logical
+    feature join built from bounded views.  In the latter case the join owns
+    the row law while the bound still comes from its operands, so walk the
+    join's direct inputs rather than guessing from the op name.
+    """
+    seen: set = set()
+    stack = [node]
+    while stack:
+        current = stack.pop()
+        if current is None or current.uid in seen:
+            continue
+        seen.add(current.uid)
+        if "read_topk" in (current.dims or {}) \
+                or "read_topk" in (current.dims_raw or {}):
+            return True
+        for ref in current.inputs_obj or ():
+            source = getattr(ref, "src", None)
+            if source is not None:
+                stack.append(source)
+    return False
+
+
+def _gathered_read_caps(analysis: Any, context_srcs: Mapping[int, Any],
+                        edges: Any, cache_layer: Layer[Any]
+                        ) -> Dict[Tuple[int, int], Extent]:
+    """A reader's own gathered law, where it bounds the rows it gathers.
+
+    `CachedTensor.gathered_bytes()` is the cache owner's answer.  A borrower
+    may gather a different number of rows of the same cache: Hy4's DFly draft
+    attention reads a target MLA cache through a `kv_cache_view` whose
+    `read_topk` is `target_index_topk + local_window`, wider than the
+    target's own top-k when the local window is non-zero.  The reader's law
+    is the pairs stated by its bounded view (or a logical feature join of
+    such views), priced at the cache tensor's bytes per row.
+
+    Keyed `(reader uid, seed uid)`; absent where the reader reaches the seed
+    through no bounded view, so the cache's own law stands.
+    """
+    out: Dict[Tuple[int, int], Extent] = {}
+    program = analysis.program
+    by_seed: Dict[int, Any] = {
+        tensor.node: tensor
+        for entry in cache_layer.values.values()
+        for tensor in entry.tensors
+    }
+    batch = cache.workload_dim(analysis, "B")
+    for reader in program.nodes():
+        if reader.children or not edges.covers(reader):
+            continue
+        shape = analysis.shapes.get(reader.uid)
+        if shape is None:
+            continue
+        for index, _refs in enumerate(shape.ins):
+            source = edges.source(reader, index)
+            if source is None:
+                continue
+            covered = cache.covered_context_source(
+                source, context_srcs, edges)
+            found = (context_srcs.get(covered.uid)
+                     if covered is not None else None)
+            if found is None:
+                continue
+            for branch in found.branches:
+                for part in branch.parts:
+                    if part.seed is None:
+                        continue
+                    law_node = part.law_node or branch.law_node
+                    if law_node is None:
+                        continue
+                    if not _reaches_read_topk(
+                            program, program.by_uid(law_node)):
+                        continue
+                    length = analysis.kv_lengths.get(law_node)
+                    if length is None or length.pairs is None:
+                        continue
+                    tensor = by_seed.get(part.seed)
+                    if tensor is None:
+                        continue
+                    out[(reader.uid, part.seed)] = (
+                        tensor.position_bytes * length.pairs
+                        / tensor.positions_over * batch)
     return out
 
 

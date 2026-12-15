@@ -3701,9 +3701,15 @@ def _view_read(d: Dict[str, Any]) -> Any:
 def _view_pairs(d: Dict[str, Any]) -> Any:
     """The pairs a reader of the pooled cache scores: the query whose context
     is `c` tokens sees its `⌊c / compress_ratio⌋` complete blocks, at most
-    `read_topk` of them where the read is bounded (`_selected_pairs`)."""
+    `read_topk` of them where the read is bounded (`_selected_pairs`).
+
+    `compress_ratio` is optional on this generic whole-cache view: an
+    uncompressed MLA/GQA stream pools nothing, so its positions are one row
+    each.  The ratio is still authoritative when a compressed stream states
+    it; a missing ratio means 1:1, not a missing law.
+    """
     return _selected_pairs(d, cap=d.get("read_topk"),
-                           ratio=d["compress_ratio"])
+                           ratio=d.get("compress_ratio", 1))
 
 
 register_op(OpSpec("kv_cache_view",

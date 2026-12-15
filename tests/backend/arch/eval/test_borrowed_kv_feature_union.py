@@ -7,9 +7,13 @@ import tempfile
 from functools import reduce
 from pathlib import Path
 
+import pytest
+
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.arch.eval import cache as cache_mod
+from backend.arch.eval import traffic as traffic_mod
 from backend.arch.eval.cache import (
     borrowed_by_call, context_span_gaps, derive as derive_cache,
 )
@@ -17,6 +21,7 @@ from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
 from backend.arch.eval.traffic import Traffic, derive as derive_traffic
 from backend.arch.eval.transforms import Deployment
+from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.eval.fusion import Framework
@@ -25,6 +30,7 @@ from backend.inference.framework_bindings import (
 )
 from backend.inference.fusion_plans import FUSION_SCHEMES
 from backend.inference.gpu_specs import get_gpu
+from backend.inference.step_eval import evaluate_step
 from backend.arch.validate._type_contracts import check_field_contracts
 
 
@@ -39,6 +45,7 @@ dim_symbols:
     kind: whole
     group: mtp_speculative
     meaning: always-attended history rows before the live draft block
+    config: dfly_context_local_window
 dims:
   d_model: config.hidden_size
   n_vocab: config.vocab_size
@@ -54,7 +61,7 @@ dims:
   n_indexer_heads: "2"
   d_indexer_head: "16"
   n_verify: "7"
-  n_dfly_local_window: "0"
+  n_dfly_local_window: config.dfly_context_local_window ?? "0"
 blocks:
   target_blk:
     graph:
@@ -223,6 +230,241 @@ def _read_traffic(analysis):
         if part.node.uid in layer.values
     )
     return int(total.act_reads) + int(total.kv_reads)
+
+
+def _analysis(*, local_window: int = 0, cache_len: int = 8,
+              input_tokens: int = 7, s_verify: int = 7,
+              spec: str = SPEC):
+    resolved = _resolve_spec(
+        spec, {**CONFIG, "dfly_context_local_window": local_window})
+    return (
+        Deployment(Program.of(resolved))
+        .at(batch=1, input_tokens=input_tokens, s_verify=s_verify)
+        .during("decode", cache_len=cache_len)
+        .analyze()
+    )
+
+
+def test_whole_target_and_borrowed_draft_partition_kv_storage():
+    """The target's whole cache is the one fact; a borrowed draft owns none."""
+    analysis = _decode_analysis()
+    derived = derive_cache(analysis)
+    owned = cache_mod.owned_by_call(analysis)
+    borrowed = cache_mod.borrowed_by_call(analysis)
+    target_calls = [
+        node for node in analysis.program.language_nodes()
+        if node.op == "mla_dsa_gated_sink_attention"
+    ]
+    draft_calls = [
+        node for node in analysis.program.language_nodes()
+        if node.op == "mla_dsa_gated_sink_borrowed_kv_attention"
+    ]
+    assert target_calls and draft_calls
+    for call in target_calls:
+        assert call.uid in derived.values
+        assert int(derived.values[call.uid].bytes_at(8, read=False)) > 0
+        assert {ref.tensor for ref in owned[call]} >= {
+            "kv_a_layernorm", "k_pe_rope"}
+        assert borrowed.get(call) is None
+    for call in draft_calls:
+        assert call.uid not in derived.values
+        assert owned.get(call) is None
+        assert {ref.tensor for ref in borrowed[call]} == {
+            "kv_a_layernorm", "k_pe_rope"}
+
+
+def test_segmented_feature_concat_merges_only_same_segments():
+    """A feature join of `[cached, live]` unions is co-positional per segment."""
+    spec = cache_mod.KVPartSpec(elements=4, inner=4, rows=1)
+
+    def branch(rows: int, seed: int | None, law: int) -> cache_mod.ContextBranch:
+        return cache_mod.ContextBranch(
+            rows=rows,
+            parts=(cache_mod.KVPartLineage(
+                part_index=0, spec=spec, producer=seed, seed=seed,
+                law_node=law),),
+        )
+
+    latent = cache_mod.ContextCoverage((
+        branch(64, 1, 11), branch(7, None, 12)), disjoint=True)
+    rope = cache_mod.ContextCoverage((
+        branch(64, 2, 13), branch(7, None, 14)), disjoint=True)
+    merged = cache_mod._join_positional([latent, rope])
+    assert merged is not None
+    assert merged.disjoint and merged.mixed
+    assert [branch.rows for branch in merged.branches] == [64, 7]
+    assert [branch.seeds for branch in merged.branches] == [
+        frozenset((1, 2)), frozenset()]
+    assert all(len(branch.parts) == 2 for branch in merged.branches)
+    assert traffic_mod._split_context(1024, merged) is not None
+
+    shifted = cache_mod.ContextCoverage((
+        branch(7, 3, 15), branch(64, None, 16)), disjoint=True)
+    with pytest.raises(ValueError, match="segment 0 disagrees on row counts"):
+        cache_mod._join_positional([latent, shifted])
+    with pytest.raises(ValueError, match="same segment count"):
+        cache_mod._join_positional([
+            latent,
+            cache_mod.ContextCoverage((branch(64, 2, 13),), disjoint=True),
+        ])
+    mixed_live = cache_mod.ContextCoverage((
+        branch(64, 1, 11), branch(7, 9, 17)), disjoint=True)
+    with pytest.raises(ValueError, match="mixes cached and live rows"):
+        cache_mod._join_positional([latent, mixed_live])
+    plain = cache_mod.ContextCoverage(
+        (branch(64, 1, 11),), disjoint=False)
+    assert cache_mod._join_positional([plain, plain]) is None
+
+
+def test_span_gaps_ask_storage_availability_not_target_read_selection():
+    """A DSA target stores more rows than its own top-k reader selects."""
+    analysis = _analysis(local_window=24, cache_len=64)
+    latent = next(
+        tensor for _ref, (_holder, _entry, tensor)
+        in cache_mod.resident(analysis).items()
+        if tensor.name == "kv_a_layernorm"
+    )
+    assert int(value_of(latent.positions(64, read=True))) == 8
+    assert int(value_of(latent.positions(64, read=False))) == 64
+    views = [
+        node for node in analysis.program.nodes()
+        if node.name in ("target_latent_view", "target_rope_view")
+    ]
+    assert views
+    assert {int(value_of(analysis.kv_lengths[view.uid].read))
+            for view in views} == {32}
+    assert context_span_gaps(analysis) == ()
+
+
+def test_reuse_index_width_rounds_up_to_128_at_hy4_scale():
+    """The physical selection buffer is padded, never the K/V row count."""
+    for s_verify, local_window, want in (
+            (1, 0, 2176), (7, 0, 2176), (7, 256, 2432)):
+        spec = REAL_HY4_SHAPE_SPEC.replace(
+            'n_verify: "7"', f'n_verify: "{s_verify}"')
+        analysis = _analysis(
+            local_window=local_window, cache_len=2048, input_tokens=64,
+            s_verify=s_verify, spec=spec)
+        widths = {
+            (int(value_of(analysis.shapes[node.uid].out[1])),
+             int(value_of(analysis.shapes[node.uid].out[-1])))
+            for node in analysis.program.nodes()
+            if node.op == "reuse_target_topk_indices"
+        }
+        assert widths == {(s_verify, want)}
+
+
+def test_a_reader_read_topk_prices_its_own_borrowed_gather():
+    """A local window makes the borrower gather more rows than the target."""
+    for local_window, rows, pairs in ((0, 8, 56), (256, 70, 469)):
+        analysis = _analysis(
+            local_window=local_window, cache_len=64, input_tokens=64)
+        views = [
+            node for node in analysis.program.nodes()
+            if node.name in ("target_latent_view", "target_rope_view")
+        ]
+        assert len(views) == 2       # the repeated stack keeps one template node
+        assert {int(value_of(analysis.kv_lengths[view.uid].read))
+                for view in views} == {rows}
+
+        edges = cache_mod.Edges(analysis)
+        caps = traffic_mod._gathered_read_caps(
+            analysis, cache_mod.context_sources(edges), edges,
+            cache_mod.derive(analysis))
+        borrowed_scores = [
+            node for node in analysis.program.nodes()
+            if node.name == "qk_score" and node.uid in {
+                reader for reader, _seed in caps
+            }
+        ]
+        assert borrowed_scores
+        for score in borrowed_scores:
+            assert sorted(
+                int(value_of(value))
+                for (reader, _seed), value in caps.items()
+                if reader == score.uid
+            ) == [pairs * 4 * 2, pairs * 8 * 2]
+
+
+def test_whole_cache_view_states_its_law_without_a_ratio():
+    """A missing `compress_ratio` is a 1:1 stream, not a missing law."""
+    law = OP_REGISTRY["kv_cache_view"].kv_pairs_per_step_fn
+    assert int(value_of(law(
+        {"s_past": 0, "s_query": 8, "s_kv": 8}))) == 36
+    assert int(value_of(law(
+        {"s_past": 0, "s_query": 8, "s_kv": 8, "read_topk": 4}))) == 26
+    assert int(value_of(law(
+        {"s_past": 0, "s_query": 8, "s_kv": 8,
+         "compress_ratio": 2}))) == 16
+    for phase in ("prefill", "decode"):
+        resolved = _resolved()
+        deployment = Deployment(Program.of(resolved)).at(
+            batch=1, input_tokens=7, s_verify=7)
+        if phase == "decode":
+            deployment = deployment.during("decode", cache_len=8)
+        analysis = deployment.analyze()
+        views = [
+            node for node in analysis.program.nodes()
+            if node.name in ("target_latent_view", "target_rope_view")
+        ]
+        assert views
+        for view in views:
+            assert "compress_ratio" not in view.dims
+            length = analysis.kv_lengths[view.uid]
+            assert length is not None and length.pairs is not None
+            assert int(value_of(length.read)) == (7 if phase == "prefill" else 8)
+
+
+@pytest.mark.parametrize("scheme", ["ulysses", "pcp"])
+def test_replicated_draft_queries_skip_ulysses_repartition(scheme):
+    """A prefill CP query cut that does not reach the draft block is local."""
+    cp_spec = SPEC.replace(
+        "  - name: dfly\n"
+        "    group: true\n"
+        "    aux_kind: speculative\n"
+        "    checkpoint: { prefix: dfly, index: local }\n"
+        "    inputs: [layers]",
+        "  - { name: dfly_block, op: slice, inputs: [layers], axis: 1,\n"
+        "      dims: { out: n_verify, start: \"0\" } }\n"
+        "  - name: dfly\n"
+        "    group: true\n"
+        "    aux_kind: speculative\n"
+        "    checkpoint: { prefix: dfly, index: local }\n"
+        "    inputs: [dfly_block]",
+    )
+    cp_spec = cp_spec.replace(
+        "      - name: draft_layers\n"
+        "        repeat: n_dfly_layers\n"
+        "        template: draft_blk\n"
+        "        inputs: [layers]",
+        "      - name: draft_layers\n"
+        "        repeat: n_dfly_layers\n"
+        "        template: draft_blk\n"
+        "        inputs: [dfly_block]",
+    )
+    resolved = _resolve_spec(
+        cp_spec.replace('n_heads: "2"', 'n_heads: "16"'),
+        {**CONFIG, "dfly_context_local_window": 0},
+    )
+    step = evaluate_step(
+        resolved, ParallelConfig(cp=8, cp_scheme=scheme),
+        phase="prefill", batch=1, input_tokens=4096,
+        output_tokens=0, s_verify=7)
+    analysis = step.analysis
+    cp_ops = [
+        collective for record in analysis.redistributes
+        for world, collective in record.collectives
+        if world == "cp"
+    ]
+    draft_ops = [
+        collective for record in analysis.redistributes
+        for world, collective in record.collectives
+        if world == "cp" and "dfly" in (
+            analysis.program.by_uid(record.node).display_path or "")
+    ]
+    if scheme == "ulysses":
+        assert "all_to_all" in cp_ops
+    assert "all_to_all" not in draft_ops
 
 
 def test_causal_step_kv_counts_the_live_triangle_not_the_rectangle():
