@@ -780,6 +780,32 @@ class BlockGraph(BaseModel):
         bindings = dict(_param_bindings or {})
         structural: set[str] = set()
 
+        def is_placeholder(value: Any) -> bool:
+            return (isinstance(value, str) and value.startswith("<")
+                    and value.endswith(">") and len(value) > 2)
+
+        def resolve_forwarded(value: Any) -> Any:
+            """Resolve `<param>` values against this component's frame.
+
+            An unresolved placeholder is returned unchanged: it is an open
+            slot, not a component name, and the caller must treat it
+            conservatively rather than asking the component namespace for
+            `"<inner>"`.
+            """
+            visited: set[str] = set()
+            while is_placeholder(value):
+                name = value[1:-1]
+                if name in visited:
+                    return value
+                visited.add(name)
+                if name in bindings:
+                    value = bindings[name]
+                elif name in (self.params or {}):
+                    value = self.params[name].default
+                else:
+                    return value
+            return value
+
         def effective_call(node: GraphNode) -> tuple[str, Optional["BlockGraph"], bool]:
             op = node.op
             if op.startswith("<") and op.endswith(">") and len(op) > 2:
@@ -791,7 +817,8 @@ class BlockGraph(BaseModel):
                     actual = bindings.get(slot)
                 if actual is None:
                     actual = self.params[slot].default
-                if isinstance(actual, str):
+                actual = resolve_forwarded(actual)
+                if isinstance(actual, str) and not is_placeholder(actual):
                     callee = None if resolve is None else resolve(actual)
                     return actual, callee, False
                 return op, None, True
@@ -847,7 +874,10 @@ class BlockGraph(BaseModel):
                     for name in names_in(value))
 
             if callee is not None and id(callee) not in seen:
-                nested_bindings = dict(node.params or {})
+                nested_bindings = {
+                    key: resolve_forwarded(value)
+                    for key, value in (node.params or {}).items()
+                }
                 for nested_name in callee.structural_dims(
                         resolve, custom_ops, seen, nested_bindings):
                     binding = node.dims.get(nested_name)

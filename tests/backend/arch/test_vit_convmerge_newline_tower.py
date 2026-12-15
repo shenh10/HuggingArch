@@ -397,6 +397,55 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
                 {"model_type": "test_runtime_param", "hidden_size": 8,
                  "vocab_size": 16})
 
+    def test_runtime_dims_cannot_hide_in_a_forwarded_component_parameter(self):
+        model = textwrap.dedent("""\
+            match: { model_type: [test_runtime_forwarded], model_id: [test_runtime_forwarded] }
+            dims:
+              d_model: config.hidden_size
+              n_vocab: config.vocab_size
+            blocks:
+              review_inner:
+                graph:
+                  layers: { op: identity, in: x, chain: depth }
+                outputs: [layers]
+              review_b:
+                params:
+                  inner: { kind: component }
+                graph:
+                  tower: { op: <inner>, in: x, dims: { depth: img_w } }
+                outputs: [tower]
+              review_a:
+                params:
+                  inner: { kind: component }
+                graph:
+                  tower: { op: review_b, in: x, params: { inner: <inner> } }
+                outputs: [tower]
+              review_top:
+                runtime_dims: [img_w]
+                graph:
+                  tower: { op: review_a, in: x,
+                           params: { inner: review_inner },
+                           dims: { img_w: img_w } }
+                outputs: [tower]
+            model_inputs:
+              input_ids: { kind: tokens }
+            model:
+              - { name: embed, op: embedding, inputs: [input_ids],
+                  boundary_role: input_embedding,
+                  dims: { n_vocab: n_vocab, d_model: d_model } }
+              - { name: top, template: review_top, inputs: [embed],
+                  dims: { img_w: img_w } }
+              - { name: head, op: linear, boundary_role: output_head,
+                  inputs: [top], dims: { in: d_model, out: n_vocab } }
+        """)
+        with pytest.raises(
+                Exception,
+                match=r"Component 'review_top'.*runtime dim\(s\) \['img_w'\]"):
+            _resolve_authored_model(
+                model, "test_runtime_forwarded",
+                {"model_type": "test_runtime_forwarded", "hidden_size": 8,
+                 "vocab_size": 16})
+
     def test_a_call_cannot_rebind_the_tower_layer_count(self):
         with pytest.raises(Exception, match=r"n_vis_layers.*runtime_dims"):
             _resolve_video_model(_video_model_rebinding(
