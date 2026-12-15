@@ -1,0 +1,501 @@
+# tencent/Hy4 (hy_v4_vl) — multimodal Hy4: the 78-layer MLA + DSA + iHC text
+# backbone of tencent/Hy4-preview (see backend/arch/models/tencent__Hy4-preview.yaml
+# for the backbone's architectural notes), plus a ViT vision tower at `vit.*`
+# and the 5-layer DFly2 speculative drafter at `model.dfly_layers.*`
+# (num_nextn_predict_layers=0 — there is no DeepSeek-style MTP stack).
+#
+# Deltas vs the text-only Hy4-preview spec:
+#
+#   1. Vision tower (vit.*, file root): Conv2d 16x16 patch embed (biased) +
+#      interpolated learned position grid [16385, 1536] + 40 pre-norm LayerNorm
+#      ViT blocks (biased MHA q/k/v/o, 16 heads x 96, non-causal per cu_seqlens
+#      chunk, no RoPE — HYV4VLVisionAttention, modeling_hy_v4_vl.py:950-1028) +
+#      PatchMerger (vit.perceive): RMSNorm -> 2x2 conv merge -> gelu -> 1x1 conv
+#      straight to the text width, one image_newline token per merged row
+#      (:904-946). Blocks are library hunyuan_vit_block (the checkpoint uses the
+#      same input_layernorm / post_attention_layernorm / mlp.dense_h_to_4h
+#      naming); the tower wrapper is draft vit_convmerge_newline_tower because
+#      library hunyuan_vl_vision_tower's merger tail (post-concat mlp,
+#      image_begin/end/sep, after_rms, 4*d_vis-wide newline) does not exist in
+#      this checkpoint and cannot be switched off there (component_reuse edge
+#      share 1.00 on the stem; the difference is the tail DAG and its widths).
+#      Videos run through the same tower (get_video_features = get_image_features,
+#      :1481-1488), modelled as a `call`.
+#
+#   2. Text RoPE is multimodal: rope_parameters carries mrope_section
+#      [12, 10, 10] with mrope_interleaved=true (HYV4VLRotaryEmbedding.forward /
+#      recomposition_frequencies, :1152-1211; 3-D position ids from
+#      get_rope_index, :1375-1476). The library components
+#      mla_dsa_gated_sink_attention{,_shared,_absorbed,_shared_absorbed} each
+#      declare a `params: { rope: { kind: component, default: rope_emb } }`
+#      slot and write every rotation as `op: <rope>`, so the multimodal form
+#      is bound at the call site (`params: { rope: mrope }`) in `components:`,
+#      in each `per_layer.map` row, and in the drafter stack's block
+#      `params:` — no draft copies of these library graphs.
+#
+#   3. DFly2 drafter (model.dfly_layers.*) replaces the preview's MTP layer.
+#      HF ignores these weights entirely (no dfly modules in modeling_hy_v4_vl.py;
+#      _keys_to_ignore_on_load_unexpected covers only mtp_layers, :796), so the
+#      drafter's forward follows vLLM (models/hy_v4/nvidia/dfly.py,
+#      dfly_speculator.py):
+#        embeddings = embed_tokens(draft ids)            # shared target table
+#        anchors += gate * eh_proj(cat[enorm(anchors), hnorm(target_hidden)])
+#                                                       # HYV4DFlyFusion, dfly.py:86-108
+#        hidden = 5 x pre_norm(MLA-shared-topk + dense SwiGLU-18432) layers
+#                                                       # HYV4DFlyModel.forward, dfly.py:308-323
+#        hidden = final_norm(hidden + residual)
+#        hidden += hidden_correction: SwiGLU over cat[hidden_norm(hidden),
+#                 embed_norm(embed(prev ids))]           # dfly.py:102-138
+#        logits via the shared lm_head                   # dfly.py:381-386
+#      Draft layers own no indexer (dfly_external_topk, dfly.py:223-230): draft
+#      layer i reuses backbone layer config.dfly_target_index_layer[i] =
+#      61+4i's top-K selection and config.dfly_target_kv_layers[i]'s latent +
+#      RoPE-key cache (dfly_target_reuse.py:93-171), both expressed as
+#      cross-stack `reads_from` maps over those config lists. The generic
+#      library component `mla_dsa_gated_sink_borrowed_kv_attention` owns no
+#      persistent KV slots; the target layers remain the sole cache owners.
+#      confidence_head.proj is stored but read by no forward (vLLM drops it on
+#      load: dfly.py:345,430-436).
+#
+# Additional config-coverage notes:
+#   mlp_layer_types / layer_types  — live under text_config; mlp_layer_types
+#                            drives the dense/full/shared generators below,
+#                            while layer_types is uniformly
+#                            "deepseek_sparse_attention" and needs no generator.
+#   vision_config.perceive_pre_norm / perceive_post_norm / remove_prenorm /
+#     vision_full_attention / learnable_mlp_pooling_size / cat_extra_token /
+#     spatial_patch_size / anyres_vit_max_image_size / resize_resolution /
+#     video_* — not read by HYV4VLVisionModel/Block/Merger forward paths;
+#     legacy processor-side fields.
+#   enable_lm_head_fp32    — lm_head runs in fp32 (vllm/models/hy_v4/nvidia/
+#                            model.py:708-718) but the checkpoint stores it BF16; a compute
+#                            cast only.
+#   dfly_mtp_fusion="slot0" / dfly_attn_causal /
+#     dfly_enable_hidden_correction / dfly_target_index_topk — vLLM
+#     speculator scheduling constants, not graph structure. The drafter always
+#     builds mtp_fusion and hidden_correction (dfly.py:267-272).
+#   dfly_block_size=7 — not bound: the runtime verify width is engine-supplied
+#     `n_verify`; the step count is `n_verify - 1`.
+#   dfly_context_local_window=null — read as zero (`n_dfly_local_window`).
+#   rope_parameters.rope_type="default" — plain theta, no yarn mscale
+#                            (yarn_apply_mscale passes scaling through,
+#                            modeling_hy_v4_vl.py:1152-1211); attention scale is
+#                            qk_head_dim^-0.5 (:321).
+#   gating_type="elementwise" — the sigmoid output gate is per-channel
+#                            (gate_projection_size = v_head_dim, :325-326).
+#
+# Weights are pure BF16 except the F32 tensors the Hy4-preview spec already
+# enumerates (iHC parameters, backbone e_score_correction_bias, backbone
+# learnable_sink_param); the overrides are anchored at `model.layers.` /
+# `model.hc_head.` and so do not touch the BF16 dfly sinks.
+
+match:
+  model_type: [hy_v4_vl]
+  model_id: [tencent/Hy4]
+
+components:
+  attention: mla_dsa_gated_sink_attention
+  ffn_dense: swiglu_ffn
+  ffn_moe: moe_ffn_gate_routing_bias_packed_clamped
+  norm: rmsnorm
+  block: hc_independent_pre_norm_block
+
+dims:
+  d_model:    config.hidden_size
+  n_heads:    config.num_attention_heads
+  d_qk_nope:    config.qk_nope_head_dim
+  d_qk_rope:    config.qk_rope_head_dim
+  d_v_head:   config.v_head_dim ?? d_qk_nope
+  d_kv_lora:    config.kv_lora_rank
+  d_q_lora:   config.q_lora_rank
+  n_indexer_heads:   config.index_n_heads ?? "0"
+  d_indexer_head:   config.index_head_dim ?? "0"
+  n_topk_keys:   config.index_topk ?? "0"
+  d_ffn:    config.intermediate_size
+  d_ffn_expert:   config.moe_intermediate_size
+  n_vocab:    config.vocab_size
+  n_layers:    config.num_hidden_layers
+  n_experts:    config.n_routed_experts
+  n_experts_active:    config.num_experts_per_tok
+  n_expert_groups:    config.n_group
+  n_groups_active:    config.topk_group
+  n_shared_experts:   config.n_shared_experts ?? "0"
+  n_hidden_copies:   config.hc_mult ?? "4"
+  # Routed-expert SwiGLU clamp (HYV4Experts.forward:597-602); read by
+  # moe_ffn_gate_routing_bias_packed_clamped's clamp/clamp_max nodes.
+  clamp_limit: config.swiglu_limit
+  s_max: config.max_position_embeddings
+  # vision tower
+  d_vis_model:     config.vision_config.hidden_size
+  n_vis_heads:     config.vision_config.num_attention_heads
+  d_vis_head:      "d_vis_model // n_vis_heads"
+  d_vis_ffn:       config.vision_config.intermediate_size
+  n_vis_layers:    config.vision_config.num_hidden_layers
+  n_vis_channels:  config.vision_config.num_channels
+  s_patch:         config.vision_config.patch_size
+  n_spatial_merge: config.vision_config.spatial_merge_size
+  # num_positions = (max_image_size // patch_size) ** 2 + 1 (CLS slot + patch
+  # grid); modeling_hy_v4_vl.py:863-865. With max_image_size=2048,
+  # patch_size=16: 128**2 + 1 = 16385, matching the stored
+  # vit.embeddings.position_embedding.weight row count.
+  s_vis_max_image: config.vision_config.max_image_size
+  n_vis_pos_slots: "(s_vis_max_image // s_patch) * (s_vis_max_image // s_patch) + 1"
+  # The merged patch grid's two axes (s_vis_merge_rows / s_vis_merge_cols) are
+  # bound at the merger's own nodes, from the image's processed sides, which
+  # only a node's frame gives a value.
+  # DFly2 drafter (config.dfly_*; 5 layers in this checkpoint)
+  n_dfly_layers: config.dfly_num_hidden_layers ?? "0"
+  # The target-history rows beside the reused top-k selection. The config
+  # stores null here, which is the source's `or 0`.
+  n_dfly_local_window: config.dfly_context_local_window ?? "0"
+  fill_token: config.dfly_mask_token_id
+  # The correction width (d_ffn_correction, config-absent here) defaults to
+  # the hidden width; its TP identity is the global dims.yaml symbol.
+
+view:
+  hidden_act: config.hidden_act
+  norm.eps: config.rms_norm_eps
+  rope_theta: config.rope_parameters.rope_theta
+
+blocks:
+  dfly_correction_step:
+    inputs: [hidden_row, previous_id]
+    # HYV4DFlyHiddenCorrection (vLLM dfly.py:111-147), followed by the shared
+    # target lm_head and the typed sampler boundary (dfly_speculator.py:93-97).
+    # The template is ONE stored body; `step_loop` supplies the runtime K.
+    graph:
+      hidden_norm:
+        op: rmsnorm
+        in: hidden_row
+        dim: d_model
+        weight_axes: [{ replicated: true }]
+      prev_embed:
+        op: embedding
+        in: previous_id
+        dims: { n_vocab: n_vocab, d_model: d_model }
+        weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
+        tied_weight: { to: embed_tokens }
+      embed_norm:
+        op: rmsnorm
+        in: prev_embed
+        dim: d_model
+        weight_axes: [{ replicated: true }]
+      fused:
+        op: concat
+        in: [hidden_norm, embed_norm]
+        dims: { in_a: d_model, in_b: d_model, out: d_fuse_in }
+      gate_proj:
+        op: linear
+        in: fused
+        dims: { in: d_fuse_in, out: d_ffn_correction }
+        weight_axes: [{ world: dense_ffn, parts: d_ffn_correction, fit: exact }, { replicated: true }]
+      up_proj:
+        op: linear
+        in: fused
+        dims: { in: d_fuse_in, out: d_ffn_correction }
+        weight_axes: [{ world: dense_ffn, parts: d_ffn_correction, fit: exact }, { replicated: true }]
+      silu:
+        op: silu
+        in: gate_proj
+        dim: d_ffn_correction
+      gate_mul:
+        op: mul
+        in: [silu, up_proj]
+        dim: d_ffn_correction
+      down_proj:
+        op: linear
+        in: gate_mul
+        dims: { in: d_ffn_correction, out: d_model }
+        weight_axes: [{ replicated: true }, { world: dense_ffn, parts: d_ffn_correction, fit: exact }]
+      corrected:
+        op: add
+        in: [hidden_row, down_proj]
+        dim: d_model
+      logits:
+        op: linear
+        boundary_role: output_head
+        in: corrected
+        dims: { in: d_model, out: n_vocab }
+        weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
+        tied_weight: { to: lm_head }
+      next_id:
+        op: token_sample
+        in: logits
+        dims: { n_vocab: n_vocab, s_sampled: "1" }
+    outputs: [next_id]
+
+model_inputs:
+  input_ids: { kind: tokens }
+  # Images per request, then each image's size as the processor hands it to
+  # the tower; videos as frames through the same tower.
+  pixel_values: { kind: image, axes: [n_img, img_h, img_w] }
+  pixel_values_videos: { kind: video, axes: [n_vid, vid_frames, vid_h, vid_w] }
+
+# The text backbone's tensors sit under `model.` (embed_tokens, layers, norm,
+# hc_head, dfly_layers); lm_head and the vision tower sit at the file root.
+checkpoint: { root: model }
+
+model:
+  - { name: embed_tokens, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
+  # The DFly2 drafter embeds its own query-block ids through the TARGET token
+  # table (has_own_embed_tokens = False; vLLM dfly.py:351-354,
+  # dfly_speculator.py:85 `embeddings = self.model.embed_input_ids(input_ids)`),
+  # so this is a second call of `embed_tokens` and not a copy of its weight.
+
+  # Vision tower reads pixels (no inputs); its output is the merged image
+  # embeds at the text width (one newline token per merged row included).
+  - name: vit
+    group: true
+    aux_kind: vision
+    # The vision tower's tensors sit at the file root (`vit.*`).
+    checkpoint: { root: "" }
+    layers:
+      # The processor resizes each image to a multiple of patch_size *
+      # spatial_merge_size = 16 * 2 = 32 and cuts 16x16 patches of 3 channels
+      # (temporal_patch_size 1): the tower reshapes the flat per-patch rows to
+      # (num_patches, 3, 16, 16) (modeling_hy_v4_vl.py:886-894) and merges by
+      # a stride-2 conv (:832-837), so height/width must be even in patch
+      # units; one attention segment per temporal patch (cu_seqlens from
+      # get_vision_attention_seqlens, :1047), which for an image is the whole
+      # image.
+      - name: vit.patchify
+        op: patchify
+        inputs: [pixel_values]
+        dims: { patch: s_patch, temporal: "1", channels: n_vis_channels, align: "s_patch * n_spatial_merge" }
+        segment: temporal_patch
+        source_anchor: "modeling_hy_v4_vl.py:886-894 pixel_values reshape (num_patches, C, 16, 16), patch_size 16 / num_channels 3 / temporal_patch_size 1 (vision_config); :1125 get_vision_attention_seqlens one cu_seqlens segment per temporal patch; merger proj_conv kernel=stride=spatial_merge_size=2 at :910-915"
+      - { name: vit, template: vit_convmerge_newline_tower, inputs: [vit.patchify] }
+  # The videos, through the same tower with the same weights in a call of
+  # their own (modeling_hy_v4_vl.py:1481-1488 get_video_features =
+  # get_image_features); each frame is merged on its own (:1136-1144).
+  # Each video frame is merged on its own, as an image of its own grid
+  # (modeling_hy_v4_vl.py:929-946 reshape(-1, *size, ...) moves frames to the
+  # batch axis before the merge conv; :1481-1488 get_video_features calls
+  # get_image_features with the video's own grid_thw). The review asked to
+  # rebind the call's grid sides (img_h/img_w) and per-encode item count
+  # (n_img) to the video's own axes; the loader refuses that rebind here
+  # (`Layer 'vit' rebinds ['img_h', 'img_w', 'n_img'], which 'vit' does not
+  # read` — confirmed by running the validator) because library
+  # `vit_convmerge_newline_tower` reads img_h/img_w/n_img as spec-wide
+  # symbols resolved from the active `kind: image` input, not as a template
+  # parameter its call site can rebind (its own documented "Required dims"
+  # list omits them). Every other video-capable spec in this registry
+  # (Qwen3-VL, Qwen3.8, Qwen3.5-MoE, GLM-5.3-Flash, gemma4_unified, MiMo-V2.5)
+  # calls its tower the same unrebound way; this is a library-component gap,
+  # not one this spec can close without editing the read-only tower.
+  - { name: video, call: vit, inputs: [pixel_values_videos] }
+
+  # Image and video features overwrite their placeholder rows of the token
+  # embeddings before the decoder runs (modeling_hy_v4_vl.py:1635-1651
+  # `inputs_embeds.masked_scatter(image_mask, image_embeds)` / video).
+  - name: embed_merge
+    op: scatter_rows_replace
+    inputs: [embed_tokens, vit, video]
+    prompt_slots:
+      vit:   { domain: pixel_values, defines: true, source_anchor: "modeling_hy_v4_vl.py:1635-1642 masked_scatter(image_mask, image_embeds); per-image row count t*(h/merge)*(w/2+1) at :1422-1475" }
+      video: { domain: pixel_values_videos, defines: true, source_anchor: "modeling_hy_v4_vl.py:1644-1651 masked_scatter(video_mask, video_embeds)" }
+
+  # Network entry (iHC): lift [B,s_ctx,d_model] to [B,s_ctx,n_hidden_copies,d_model]
+  # so the decoder stack carries 4 parallel residual copies (enable_ihc=true;
+  # modeling_hy_v4_vl.py:1283 — the embed output is replicated along a new
+  # axis, zero-FLOPs/zero-params).
+  - { name: hc_expand, op: broadcast, axis: -2, dims: { width: n_hidden_copies }, inputs: [embed_merge] }
+
+  - name: layers
+    inputs: [hc_expand]
+    repeat: n_layers
+    # `hidden` is the [B,s_ctx,n_hidden_copies,d_model] iHC state the stack
+    # carries layer to layer (modeling_hy_v4_vl.py:1283-1298). `dsa_topk` is
+    # DSA indexer sharing as an inner stream: full layers (and dense layer 0)
+    # compute the top-K; "shared" layers reuse the nearest earlier full
+    # layer's selection (prev_topk_indices threading, :1285-1295).
+    streams:
+      hidden: { carries: true }
+      dsa_topk:
+        shape: [B, s_query, n_topk_keys]
+        src: "HYV4VLTextModel.forward threads `prev_topk_indices` across layers (modeling_hy_v4_vl.py:1285-1295)"
+      # Target-side MLA cache feature streams. The DFly stack is the only
+      # consumer; Hy4-preview does not declare them, so the library's
+      # `stream_out` facts stay inert there.
+      mla_latent:
+        shape: [B, s_query, d_kv_lora]
+        src: "vllm/models/hy_v4/common/dfly_target_reuse.py:93-171 binds `kv_sharing_target_layer_name` to the target MLA latent cache"
+      mla_rope_key:
+        shape: [B, s_query, d_qk_rope]
+        src: "vllm/models/hy_v4/common/dfly_target_reuse.py:93-171 binds `kv_sharing_target_layer_name` to the target MLA RoPE-key cache"
+    # Heterogeneity: the constructor reads both text_config.mlp_layer_types
+    # (dense vs sparse FFN, modeling_hy_v4_vl.py:716) and indexer_types (full
+    # vs shared indexer, :403-404). The sparse rows use `within` to preserve
+    # the orthogonal indexer schedule; the dense row claims its layer first.
+    # `rest` is the fallback when either list is absent.
+    per_layer:
+      assign:
+        - { type: dense,  from: "config.text_config.mlp_layer_types ?? absent", is: dense }
+        - { type: full,   from: "config.text_config.mlp_layer_types ?? absent", is: sparse,
+            within: { from: "config.indexer_types ?? absent", is: full } }
+        # A shared layer reads the top-K of the nearest full layer before it.
+        - { type: shared, from: "config.text_config.mlp_layer_types ?? absent", is: sparse,
+            within: { from: "config.indexer_types ?? absent", is: shared },
+            reads_from: { dsa_topk: { nearest: { from: "config.indexer_types ?? absent", is: full } } } }
+        - { type: full,   rest: true }
+      map:
+        dense:  { template: hc_independent_pre_norm_block, params: { attn: { template: mla_dsa_gated_sink_attention,        params: { rope: mrope } }, ffn: swiglu_ffn } }
+        full:   { template: hc_independent_pre_norm_block, params: { attn: { template: mla_dsa_gated_sink_attention,        params: { rope: mrope } }, ffn: moe_ffn_gate_routing_bias_packed_clamped } }
+        shared: { template: hc_independent_pre_norm_block, params: { attn: { template: mla_dsa_gated_sink_attention_shared, params: { rope: mrope } }, ffn: moe_ffn_gate_routing_bias_packed_clamped } }
+
+  # Network exit (iHC): model.hc_head reduces [B,s_ctx,n_hidden_copies,d_model]
+  # back to [B,s_ctx,d_model] before the final norm
+  # (HYV4VLHyperHead, modeling_hy_v4_vl.py:687-708, called at :1298). Three
+  # nn.Parameters at `model.hc_head.hc_head_{fn,base,scale}`, then one
+  # pure-function invocation (weights passed as inputs).
+  - { name: hc_head.hc_head_fn,    op: parameter_tensor, shape: [n_hidden_copies, "n_hidden_copies * d_model"], weight_axes: [{ replicated: true }, { replicated: true }] }
+  - { name: hc_head.hc_head_base,  op: parameter_vector, dim: n_hidden_copies, weight_axes: [{ replicated: true }] }
+  - { name: hc_head.hc_head_scale, op: parameter_vector, dim: "1", weight_axes: [{ replicated: true }] }
+  - name: hc_head
+    op: hc_head_independent
+    inputs: [layers, hc_head.hc_head_fn, hc_head.hc_head_scale, hc_head.hc_head_base]
+
+  - { name: norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [hc_head] }
+  # tie_word_embeddings=false: the checkpoint ships a separate BF16
+  # lm_head.weight at the file root, so no tied_weight here.
+  - { name: lm_head, op: linear, checkpoint: { path: lm_head }, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], inputs: [norm] }
+
+  # DFly query-block construction (vLLM common/dfly_inputs.py:70-98): slot 0
+  # is the bonus id sampled from the target's last logits row; the remaining
+  # verify rows are dfly_mask_token_id.  The bonus id is also the recurrence's
+  # initial previous-id (dfly_speculator.py:92).
+  # The sampled-head splice has already reduced the output head to its
+  # sampled rows; its final row is `s_sampled - 1`, not the full `s_ctx`.
+  - { name: lm_logits_last, op: slice, inputs: [lm_head], axis: 1, dims: { out: "1", start: "s_sampled - 1" } }
+  - { name: dfly_bonus_id, op: token_sample, inputs: [lm_logits_last], dims: { n_vocab: n_vocab, s_sampled: "1" } }
+  - { name: dfly_query_ids, op: token_block, inputs: [dfly_bonus_id], dims: { out: n_verify, fill_token: fill_token } }
+  # The drafter's second lookup of the TARGET table: zero additional storage,
+  # one billed gather per query row (dfly.py:364-366).
+  - name: dfly_embed
+    op: embedding
+    inputs: [dfly_query_ids]
+    dims: { n_vocab: n_vocab, d_model: d_model }
+    weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }]
+    tied_weight: { to: embed_tokens }
+
+  # DFly2 speculative drafter (config.dfly_*, dfly_num_hidden_layers=5). HF
+  # stores but never runs these weights (modeling_hy_v4_vl.py has no dfly
+  # modules); the forward follows vLLM models/hy_v4/nvidia/dfly.py —
+  # HYV4DFlyModel.forward (:308-323): embed (shared table) -> mtp_fusion on
+  # the anchor slot -> 5 pre_norm layers (MLA over borrowed target KV and
+  # reused target top-k, dense SwiGLU, NO iHC) -> final_norm. Then the
+  # dynamic hidden-correction step loop samples one id per draft step
+  # (dfly_speculator.py:84-99, dfly.py:364-386).
+  - name: dfly
+    group: true
+    aux_kind: speculative
+    # One block-parallel forward over n_verify rows, not K one-token forwards.
+    speculative_mode: block_parallel
+    # Draft layers are indexed directly under model.dfly_layers
+    # (model.dfly_layers.{0-4}.*); the fusion / correction / final_norm /
+    # confidence_head siblings hang off the same path without an index.
+    checkpoint: { prefix: model.dfly_layers, index: local }
+    inputs: [dfly_embed, norm]
+    layers:
+      # HYV4DFlyFusion (vLLM dfly.py:86-108), run once per request on slot 0
+      # of its query block (dfly_speculator.py:85-88). `gate` is a bare
+      # nn.Parameter (dfly.py:100), stored with no `.weight` suffix.
+      - { name: dfly_layers.mtp_fusion.anchor_slice, op: slice, inputs: [dfly_embed], axis: 1, dims: { out: "1", start: "0" } }
+      # target_hidden[r] is the target's last hidden row for that request
+      # (common/dfly_inputs.py:112-118 copies the source row).
+      - { name: dfly_layers.mtp_fusion.target_slice, op: slice, inputs: [norm], axis: 1, dims: { out: "1", start: "s_ctx - 1" } }
+      - { name: dfly_layers.mtp_fusion.enorm, op: rmsnorm, inputs: [dfly_layers.mtp_fusion.anchor_slice], dim: d_model, weight_axes: [{ replicated: true }] }
+      - { name: dfly_layers.mtp_fusion.hnorm, op: rmsnorm, inputs: [dfly_layers.mtp_fusion.target_slice], dim: d_model, weight_axes: [{ replicated: true }] }
+      - { name: dfly_layers.mtp_fusion.concat, op: concat, inputs: [dfly_layers.mtp_fusion.enorm, dfly_layers.mtp_fusion.hnorm], dims: { in_a: d_model, in_b: d_model, out: d_fuse_in } }
+      - { name: dfly_layers.mtp_fusion.eh_proj, op: linear, inputs: [dfly_layers.mtp_fusion.concat], dims: { in: d_fuse_in, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      - { name: dfly_layers.mtp_fusion.gate, op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+      - { name: dfly_layers.mtp_fusion.gate_mul, op: mul, inputs: [dfly_layers.mtp_fusion.eh_proj, dfly_layers.mtp_fusion.gate], dim: d_model }
+      - { name: dfly_layers.mtp_fusion.add, op: add, inputs: [dfly_layers.mtp_fusion.anchor_slice, dfly_layers.mtp_fusion.gate_mul], dim: d_model }
+      # `embeddings[:: query_width] = fused` (dfly_speculator.py:86-88): only
+      # slot 0 is overwritten; the masked rows keep their plain embeddings.
+      - { name: dfly_layers.mtp_fusion.scatter, op: scatter_rows_replace, inputs: [dfly_embed, dfly_layers.mtp_fusion.add] }
+      # The five draft layers use the generic zero-owned-cache borrowed-KV MLA
+      # component. Their target maps come only from config lists; no layer
+      # number or model id is hardcoded in the engine or component.
+      - name: layers
+        repeat: n_dfly_layers
+        template: pre_norm
+        params:
+          attn:
+            template: mla_dsa_gated_sink_borrowed_kv_attention
+            params: { rope: mrope }
+          ffn: swiglu_ffn
+          norm: rmsnorm
+        inputs: [dfly_layers.mtp_fusion.scatter]
+        streams:
+          hidden: { carries: true }
+        reads_from:
+          dsa_topk: { stack: layers, map: config.dfly_target_index_layer }
+          mla_latent: { stack: layers, map: config.dfly_target_kv_layers }
+          mla_rope_key: { stack: layers, map: config.dfly_target_kv_layers }
+      # HYV4DFlyModel.forward returns self.norm(hidden + residual)
+      # (dfly.py:323); the checkpoint stores it as final_norm (vLLM renames it
+      # to `norm` on load, dfly.py:439-440).
+      - { name: dfly_layers.final_norm, op: rmsnorm, inputs: [layers], dim: d_model, weight_axes: [{ replicated: true }] }
+      # ONE stored hidden-correction body runs n_verify - 1 times. The shared
+      # embedding and lm_head are tied inside the template; the sampled id is
+      # carried to the next step as an I32 edge, never as persistent cache.
+      - name: dfly_layers.hidden_correction
+        template: dfly_correction_step
+        checkpoint: { root: model.dfly_layers.hidden_correction }
+        inputs: [dfly_layers.final_norm, dfly_bonus_id]
+        step_loop:
+          steps: "n_verify - 1"
+          step_slice:
+            input: 0
+            axis: 1
+            start: "1"
+            stride: "1"
+            width: "1"
+          carries:
+            prev_id:
+              init: 1
+              next_from: next_id
+      # Stored but never read: vLLM's DFly loader drops `confidence_head.*`
+      # (dfly.py:345 `_ignored_prefixes = ("confidence_head.",)`,
+      # :430-436) and HF has no dfly modules at all.
+      - name: dfly_layers.confidence_head.proj.weight
+        op: parameter_tensor
+        shape: ["1", d_model]
+        weight_axes: [{ replicated: true }, { replicated: true }]
+        stored_without_graph_reader:
+          kind: forward_unread
+          reason: "the DFly confidence head is not run by any forward: vLLM drops it on load (dfly.py:345,430-436) and HF ignores model.dfly_layers entirely"
+          source_anchor: "vllm/models/hy_v4/nvidia/dfly.py:345,430-436"
+      - name: dfly_layers.confidence_head.proj.bias
+        op: parameter_vector
+        dim: "1"
+        weight_axes: [{ replicated: true }]
+        stored_without_graph_reader:
+          kind: forward_unread
+          reason: "the DFly confidence head is not run by any forward: vLLM drops it on load (dfly.py:345,430-436) and HF ignores model.dfly_layers entirely"
+          source_anchor: "vllm/models/hy_v4/nvidia/dfly.py:345,430-436"
+      # The shared lm_head and embedding table are tied inside
+      # dfly_correction_step; no DFly-private head or table is stored.
+
+# Hy4 ships pure BF16 weights — no weight quantization. The exceptions are
+# F32 on disk (backbone only; the DFly stack's own sinks are BF16 and it has
+# no router bias or iHC tensors, so the overrides are anchored at
+# `model.layers.` / `model.hc_head.` and do not reach `model.dfly_layers.`):
+#   - every iHC parameter (hc_attn_layer/hc_mlp_layer hc_pre.{hc_fn,hc_base,
+#     hc_scale} and model.hc_head.hc_head_{fn,base,scale})
+#   - the noaux_tc router's e_score_correction_bias
+#   - the attention learnable_sink_param
+quant_context:
+  per_role:
+    default: { method: none }
+  default_dtype: BF16
+  overrides:
+    - tensors_re: '^model\.layers\..*hc_(?:attn|mlp)_layer\.hc_pre\.hc_(?:fn|base|scale)$'
+      dtype: F32
+    - tensors_re: '^model\.hc_head\.hc_head_(?:fn|base|scale)$'
+      dtype: F32
+    - tensors_re: '^model\.layers\..*e_score_correction_bias$'
+      dtype: F32
+    - tensors_re: '^model\.layers\..*learnable_sink_param$'
+      dtype: F32
