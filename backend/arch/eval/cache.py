@@ -1436,6 +1436,41 @@ def _storage_shape(branch: ContextBranch) -> Tuple[bool, ...]:
     return tuple(part.seed is not None for part in branch.parts)
 
 
+def _coverage_law(coverage: Optional[ContextCoverage],
+                  laws: Mapping[int, Any]) -> Any:
+    """Rows a coverage's seeds can actually supply.
+
+    A positional union adds its branches.  Inside one branch, feature parts
+    describe the same rows, so their stored laws agree and the maximum is
+    the row count; summing them would count a position once per feature.
+    A co-positional feature join is the one-branch case of that rule.
+    """
+    if coverage is None:
+        return 0
+    if not coverage.disjoint:
+        seeds = coverage.seeds
+        if not seeds:
+            return 0
+        ordered = [laws.get(seed, 0) for seed in sorted(seeds)]
+        out = ordered[0]
+        for other in ordered[1:]:
+            out = where(sp.Gt, (other, out), other, out)
+        return out
+    branch_laws = []
+    for branch in coverage.branches:
+        seeds = branch.seeds
+        if not seeds:
+            branch_laws.append(0)
+            continue
+        ordered = [laws.get(seed, 0) for seed in sorted(seeds)]
+        branch_law = ordered[0]
+        for other in ordered[1:]:
+            branch_law = where(
+                sp.Gt, (other, branch_law), other, branch_law)
+        branch_laws.append(branch_law)
+    return sum(branch_laws)
+
+
 def _join_positional(joined: Sequence[ContextCoverage]
                      ) -> Optional[ContextCoverage]:
     """Merge same-shaped positional unions for a feature-axis join.
@@ -1755,7 +1790,7 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
     def _gap(reader: Identified, index: int, producer: Identified,
              rows: Any, fresh: Any,
              seeds: FrozenSet[int] = frozenset(), *,
-             co_positional: bool = False) -> Optional[ContextSpanGap]:
+             covered: Any = None) -> Optional[ContextSpanGap]:
         if rows is None:
             return None
         # Seeds in one branch are co-positional feature parts of the SAME
@@ -1763,16 +1798,8 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
         # row counts agree; adding them would count each position once per
         # feature and could hide a genuine gap.  Take the largest stored law,
         # which is also the available-row answer for those shared positions.
-        if not seeds:
-            covered: Any = 0
-        elif not co_positional:
+        if covered is None:
             covered = sum(laws.get(seed, 0) for seed in seeds)
-        else:
-            # Feature parts of one row describe the same positions.
-            ordered = [laws.get(seed, 0) for seed in sorted(seeds)]
-            covered = ordered[0]
-            for other in ordered[1:]:
-                covered = where(sp.Gt, (other, covered), other, covered)
         fresh_rows = value_of(fresh) if fresh is not None else 0
         cached_rows = value_of(covered)
         # Fresh and cached rows cover different positions: a chunked-prefill
@@ -1875,7 +1902,7 @@ def context_span_gaps(analysis: Any) -> Tuple[ContextSpanGap, ...]:
                 else rows,
                 producer_fresh_rows(producer, analysis.shapes),
                 found.seeds if found is not None else frozenset(),
-                co_positional=(found is not None and not found.disjoint)))
+                covered=_coverage_law(found, laws)))
     return tuple(gap for gap in out if gap is not None)
 
 

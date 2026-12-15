@@ -425,6 +425,33 @@ def test_equal_segment_rows_stay_segments_not_a_flattened_join():
         cache_mod._join_positional([plain, latent])
 
 
+def test_disjoint_branches_sum_each_branchs_feature_maximum():
+    """A positional union adds rows; features inside a row do not."""
+    spec = cache_mod.KVPartSpec(elements=4, inner=4, rows=1)
+
+    def part(seed: int) -> cache_mod.KVPartLineage:
+        return cache_mod.KVPartLineage(
+            part_index=seed, spec=spec, producer=seed, seed=seed,
+            law_node=seed,
+        )
+
+    def branch(rows: int, *seeds: int) -> cache_mod.ContextBranch:
+        return cache_mod.ContextBranch(
+            rows=rows, parts=tuple(part(seed) for seed in seeds)
+        )
+
+    union = cache_mod.ContextCoverage(
+        (branch(64, 1, 2), branch(7, 3, 4)), disjoint=True)
+    laws = {1: 64, 2: 64, 3: 7, 4: 7}
+    assert int(value_of(
+        cache_mod._coverage_law(union, laws))) == 71
+
+    feature_row = cache_mod.ContextCoverage(
+        (branch(64, 1, 2),), disjoint=False)
+    assert int(value_of(
+        cache_mod._coverage_law(feature_row, laws))) == 64
+
+
 def test_span_gaps_ask_storage_availability_not_target_read_selection():
     """A DSA target stores more rows than its own top-k reader selects."""
     analysis = _analysis(local_window=24, cache_len=64)
