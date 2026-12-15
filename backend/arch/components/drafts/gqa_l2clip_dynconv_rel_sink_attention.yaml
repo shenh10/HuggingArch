@@ -153,7 +153,7 @@ graph:
   # The full layers' relative states are log-scaled too (log_scaling=True,
   # modeling_inkling2.py:206-215, 731-736).
   rel_l2_clip:     { op: position_log_scale, in: rel_heads, dims: { n_heads: n_heads, dim: d_rel_logits, log_scale_alpha: log_scale_alpha, log_scale_floor: log_scale_floor } }
-  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {H: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: d_rel_proj}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
+  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {n_rel_heads: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: d_rel_proj}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
   # The gathered, range-masked relative profile is added onto every score
   # (modeling_inkling2.py:224-227, 577-578); keys beyond rel_extent are not
   # excluded, their bias is zero.

@@ -58,6 +58,7 @@ def client():
 @pytest.fixture
 def resolver(monkeypatch):
     monkeypatch.setattr(_access, "_owner_resolver", _resolver)
+    monkeypatch.setattr(_access, "_serving_overlay_resolver", None)
 
 
 @pytest.fixture

@@ -1821,7 +1821,6 @@ symbols:
       — one row each for the query / key / value hidden states it emits (modeling_inkling2.py:924
       Inkling2BlockAttentionResidual(config, num_queries=3)). Sliding layers use one
       row.
-    derived: '3'
     used_by: Inkling-2-Small
   n_attn_res_query_rows:
     kind: whole
@@ -1830,7 +1829,6 @@ symbols:
       single output), used to size `view_merge`'s head axis when squeezing a `learned_query_attn_res`
       pool's output row back to d_model (modeling_inkling2.py:881-883, num_queries=1
       default).
-    derived: '1'
     used_by: Inkling-2-Small
   d_w13_in_stored:
     kind: whole
@@ -1864,5 +1862,4 @@ symbols:
     meaning: 'Number of NVFP4-packed layers (40: all but the FP8 tail 40-47). The repeat
       count of the model-level NVFP4 sidecar rows (llm.layers.nv4_w13_* / nv4_w2_*),
       which the checkpoint stores at layers 0..n_nv4_layers-1.'
-    derived: n_layers - 8
     used_by: Inkling-2-Small

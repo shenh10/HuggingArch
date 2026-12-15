@@ -155,6 +155,8 @@ _VARIANTS: Dict[str, Tuple[str, int, int]] = {
                                           731867905523712, 298786155776),
     "moe_ffn_scaled_shared_gate": ("Qwen__Qwen3-Coder-Next",
                                    122360102915456, 79674391296),
+    "moe_ffn_softcap_packed": ("thinkingmachines__Inkling-2-Small",
+                               606131148652544, 382745293904),
     "nemotron_h_latent_moe": (
         "nvidia__NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
         1881930874011648, 560524603904),

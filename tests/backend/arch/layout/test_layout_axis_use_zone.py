@@ -151,10 +151,13 @@ SNAPSHOT = {'attention_apply': {'s_kv': ('contract',
  'topk': {'in': ('normalize', 'topk', '')}}
 
 #: Same pin for the spec-scoped custom ops.
-CUSTOM_SNAPSHOT = {'gla_simple_recurrence': {'d_head': ('recurrent', '', ''),
+CUSTOM_SNAPSHOT = {'dynamic_tap_short_conv': {'s_ctx': ('recurrent', '', '')},
+ 'gla_simple_recurrence': {'d_head': ('recurrent', '', ''),
                            's_ctx': ('recurrent', '', '')},
  'mxfp4_fused_linear': {'In': ('contract', 'sum', '')},
- 'packed_expert_linear': {'In': ('contract', 'sum', '')}}
+ 'packed_expert_linear': {'In': ('contract', 'sum', '')},
+ 'packed_quant_expert_linear': {'In_logical // pack': ('contract', 'sum', '')},
+ 'rel_logits_contract': {'d_rel_logits': ('contract', 'sum', '')}}
 
 
 class TestAxisUseGate(unittest.TestCase):

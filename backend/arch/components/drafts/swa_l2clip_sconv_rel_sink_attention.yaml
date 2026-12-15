@@ -110,7 +110,7 @@ graph:
   rel_unit:        { op: l2norm, in: rel_scaled, dims: { dim: d_rel_logits } }
   rel_clipped:     { op: mul, in: [rel_unit, rel_cap_exp], dim: d_rel_logits }
   rel_l2_clip:     { op: transpose, in: rel_clipped, axes: [0, 2, 1, 3] }
-  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {H: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: s_window}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
+  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {n_rel_heads: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: s_window}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
   # The profile is read at the backward distance of each (query, key) pair and
   # is zero outside [0, rel_extent) (modeling_inkling2.py:224-227), then added
   # onto the scores (:577-578).

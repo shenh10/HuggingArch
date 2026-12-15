@@ -90,7 +90,7 @@
 # dequantize/quantize kernel per matmul. The amax / outer_scale_denominator
 # sidecars are declared as quantization-metadata parameters
 # (`llm.layers.nv4_*`) at their checkpoint address; wiring them into
-# `packed_expert_linear`'s custom-op signature would require the kernel to
+# `packed_quant_expert_linear`'s custom-op signature would require the kernel to
 # consume per-layer GLOBAL scalars beside its [E, Out, In]-shaped weight and
 # per-token activations, which is the same packed/logical-width mismatch
 # already recorded in UNRESOLVED (h) below, not a separate gap.
@@ -181,7 +181,12 @@ dims:
   d_w2_in_stored: "d_ffn_expert / 2"
   d_w13_scale_w: "d_model / 16"
   d_w2_scale_w: "d_ffn_expert / 16"
-
+  # Model-bound one-off extents. The global registry classifies their names;
+  # these local bindings keep every other model's point laws from publishing
+  # them.
+  n_attn_res_queries: "3"
+  n_attn_res_query_rows: "1"
+  n_nv4_layers: "n_layers - 8"
 view:
   hidden_act: config.text_config.hidden_act
   norm.eps: config.text_config.rms_norm_eps
@@ -196,11 +201,11 @@ view:
 # weight banks those kernels read declared as parameter nodes.
 custom_ops:
   rel_logits_contract:
-    # `H` is the op's own parameter for the head count; a registered symbol
+    # `n_rel_heads` is the op's own parameter for the head count; a registered symbol
     # (`n_heads`) is refused here because the shard policy would divide the
     # axis by the name instead of by what the call site binds. Each call site
-    # binds `H: n_heads`.
-    flops: "2 * B * s_ctx * H * d_rel_logits * d_rel_proj"
+    # binds `n_rel_heads: n_heads`.
+    flops: "2 * B * s_ctx * n_rel_heads * d_rel_logits * d_rel_proj"
     params: "d_rel_logits * d_rel_proj"
     # The layout walk's linear family wants the runtime `[Out, In]` order;
     # the checkpoint stores the bank TRANSPOSED ([d_rel, extent]), which each
@@ -208,7 +213,7 @@ custom_ops:
     weight_shape: [d_rel_proj, d_rel_logits]
     weight_tensor_suffix: ".proj"
     signature:
-      x: [B, H, s_ctx, d_rel_logits]
+      x: [B, n_rel_heads, s_ctx, d_rel_logits]
     couples_on: [d_rel_logits]
     shape_kind: axis_replace
     out_key: d_rel_proj
@@ -428,10 +433,10 @@ model:
   # scalar F32 outer_scale_denominator of both packed weights. Model-level
   # repeated metadata parameters addressed at layers 0..n_layers-9 (the FP8
   # tail layers 40-47 ship none).
-  - { name: llm.layers.nv4_w13_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
-  - { name: llm.layers.nv4_w13_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
-  - { name: llm.layers.nv4_w2_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
-  - { name: llm.layers.nv4_w2_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w13_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w13_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
 
   # final_input: one more learned-query pooling over the whole history and
   # the final hidden state (modeling_inkling2.py:1437), then the final norm.

@@ -295,7 +295,7 @@ def test_every_chain_site_hands_on_one_tensor():
 
 # --- the census -------------------------------------------------------------
 
-#: The chains in the corpus: nine
+#: The chains in the corpus: ten
 #: vision towers (Qwen3.5's joined as one library component in 8f0aac44a), the audio encoder's transformer stack, and the fold over
 #: the speech banks (`op: accumulate`, `reads_own_output`). MiMo-V2.6 inherits
 #: the MiMo-V2.5 family (5c9216133), so the two audio nodes are declared once.
@@ -309,6 +309,7 @@ CHAIN_SITES = {
     "backend/arch/components/library/step3p7_perception_encoder_tower.yaml::vision_model.transformer.resblocks",
     "backend/arch/components/library/vit_convmerge_newline_tower.yaml::vit.layers",
     "backend/arch/components/drafts/perception_encoder_rope2d_tower.yaml::vision_model.transformer.resblocks",
+    "backend/arch/components/drafts/vit_cls_interp_axialrope_tower.yaml::visual.backbone.layers",
     "backend/arch/components/library/mimo_v2_5_audio_encoder.yaml::audio_encoder.input_local_transformer.layers",
     "backend/arch/components/library/mimo_v2_5_audio_encoder.yaml::speech_bank_sum",
 }

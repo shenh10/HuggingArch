@@ -5,7 +5,7 @@
 # `<w>_weight_outer_scale_denominator` (a `_scale` append to the bare
 # `w13_weight` / `w2_weight`, not the schemes' dot-suffix `.weight_scale`),
 # so the bank declares its storage directly:
-#   - each projection is ONE custom-op node (`packed_expert_linear`, a linear
+#   - each projection is ONE custom-op node (`packed_quant_expert_linear`, a linear
 #     map over the dequantized weight) that OWNS its packed bank at the
 #     STORED shape (FP4-packed, half the logical contraction width on layers
 #     0-39; FP8-E4M3 at the logical width on layers 40-47) via the node
@@ -31,7 +31,7 @@
 role: ffn_moe
 description: "Routed expert bank of soft-capped SwiGLU FFNs with FP4/FP8-packed storage (each projection owns its packed bank at the stored shape; dequant is kernel in-flight) and modelopt-style `_weight_scale`/`_amax` sidecars declared as quantization metadata. Inkling-2 experts."
 custom_ops:
-  packed_expert_linear:
+  packed_quant_expert_linear:
     # The layout walk's linear family: one `[Out, In]` weight contracting the
     # operand's last axis. The contraction axis's label is an EXPRESSION, not
     # a bare name: the checkpoint stores the bank FP4-packed (two values per
@@ -67,7 +67,7 @@ graph:
   # The block-scale grid is an operand of the quantized matmul: the kernel
   # dequantizes the packed bank against it (vllm/models/inkling2/nvidia/moe.py:260-268
   # `act, act_scale, row_scale = quantized ... getattr(self, f"{name}_weight_scale")`).
-  w13_weight:  { op: packed_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
+  w13_weight:  { op: packed_quant_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
                  shape: [n_expert_copies, "2 * d_ffn", d_w13_in_stored],
                  weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { segments: [{ segment: gate, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }, { segment: up, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }] }, { replicated: true }],
                  expert_weight: leading_axis }
@@ -84,7 +84,7 @@ graph:
   up_tanh:      { op: tanh, in: up_cap_in, dim: d_ffn }
   up_cap:       { op: scale_const, in: up_tanh, dims: { in: d_ffn } }
   act:          { op: mul, in: [gate_term, up_cap], dim: d_ffn }
-  w2_weight:   { op: packed_expert_linear, in: [act, w2_weight_scale], dims: { In_logical: d_ffn, pack: "d_ffn // d_w2_in_stored", Out: d_model, E_copies: n_expert_copies, ScaleW: d_w2_scale_w },
+  w2_weight:   { op: packed_quant_expert_linear, in: [act, w2_weight_scale], dims: { In_logical: d_ffn, pack: "d_ffn // d_w2_in_stored", Out: d_model, E_copies: n_expert_copies, ScaleW: d_w2_scale_w },
                  shape: [n_expert_copies, d_model, d_w2_in_stored],
                  weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { replicated: true }],
                  expert_weight: leading_axis }
