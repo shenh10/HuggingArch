@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from dataclasses import replace
 from functools import reduce
 from pathlib import Path
 
@@ -14,6 +15,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval import cache as cache_mod
 from backend.arch.eval import traffic as traffic_mod
+from backend.arch.eval.layer import Layer
 from backend.arch.eval.cache import (
     borrowed_by_call, context_span_gaps, derive as derive_cache,
 )
@@ -181,6 +183,51 @@ model:
       dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
 """
 
+COVERAGE_GAP_SPEC = """
+match: { model_type: [_test_coverage_gap] }
+dims:
+  d_model: config.hidden_size
+  n_vocab: config.vocab_size
+  n_layers: "1"
+  n_heads: "2"
+  d_head: "8"
+  s_window: "4"
+  compress_ratio: "4"
+blocks:
+  gap_attn:
+    role: attention
+    cache:
+      family: GQA
+      entries:
+        - { node: k_marker, kind: kv }
+        - { node: v_marker, kind: kv }
+    graph:
+      q: { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_proj: { op: linear, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      v_proj: { op: linear, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
+      k_marker: { op: __MARKER__, in: k_proj, dims: __MARKER_DIMS__ }
+      v_marker: { op: __MARKER__, in: v_proj, dims: __MARKER_DIMS__ }
+      kh: { op: head_broadcast, in: k_marker, dims: { n_heads: n_heads } }
+      vh: { op: head_broadcast, in: v_marker, dims: { n_heads: n_heads } }
+      score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
+      probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
+      ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
+      merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
+      out: { op: linear, in: merged, dims: { in: "n_heads * d_head", out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [out]
+  blk: { graph: { a: { op: gap_attn, in: x } }, outputs: [a] }
+model_inputs: { input_ids: { kind: tokens } }
+model:
+  - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    streams: { hidden: { carries: true } }
+    template: blk
+  - { name: head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
+"""
+
 REAL_HY4_SHAPE_SPEC = reduce(
     lambda text, replacement: text.replace(*replacement), (
         ('n_topk_keys: "8"', 'n_topk_keys: "2048"'),
@@ -243,6 +290,34 @@ def _analysis(*, local_window: int = 0, cache_len: int = 8,
         .during("decode", cache_len=cache_len)
         .analyze()
     )
+
+
+def _coverage_gap_analysis(marker: str, marker_dims: str):
+    text = (COVERAGE_GAP_SPEC
+            .replace("__MARKER__", marker)
+            .replace("__MARKER_DIMS__", marker_dims))
+    resolved = _resolve_spec(text, {
+        "model_type": "_test_coverage_gap",
+        "hidden_size": 16,
+        "vocab_size": 32,
+        "torch_dtype": "bfloat16",
+    })
+    return (Deployment(Program.of(resolved))
+            .at(batch=1, input_tokens=7, s_verify=7)
+            .during("decode", cache_len=32)
+            .analyze())
+
+
+def _widen_marker_kv_lengths(analysis):
+    values = dict(analysis.kv_lengths.values)
+    for node in analysis.program.nodes():
+        if node.name not in ("k_marker", "v_marker"):
+            continue
+        old = analysis.kv_lengths[node.uid]
+        values[node.uid] = replace(
+            old, read=analysis.binding["s_kv"], symbolic="s_kv",
+            dictates=True)
+    return replace(analysis, kv_lengths=Layer(analysis.program, values))
 
 
 def test_whole_target_and_borrowed_draft_partition_kv_storage():
@@ -368,6 +443,33 @@ def test_span_gaps_ask_storage_availability_not_target_read_selection():
     assert {int(value_of(analysis.kv_lengths[view.uid].read))
             for view in views} == {32}
     assert context_span_gaps(analysis) == ()
+
+
+def test_a_swa_reader_past_its_stored_window_still_reports_a_gap():
+    """Widening the reader must not widen the window the cache stores."""
+    analysis = _coverage_gap_analysis(
+        "sliding_window_kv", "{ s_window: s_window }")
+    widened = _widen_marker_kv_lengths(analysis)
+    gaps = context_span_gaps(widened)
+    assert gaps
+    assert all(int(value_of(gap.rows)) == 38
+               and int(value_of(gap.fresh_rows)) == 4
+               and int(value_of(gap.uncovered)) == 30
+               and gap.seeds
+               for gap in gaps)
+
+
+def test_a_compressed_reader_past_its_stored_blocks_still_reports_a_gap():
+    """A pooled cache's reader cannot turn four tokens into one slot."""
+    analysis = _coverage_gap_analysis(
+        "token_pool_compressor", "{ compress_ratio: compress_ratio }")
+    widened = _widen_marker_kv_lengths(analysis)
+    gaps = context_span_gaps(widened)
+    assert gaps
+    assert all(int(value_of(gap.rows)) == 38
+               and int(value_of(gap.fresh_rows)) == 7
+               and int(value_of(gap.uncovered)) == 21
+               for gap in gaps)
 
 
 def test_reuse_index_width_rounds_up_to_128_at_hy4_scale():
