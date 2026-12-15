@@ -40,6 +40,39 @@ model:
     assert again.text == out.text
 
 
+def test_a_graph_produced_token_block_may_feed_a_lookup():
+    """A speculative drafter's ids are graph edges, not model inputs."""
+    src = """
+match: {model_type: [x]}
+model_inputs:
+  input_ids: {kind: tokens}
+model:
+  - {name: embed, op: embedding, boundary_role: input_embedding, inputs: [input_ids], dims: {n_vocab: n_vocab, d_model: d_model}}
+  - {name: query_ids, op: token_block, inputs: [input_ids], dims: {out: n_verify}}
+  - {name: drafter_embed, op: embedding, inputs: [query_ids], dims: {n_vocab: n_vocab, d_model: d_model}}
+  - {name: lm_head, op: linear, boundary_role: output_head, inputs: [drafter_embed], dims: {in: d_model, out: n_vocab}}
+"""
+    out = migrate_yaml_text(src)
+    assert out.ok and not out.changed, out.blockers
+
+
+def test_a_non_token_activation_still_cannot_feed_a_lookup():
+    src = """
+match: {model_type: [x]}
+model_inputs:
+  input_ids: {kind: tokens}
+model:
+  - {name: embed, op: embedding, boundary_role: input_embedding, inputs: [input_ids], dims: {n_vocab: n_vocab, d_model: d_model}}
+  - {name: computed, op: add, inputs: [input_ids], dim: n_vocab}
+  - {name: drafter_embed, op: embedding, inputs: [computed], dims: {n_vocab: n_vocab, d_model: d_model}}
+  - {name: lm_head, op: linear, boundary_role: output_head, inputs: [drafter_embed], dims: {in: d_model, out: n_vocab}}
+"""
+    out = migrate_yaml_text(src)
+    assert not out.ok
+    assert any("looks ids up in a table" in blocker
+               for blocker in out.blockers), out.blockers
+
+
 def test_vision_group_drops_backbone_inputs():
     src = """
 match: {model_type: [hunyuan]}

@@ -6,6 +6,7 @@ from functools import lru_cache
 from typing import Any
 
 import pytest
+import json
 
 from backend.arch.eval.domain import Answers
 from backend.arch.eval.precision import AS_SHIPPED, ResolvedPrecision
@@ -114,10 +115,19 @@ def _selected(stem: str, **kwargs):
 
 
 def _mxfp4_snapshots():
+    def carries_mxfp4(value):
+        if isinstance(value, dict):
+            return any(carries_mxfp4(item) for item in value.values())
+        if isinstance(value, list):
+            return any(carries_mxfp4(item) for item in value)
+        if isinstance(value, str):
+            return any(marker in value.lower()
+                       for marker in ("mxfp4", "float4", "e2m1", "fp4"))
+        return False
+
     return {
         path.stem for path in SNAPSHOT_DIR.glob("*.json")
-        if any(marker in path.read_text(encoding="utf-8").lower()
-               for marker in ("mxfp4", "float4", "e2m1"))
+        if carries_mxfp4(json.loads(path.read_text(encoding="utf-8"))["config"])
     }
 
 

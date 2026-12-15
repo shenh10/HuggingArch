@@ -1405,11 +1405,15 @@ class Evaluator:
             # number of layers using it, so every node beneath here exists that
             # many times. Seeding the frame is the same statement `total()`
             # makes about cost, made once for everything derived instead.
-            # Storage and activity are separate for a dynamic step loop: one
-            # stored body, `steps` active executions.
+            # Storage and activity are separate only for a dynamic step
+            # loop: one stored body, `steps` active executions. A looped
+            # stack's later pass still executes normally while holding no
+            # stored layers, so its invocation's own share remains one.
             active = self._template_executions(template, scope)
             self._check_step_loop_window(stage, inbounds, scope)
-            inner = inner.repeated(template.meta.stored_count, active)
+            storage = (template.meta.stored_count
+                       if template.meta.step_loop is not None else active)
+            inner = inner.repeated(storage, active)
         else:
             inner = scope
             if stage.upstream and inbounds:

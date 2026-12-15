@@ -98,6 +98,7 @@ def bench_gate(monkeypatch):
     from backend.service.bench import serving
     from backend.service.bench import routes as R
     monkeypatch.setenv("HUGGINGARCH_BENCH_MAINTENANCE", "off")
+    monkeypatch.delenv("HUGGINGARCH_BENCH_RESTORE", raising=False)
     monkeypatch.delenv("BENCH_LAKE_BACKUP_DATA", raising=False)
     monkeypatch.setattr(lake_mod, "_LAKE", None)
     monkeypatch.setattr(R, "shared_revision", lookup.SharedRevision())

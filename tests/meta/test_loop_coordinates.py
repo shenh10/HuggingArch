@@ -76,6 +76,8 @@ READERS: Dict[Tuple[str, str, str, str], str] = {
     ("backend/arch/eval/program.py", "Stack.spanning", "layer_indices", "stage.template"): E,
     ("backend/arch/eval/program.py", "_first_iteration", "layer_indices", "stage.template"): E,
     ("backend/arch/layout/stages.py", "StagePlacement._occurrence_edges", "stage_iterations", "self.program"): E,
+    ("backend/arch/layout/stages.py", "StagePlacement._active_source_counts", "count", "contribution"): E,
+    ("backend/arch/layout/stages.py", "StagePlacement.active_block_counts", "layer_indices", "template"): E,
     ("backend/arch/layout/stages.py", "StagePlacement.block_counts", "count", "template"): E,
     ("backend/arch/layout/stages.py", "StagePlacement.block_counts", "layer_indices", "template"): E,
     ("backend/arch/layout/stages.py", "StagePlacement.contribution_counts", "count", "contribution"): E,

@@ -1380,6 +1380,18 @@ def _is_ids_view(op: Any) -> bool:
             and declared.arity() == 1)
 
 
+def _produces_tokens(op: Any) -> bool:
+    """Whether `op` writes the graph's own typed token ids.
+
+    A lookup's ids need not be a model input: `token_sample` and
+    `token_block` are the typed producers that make a speculative drafter's
+    generated ids a graph edge. The public contract is the op's
+    `output_kind`, not a list of op names.
+    """
+    declared = OP_REGISTRY.get(str(op or ""))
+    return declared is not None and declared.output_kind == "tokens"
+
+
 def _declare_model_inputs(doc: dict, layers: list,
                           components: _LibraryDocuments,
                           notes: list[str], blockers: list[str]) -> None:
@@ -1429,6 +1441,8 @@ def _declare_model_inputs(doc: dict, layers: list,
                 stage_inputs = layer.get("inputs") or layer.get("in")
                 if isinstance(stage_inputs, str):
                     stage_inputs = [stage_inputs]
+                if _produces_tokens(layer.get("op")):
+                    id_views.add(str(layer.get("name")))
                 if _is_ids_view(layer.get("op")) and len(stage_inputs) == 1 \
                         and (stage_inputs[0] in declared
                              or stage_inputs[0] in id_views):

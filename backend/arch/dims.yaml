@@ -1712,7 +1712,6 @@ symbols:
       hidden-correction gate/up projections: two d_model-wide normed streams
       joined (vLLM models/hy_v4/nvidia/dfly.py:94-108 and :119-136; checkpoint
       model.dfly_layers.mtp_fusion.eh_proj.weight [6144, 12288]).
-    derived: 2 * d_model
     used_by: Hy4
   d_ffn_correction:
     kind: split_width
@@ -1723,7 +1722,6 @@ symbols:
       the hidden size but is split by the dense-FFN TP group, not the model
       width (vLLM models/hy_v4/nvidia/dfly.py:119-136).
     config: dfly_hidden_correction_intermediate_size
-    derived: d_model
     used_by: Hy4
   n_dfly_local_window:
     kind: whole

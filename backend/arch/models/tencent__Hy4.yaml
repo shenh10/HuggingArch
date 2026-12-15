@@ -145,6 +145,8 @@ dims:
   # only a node's frame gives a value.
   # DFly2 drafter (config.dfly_*; 5 layers in this checkpoint)
   n_dfly_layers: config.dfly_num_hidden_layers ?? "0"
+  d_fuse_in: "2 * d_model"
+  d_ffn_correction: config.dfly_hidden_correction_intermediate_size ?? d_model
   # The target-history rows beside the reused top-k selection. The config
   # stores null here, which is the source's `or 0`.
   n_dfly_local_window: config.dfly_context_local_window ?? "0"
