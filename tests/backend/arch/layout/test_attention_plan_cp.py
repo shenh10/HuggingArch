@@ -15,6 +15,7 @@ from backend.analyzer import fetch_config
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment
+from backend.arch.ops import OP_REGISTRY
 from backend.arch.layout.attention import (
     ATTENTION_APPLY_OPS,
     ATTENTION_SCORE_OPS,
@@ -29,8 +30,11 @@ from backend.arch.layout.attention_plan import (
 from backend.arch.layout.groups import ProcessGroupFamily
 from backend.arch.layout.layout import Replicated, segmented, sharded
 from backend.arch.layout.layout import physical_local_extent
+from backend.arch.layout.propagation import EdgeState, LayoutPropagation
+from backend.arch.layout.value import ValueProvenance
 from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.loader import get_default_loader
+from backend.arch.spec_tree.nodes import SpecIRNode
 
 
 def _program(model_id: str) -> Program:
@@ -53,6 +57,14 @@ def test_degrees_dividing_includes_one_and_the_extent():
 
 class _Node:
     display_path = "visual.backbone.layers.self_attn"
+
+
+class _State:
+    def __init__(self, rows):
+        self.layout = (Replicated(scope=frozenset({0})),
+                       Replicated(scope=frozenset({0})),
+                       rows,
+                       Replicated(scope=frozenset({0})))
 
 
 def _plan(*, form, resident):
@@ -99,6 +111,152 @@ def test_a_segmented_pairing_axis_refuses_cuts_the_plan_does_not_own():
     plan = _plan(form=AttentionForm.HEAD_REPARTITION, resident=family)
     with pytest.raises(NotImplementedError):
         plan.pairing_whole(_Node(), axis, "s_query")
+
+
+def test_a_segmented_kv_side_axis_is_context_when_its_children_are():
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, Replicated(scope=family.ranks())),
+    ))
+    plan = _plan(form=None, resident=None)
+    assert plan.kv_side_context(
+        _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+    ) == axis
+
+
+def test_a_segmented_kv_side_axis_can_be_the_decode_new_token_write():
+    cache = ProcessGroupFamily("dcp", ((0, 1),))
+    axis = segmented((
+        (0, 1, Replicated(scope=cache.ranks())),
+        (1, 7, Replicated(scope=cache.ranks())),
+    ))
+    plan = AttentionPlan(
+        name="dcp",
+        form=AttentionForm.CACHE_SHARD,
+        phase="decode",
+        universe=cache.ranks(),
+        resident=None,
+        cache=cache,
+        attention_tp=None,
+        parallel=None,
+        families={},
+    )
+    assert plan.kv_side_context(
+        _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+    ) == sharded(cache)
+
+
+def test_a_segmented_kv_side_axis_refuses_a_real_cut():
+    family = ProcessGroupFamily("cp", ((0, 1),))
+    other = ProcessGroupFamily("other", ((0, 2), (1, 3)))
+    axis = segmented((
+        (0, 1, Replicated(scope=family.ranks())),
+        (1, 4, sharded(other)),
+    ))
+    plan = _plan(form=None, resident=None)
+    with pytest.raises(NotImplementedError):
+        plan.kv_side_context(
+            _Node(), _State(axis), [[1, 8, 8, 64]] * 2, "s_kv"
+        )
+
+
+def _segmented_kv(rule):
+    return segmented((
+        (0, 1, Replicated(scope=rule.universe)),
+        (1, 7, Replicated(scope=rule.universe)),
+    ))
+
+
+def _edge(rule, rows, *, provenance=None):
+    whole = Replicated(scope=rule.universe)
+    return EdgeState((whole, whole, rows, whole), provenance=provenance)
+
+
+def test_attention_score_and_apply_pass_a_whole_segmented_kv_axis():
+    rule = LayoutPropagation.of(ParallelConfig(), "prefill")
+    rows = _segmented_kv(rule)
+    score_node = SpecIRNode(
+        name="score", op="attention_score", is_component=False, uid=99
+    )
+    _required, produced = rule.transition(
+        score_node,
+        [_edge(rule, rule.replicated()), _edge(rule, rows)],
+        False,
+        [[1, 8, 8, 64], [1, 8, 8, 64]],
+        op_spec=OP_REGISTRY["attention_score"],
+    )
+    assert produced.layout[3] == rows
+    apply_node = SpecIRNode(
+        name="apply", op="attention_apply", is_component=False, uid=100
+    )
+    _required, produced = rule.transition(
+        apply_node,
+        [produced, _edge(rule, rows)],
+        False,
+        [[1, 8, 8, 64], [1, 8, 8, 64]],
+        op_spec=OP_REGISTRY["attention_apply"],
+    )
+    assert produced.layout[2] == rule.replicated()
+
+
+def test_decode_attention_accepts_a_whole_segmented_new_token_write():
+    rule = LayoutPropagation.of(
+        ParallelConfig(tp_attention=8, dcp=2), "decode"
+    )
+    rows = _segmented_kv(rule)
+    score = EdgeState(
+        (
+            rule.replicated(),
+            rule.replicated(),
+            rule.replicated(),
+            sharded(rule.cache_family),
+        ),
+        provenance=ValueProvenance(99, (("query", 1),)),
+    )
+    node = SpecIRNode(
+        name="apply", op="attention_apply", is_component=False, uid=100
+    )
+    required, _produced = rule.transition(
+        node,
+        [score, _edge(rule, rows)],
+        False,
+        [[1, 8, 8, 64], [1, 8, 8, 64]],
+        op_spec=OP_REGISTRY["attention_apply"],
+    )
+    kernels = getattr(required, "kernels", required)
+    assert kernels[1].layout[2] == sharded(rule.cache_family)
+
+
+def test_decode_attention_refuses_a_real_segmented_new_token_cut():
+    rule = LayoutPropagation.of(
+        ParallelConfig(tp_attention=8, dcp=2), "decode"
+    )
+    other = ProcessGroupFamily("other", ((0, 2), (1, 3), (4, 6), (5, 7)))
+    rows = segmented((
+        (0, 2, Replicated(scope=rule.universe)),
+        (2, 8, sharded(other)),
+    ))
+    score = EdgeState(
+        (
+            rule.replicated(),
+            rule.replicated(),
+            rule.replicated(),
+            sharded(rule.cache_family),
+        ),
+        provenance=ValueProvenance(99, (("query", 1),)),
+    )
+    node = SpecIRNode(
+        name="apply", op="attention_apply", is_component=False, uid=100
+    )
+    with pytest.raises(ValueError, match="decode V leaf arrived cut"):
+        rule.transition(
+            node,
+            [score, _edge(rule, rows)],
+            False,
+            [[1, 8, 10, 64], [1, 8, 10, 64]],
+            op_spec=OP_REGISTRY["attention_apply"],
+        )
 
 
 def test_ulysses_lists_divisors_pcp_is_unconstrained():

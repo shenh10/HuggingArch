@@ -26,6 +26,7 @@ from .layout import (
     Product,
     Replicated,
     Segmented,
+    axis_fully_replicated,
     block,
     physical_local_extent,
     product,
@@ -594,10 +595,7 @@ class AttentionPlan:
 
     def pairing_whole(self, node: Any, axis: AxisLayout, what: str) -> None:
         """An attention pairing axis — whole, or owned by the active plan."""
-        whole = isinstance(axis, Replicated)
-        if not whole and isinstance(axis, Segmented):
-            whole = all(isinstance(child, Replicated)
-                        for _offset, _extent, child in axis.segments)
+        whole = axis_fully_replicated(axis)
         plan_owned = self.form is not None and self.resident is not None and (
             (isinstance(axis, Block) and axis.is_sharded_on(self.resident))
             or (
@@ -714,7 +712,7 @@ class AttentionPlan:
                         in_shapes: Sequence[Any], what: str) -> AxisLayout:
         context = state.layout[INTERIOR_ROWS_AXIS]
         if self.form == AttentionForm.CACHE_SHARD:
-            if not isinstance(context, Replicated):
+            if not axis_fully_replicated(context):
                 raise ValueError(
                     f"{node.display_path}: the decode K/V leaf arrived cut "
                     f"({context!r}); the new-token write is per-rank whole")
@@ -724,7 +722,7 @@ class AttentionPlan:
                     f"{node.display_path}: cache length {extent} does not "
                     f"divide the dcp degree {self.cache.group_size}"))
             return sharded(self.cache)
-        if isinstance(context, Replicated):
+        if axis_fully_replicated(context):
             return context
         raise NotImplementedError(
             f"TODO: {node.display_path}: {what} cut {context!r} has no "
