@@ -1,0 +1,100 @@
+# Routed expert bank of soft-capped SwiGLU FFNs (Inkling2Experts,
+# modeling_inkling2.py:756-793), plus this checkpoint's modelopt-NVFP4
+# quantization layout, whose sidecar naming no registered scheme composes:
+# the sidecars sit at `<w>_weight_scale` / `<w>_weight_amax` /
+# `<w>_weight_outer_scale_denominator` (a `_scale` append to the bare
+# `w13_weight` / `w2_weight`, not the schemes' dot-suffix `.weight_scale`),
+# so the bank declares its storage directly:
+#   - each projection is ONE custom-op node (`packed_expert_linear`, a linear
+#     map over the dequantized weight) that OWNS its packed bank at the
+#     STORED shape (FP4-packed, half the logical contraction width on layers
+#     0-39; FP8-E4M3 at the logical width on layers 40-47) via the node
+#     `shape:` — the layout walk needs a `[Out, In]` weight, and the packed
+#     last axis is the storage fact `d_w13_in_stored` / `d_w2_in_stored`
+#     carry. The dequantization itself is kernel in-flight detail (no
+#     registered op is a dtype/packing view), so no graph node models it.
+#   - the scale / amax / outer_scale_denominator sidecars are
+#     quantization-metadata parameters (the amax / denominator ship only on
+#     layers 0-39 and are declared at model level — see the spec's
+#     `llm.layers.nv4_*` rows).
+#
+# Activation is Inkling2SoftcappedSwiGLU (modeling_inkling2.py:742-753): the
+# sigmoid sees the RAW gate while the softcaps bound only the linear
+# factors —
+#   h = (c_g * tanh(gate / c_g)) * sigmoid(gate) * (c_u * tanh(up / c_u))
+# The cap values (config mlp_gate_softcap / mlp_up_softcap) are not dims —
+# `scale_const` prices per element whatever its constant.
+#
+# Required dims: d_model, d_ffn (the expert width), n_expert_copies,
+#   d_w13_in_stored / d_w2_in_stored (stored contraction widths),
+#   d_w13_scale_w / d_w2_scale_w (scale-grid widths).
+role: ffn_moe
+description: "Routed expert bank of soft-capped SwiGLU FFNs with FP4/FP8-packed storage (each projection owns its packed bank at the stored shape; dequant is kernel in-flight) and modelopt-style `_weight_scale`/`_amax` sidecars declared as quantization metadata. Inkling-2 experts."
+custom_ops:
+  packed_expert_linear:
+    # The layout walk's linear family: one `[Out, In]` weight contracting the
+    # operand's last axis. The contraction axis's label is an EXPRESSION, not
+    # a bare name: the checkpoint stores the bank FP4-packed (two values per
+    # U8) on layers 0-39, so the stored weight's in-width is the logical width
+    # `In_logical` over the per-layer packing factor `pack` (2 on NVFP4
+    # layers, 1 on the FP8 tail) — and a non-identifier label never votes in
+    # arrival label binding, so the activation's logical width cannot rebind
+    # it. The kernel dequantizes in flight and contracts the logical width;
+    # only the FLOPs read `In_logical`.
+    flops: "2 * B * s_ctx * In_logical * Out"
+    params: "(In_logical // pack) * Out"
+    weight_shape: [Out, "In_logical // pack"]
+    # The activation's contraction axis carries the same label as the stored
+    # weight's in-axis: the engine requires the node's declared stored shape to
+    # END IN the op's own weight shape (projection: "the declared weight shape
+    # [384, 4608, 2304] does not end in the op's own weight [4608, 4608]") and
+    # requires every coupled label to be an operand axis label ("a name no
+    # operand carries tags no axis at all"). So a logical-width activation over
+    # a packed stored weight is not statable here; the label is the stored
+    # width and only the FLOPs read the logical one (see UNRESOLVED (h) in the
+    # model spec).
+    signature:
+      x: [B, s_ctx, "In_logical // pack"]
+      w_scale: [E_copies, Out, ScaleW]
+    shape_kind: axis_replace
+    out_key: Out
+    axis_locked: -1
+    couples_on: ["In_logical // pack"]
+    weight_tensor_suffix: ""
+    formula: "y = dequant(w_packed, w_scale) . x  (modelopt NVFP4: E2M1 packed 2-per-U8 + E4M3 scale per 16; FP8-E4M3 on the tail layers)"
+    description: "Per-expert linear over the dispatch buffer against the packed expert bank the node owns at its STORED shape (modeling_inkling2.py:756-793 — Inkling2Experts.w13_weight / w2_weight are naked nn.Parameter banks with the experts on the leading axis). No registered op owns a weight whose stored contraction width differs from the logical one (a scheme would emit that storage; this checkpoint's `_weight_scale`/`_amax`/`_outer_scale_denominator` sidecar naming matches no registered scheme), so the storage is declared directly and the dequantization is the kernel's in-flight detail."
+graph:
+  # The block-scale grid is an operand of the quantized matmul: the kernel
+  # dequantizes the packed bank against it (vllm/models/inkling2/nvidia/moe.py:260-268
+  # `act, act_scale, row_scale = quantized ... getattr(self, f"{name}_weight_scale")`).
+  w13_weight:  { op: packed_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
+                 shape: [n_expert_copies, "2 * d_ffn", d_w13_in_stored],
+                 weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { segments: [{ segment: gate, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }, { segment: up, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }] }, { replicated: true }],
+                 expert_weight: leading_axis }
+  gate_slice:   { op: slice, in: w13_weight, dims: { in: "2 * d_ffn", out: d_ffn } }
+  # gate is the FIRST half, up the SECOND (`gate, up = gate_up.chunk(2, dim=-1)`,
+  # modeling_inkling2.py:750-752).
+  up_slice:     { op: slice, in: w13_weight, dims: { in: "2 * d_ffn", out: d_ffn, start: d_ffn } }
+  gate_cap_in:  { op: scale_const, in: gate_slice, dims: { in: d_ffn } }
+  gate_tanh:    { op: tanh, in: gate_cap_in, dim: d_ffn }
+  gate_cap:     { op: scale_const, in: gate_tanh, dims: { in: d_ffn } }
+  gate_sig:     { op: sigmoid, in: gate_slice, dim: d_ffn }
+  gate_term:    { op: mul, in: [gate_cap, gate_sig], dim: d_ffn }
+  up_cap_in:    { op: scale_const, in: up_slice, dims: { in: d_ffn } }
+  up_tanh:      { op: tanh, in: up_cap_in, dim: d_ffn }
+  up_cap:       { op: scale_const, in: up_tanh, dims: { in: d_ffn } }
+  act:          { op: mul, in: [gate_term, up_cap], dim: d_ffn }
+  w2_weight:   { op: packed_expert_linear, in: [act, w2_weight_scale], dims: { In_logical: d_ffn, pack: "d_ffn // d_w2_in_stored", Out: d_model, E_copies: n_expert_copies, ScaleW: d_w2_scale_w },
+                 shape: [n_expert_copies, d_model, d_w2_in_stored],
+                 weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { replicated: true }],
+                 expert_weight: leading_axis }
+  # modelopt NVFP4 / FP8 block-scale grids (quantization metadata, 0 params),
+  # read by the quantized matmul they scale (see the two nodes above).
+  w13_weight_scale: { op: parameter_tensor, quant_metadata: true, shape: [n_expert_copies, "2 * d_ffn", d_w13_scale_w],
+                      weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { replicated: true }],
+                      expert_weight: leading_axis }
+  w2_weight_scale:  { op: parameter_tensor, quant_metadata: true, shape: [n_expert_copies, d_model, d_w2_scale_w],
+                      weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { replicated: true }],
+                      expert_weight: leading_axis }
+
+outputs: [w2_weight]

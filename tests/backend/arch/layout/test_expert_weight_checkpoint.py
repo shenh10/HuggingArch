@@ -59,15 +59,15 @@ def _rows(stem: str):
 
 
 class TestTheDeclarationsAreAClosedSet:
-    def test_the_31_expert_weight_declarations_are_an_explicit_closed_set(
+    def test_the_38_expert_weight_declarations_are_an_explicit_closed_set(
             self):
         declared = [copy_contracts.contract(*d)
                     for d in copy_contracts.declarations()]
         # Counted over the LIST, so a duplicate declaration is red too.
-        assert len(declared) == len(set(declared)) == 31
+        assert len(declared) == len(set(declared)) == 38
         assert set(declared) == copy_contracts.load()
         assert copy_contracts.encoding_counts(declared) == collections.Counter(
-            {"unrolled": 18, "leading_axis": 13})
+            {"unrolled": 18, "leading_axis": 20})
 
     def test_every_encoding_is_one_of_the_two(self):
         assert {c[2] for c in copy_contracts.load()} == {

@@ -2935,6 +2935,128 @@
       }
     }
   },
+  "thinkingmachines__Inkling-2-Small": {
+    "1": {
+      "one": {
+        "max_tokens_per_item": 49,
+        "media": {
+          "pixel_values": {
+            "img_h": 280,
+            "img_w": 280,
+            "n_img": 1
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49
+        },
+        "output_cache_bytes_per_token": 9216,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 3631104,
+            "act_read_bytes": 15856576,
+            "act_write_bytes": 14225984,
+            "flops": 121986816944,
+            "handoff_rows": {
+              "visual": [
+                49
+              ]
+            },
+            "params": 327693312,
+            "weight_bytes_per_rank": 655386624
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 560,
+            "img_w": 280,
+            "n_img": 2
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196
+        },
+        "output_cache_bytes_per_token": 9216,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 22988928,
+            "act_read_bytes": 73143936,
+            "act_write_bytes": 66633856,
+            "flops": 501545969760,
+            "handoff_rows": {
+              "visual": [
+                196
+              ]
+            },
+            "params": 327693312,
+            "weight_bytes_per_rank": 655386624
+          }
+        }
+      }
+    },
+    "8": {
+      "one": {
+        "max_tokens_per_item": 49,
+        "media": {
+          "pixel_values": {
+            "img_h": 280,
+            "img_w": 280,
+            "n_img": 1
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49
+        },
+        "output_cache_bytes_per_token": 9216,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 2899968,
+            "act_read_bytes": 15856576,
+            "act_write_bytes": 14225984,
+            "flops": 121986816944,
+            "handoff_rows": {
+              "visual": [
+                49
+              ]
+            },
+            "params": 327693312,
+            "weight_bytes_per_rank": 148635904
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 560,
+            "img_w": 280,
+            "n_img": 2
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196
+        },
+        "output_cache_bytes_per_token": 9216,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 5308416,
+            "act_read_bytes": 73143936,
+            "act_write_bytes": 66633856,
+            "flops": 501545969760,
+            "handoff_rows": {
+              "visual": [
+                196
+              ]
+            },
+            "params": 327693312,
+            "weight_bytes_per_rank": 148635904
+          }
+        }
+      }
+    }
+  },
   "zai-org__GLM-5.3-Flash": {
     "1": {
       "one": {

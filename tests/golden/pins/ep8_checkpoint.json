@@ -117,6 +117,10 @@
     "tencent__Hy4-preview.json": {
       "match/header_ok": 4
     },
+    "thinkingmachines__Inkling-2-Small.json": {
+      "match/header_ok": 4,
+      "unexplained/header_ok": 2
+    },
     "zai-org__GLM-4.5-Air.json": {
       "match/header_ok": 3
     },
@@ -179,6 +183,7 @@
     "stepfun-ai__Step-5-Preview.json": "b9d404ce307097be",
     "tencent__Hy3.json": "f929b499b2cb03ec",
     "tencent__Hy4-preview.json": "5c188a0a2d1e81f0",
+    "thinkingmachines__Inkling-2-Small.json": "b8fe027d2ff490bc",
     "zai-org__GLM-4.5-Air.json": "602efefb9d8bb47f",
     "zai-org__GLM-4.5.json": "8fb682c3cce82911",
     "zai-org__GLM-5.1.json": "03a26905ff0b21e0",
@@ -227,6 +232,7 @@
     "stepfun-ai__Step-5-Preview.json": 6,
     "tencent__Hy3.json": 3,
     "tencent__Hy4-preview.json": 4,
+    "thinkingmachines__Inkling-2-Small.json": 6,
     "zai-org__GLM-4.5-Air.json": 3,
     "zai-org__GLM-4.5.json": 3,
     "zai-org__GLM-5.1.json": 3,

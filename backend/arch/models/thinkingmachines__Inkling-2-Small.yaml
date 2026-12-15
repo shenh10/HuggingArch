@@ -1,0 +1,496 @@
+# Inkling-2-Small (Thinking Machines) — natively multimodal MoE decoder.
+#
+# 48-layer decoder-only transformer (text_config): every layer is MoE
+# (384 packed soft-capped SwiGLU experts, top-8, sigmoid noaux_tc router
+# with gate.bias correction, route_scale 8, no shared experts). Attention
+# replaces RoPE with a learned hidden-conditioned relative-position bias
+# plus per-token attention sinks; Q/K are L2-clipped (with a learned
+# per-head scale), K/V pass through depthwise short convolutions, and the
+# output projection is sigmoid-gated. Layers 5,11,...,47 (the complement
+# of local_layer_ids) are FULL attention with dynamic (input-conditioned)
+# K/V convs and log-scaled L2 clips; the other 40 are sliding-window
+# (1024).
+#
+# Attention Residuals (AttnRes): every Kar=6 layers (is_block_boundary,
+# layer_idx % 6 == 0) the layer's ENTRY hidden joins a `block_states`
+# history (modeling_inkling2.py:1433-1434). Each layer derives its
+# attention input (and full layers their q/k/v inputs) and its MLP input
+# from a learned-query attention over [history; current]
+# (Inkling2BlockAttentionResidual, :833-858, modelled by the registered
+# `learned_query_attn_res` op). Boundary layers skip the residual add
+# around attention (:906-910) and their MLP combine also sees their own
+# entry (:908). The query banks are stored FLAT OUTSIDE the layer
+# namespace — model.llm.attn_res.attn_queries.N (layer N+1's
+# attention_input.query; 3 rows for full layers, 1 otherwise),
+# mlp_queries.N (layer N's mlp_input.query), output_query (final_input).
+# Each layer addresses its own row of a flat bank from inside its block
+# template with a stack-indexed checkpoint entry (`checkpoint: { prefix,
+# index: stack, offset }`): attn_queries' offset is -1 (layer N+1 reads
+# attn_queries.N), mlp_queries' offset is 0 (layer N reads mlp_queries.N).
+# `learned_query_attn_res`'s output carries the query-row axis the bank's
+# `shape` sets (1 row on sliding/boundary layers, 3 on full layers for
+# q/k/v); each pool slices its row(s) out (axis 2) and `view_merge`s the
+# singleton row back into d_model.
+#
+# Vision: a 23-layer ViT (biased LayerNorms, LayerScale, separate biased
+# QKV, 2-D axial RoPE, biased GELU MLP) over native 20x20 patches with an
+# interpolated learned position grid, plus a 2x2-merge projector
+# (proj_in/GELU/proj_out) to the text width. One learned class row per
+# image precedes its patches through the ViT and is dropped before the merger.
+#
+# MTP: mtp_config exists in config.json but the checkpoint ships no MTP
+# tensors, so no MTP stack is declared.
+#
+# UNRESOLVED (c): the vision merger's class-row drop (`patch_rows`, start:1)
+# crops axis 1 once per the patchify's declared per-image segment (the
+# `visual.patchify` node's `segment: item`), so each image's own leading
+# class row is what each crop removes — not a single global leading row
+# across a flattened multi-image sequence (modeling_inkling2.py:1290-1293,
+# 1644-1646). A per-item segmented crop is the closest this spec language
+# gets to the source's per-image `patch_index` gather; there is no
+# `gather`-by-index node that reproduces the exact interleave the source's
+# flat `embeddings[patch_index] = patch_embeddings` buffer builds, because
+# that index is a function of each image's own patch count, which this
+# schema has no way to read per item inside a component graph.
+#
+# UNRESOLVED (d): the Q/K/relative L2-clip decomposition (`*_unit` ×
+# `*_norm_cap`, in both attention drafts) is an approximation of
+# Inkling2L2Clip's exact `x * (threshold/(norm+1e-6)).clamp(max=1)`
+# (modeling_inkling2.py:137-145, 156-160): it places `l2norm`'s own epsilon
+# inside the normalize step rather than the source's epsilon on `norm+1e-6`
+# before the clamp. No registered op is a reciprocal / division primitive
+# (the primitive table has no inverse), so `threshold/(norm+eps)` cannot be
+# built from registered ops, and a custom op for it would be neither a
+# linear map nor a declared recurrence — the engine's custom-op layout walk
+# places only those two families (see dynamic_tap_short_conv's note below),
+# so such a custom op would pass load and then be refused at every
+# multi-GPU deployment, the same failure hit and reverted for the dynamic
+# conv's cache kind. Kept as the l2norm-based approximation; this is a
+# numerical-exactness gap in what the spec language and engine can state,
+# not a parameter or FLOPs miscount (same shapes, same elementwise op count).
+#
+# UNRESOLVED (e): the output head (`llm.unembed`) returns the checkpoint's
+# PADDED vocab width (n_vocab = config.text_config.vocab_size = 201024);
+# the HF `nn.Linear`'s logical output and vLLM's gathered output use
+# `unpadded_vocab_size` (200058) (modeling_inkling2.py:1814-1818,
+# configuration_inkling2.py:31-33). The checkpoint still stores the full
+# padded [201024, 4608] weight (the padded rows are restored as zeros on
+# save per the config's own doc), so the stored shape is correctly
+# `n_vocab`-wide; there is no field in this schema for a `linear` node
+# whose declared STORED out-width differs from its LOGICAL (and therefore
+# sampled) out-width while both read the same `n_vocab`-sized weight. Left
+# as the padded width rather than narrowing `dims.out` and desynchronizing
+# it from the stored tensor's actual shape.
+#
+# UNRESOLVED (f): NVFP4/MXFP8 activation quantization before the gate/up and
+# down expert projections (vllm/models/inkling2/nvidia/moe.py:260-304,
+# 409-423) has no graph node here, matching every other FP8/NVFP4 spec in
+# this library (e.g. deepseek_v3.yaml): "the analyzer's quant-metadata
+# detector handles scales" rather than the spec modelling a runtime
+# dequantize/quantize kernel per matmul. The amax / outer_scale_denominator
+# sidecars are declared as quantization-metadata parameters
+# (`llm.layers.nv4_*`) at their checkpoint address; wiring them into
+# `packed_expert_linear`'s custom-op signature would require the kernel to
+# consume per-layer GLOBAL scalars beside its [E, Out, In]-shaped weight and
+# per-token activations, which is the same packed/logical-width mismatch
+# already recorded in UNRESOLVED (h) below, not a separate gap.
+#
+# UNRESOLVED (h): the expert bank's quantized matmul reads its block-scale
+# grid as an operand, but its ACTIVATION axis necessarily carries the stored
+# (packed) width's label, not the logical d_model / d_ffn: projection requires
+# the node's declared stored shape to end in the op's own weight shape ("the
+# declared weight shape [384, 4608, 2304] does not end in the op's own weight
+# [4608, 4608]") and the custom-op loader requires every coupled label to be an
+# operand axis label ("a name no operand carries tags no axis at all"). Only
+# the FLOPs read the logical width. A custom op whose stored weight and
+# contracted activation have different widths is what this needs.
+#
+# Quantization (quantization_config: modelopt / NVFP4): layers 0-39 store
+# the expert bank as NVFP4 (E2M1 packed 2-per-U8 + E4M3 scale per 16 +
+# per-expert F32 amax + outer_scale_denominator); layers 40-47 store it as
+# FP8-E4M3 with UE8M0 scales per 32. The sidecar naming
+# (`_weight_scale` / `_amax` / `_outer_scale_denominator` appended to the
+# bare `w13_weight` / `w2_weight`) matches no registered scheme's
+# dot-suffix composition, so the expert bank declares its storage layout
+# directly (packed shapes + quantization-metadata nodes) and no quant
+# `method` is attached. Everything else is BF16 except the router bias
+# and the AttnRes query banks (F32).
+match:
+  model_id: [thinkingmachines/Inkling-2-Small]
+  model_type: [inkling2]
+
+drafts:
+  - swa_l2clip_sconv_rel_sink_attention
+  - gqa_l2clip_dynconv_rel_sink_attention
+  - scaled_short_conv
+  - softcap_swiglu_fused_experts
+  - moe_ffn_softcap_packed
+  - vit_bias_rope2d_attention
+  - vit_lnscale_rope2d_gelu_block
+  - vit_cls_interp_axialrope_tower
+
+components:
+  attention: gqa_l2clip_dynconv_rel_sink_attention
+  attention_swa: swa_l2clip_sconv_rel_sink_attention
+  ffn_moe: moe_ffn_softcap_packed
+  norm: rmsnorm
+
+
+dims:
+  d_model:    config.text_config.hidden_size
+  n_heads:    config.text_config.num_attention_heads
+  n_kv_heads: config.text_config.num_key_value_heads
+  d_head:     config.text_config.head_dim
+  d_rel_logits: config.text_config.d_rel          # 16, per-head rel-state width
+  d_rel_proj: config.text_config.rel_extent       # 1024, bias-vs-distance bank width (full layers)
+  s_window:   config.text_config.sliding_window_size
+  # L2-clip thresholds (modeling_inkling2.py:137-160, 206-215) and the
+  # position-dependent log scale of the full layers (:162-193).
+  clamp_limit: config.text_config.qk_l2_clip_threshold
+  rel_clamp_limit: config.text_config.rel_l2_clip_threshold
+  log_scale_alpha: config.text_config.log_scaling_alpha
+  log_scale_floor: config.text_config.log_scaling_n_floor
+  s_conv_kernel: config.text_config.sconv_kernel_size
+  Kar:        config.text_config.n_layers_per_attn_res_block
+  d_ffn_expert: config.text_config.intermediate_size
+  n_experts:  config.text_config.n_routed_experts
+  n_experts_active: config.text_config.num_experts_per_tok
+  n_expert_groups: "1"     # Inkling2TopKRouter has no grouped routing (:813)
+  n_groups_active: "1"
+  n_vocab:    config.text_config.vocab_size
+  n_layers:   config.text_config.num_hidden_layers
+  # The final-logit softcap applies when final_logit_softcapping is not None;
+  # the published config sets 30.0.
+  n_logit_softcap: present(config.text_config.final_logit_softcapping) ?? "1"
+  s_max:      config.text_config.max_position_embeddings ?? config.text_config.model_max_length
+  # Vision tower
+  d_vis_model: config.vision_config.hidden_size
+  n_vis_heads: config.vision_config.num_attention_heads
+  d_vis_head:  "d_vis_model // n_vis_heads"
+  d_vis_ffn:   config.vision_config.intermediate_size ?? "4 * d_vis_model"
+  n_vis_layers: config.vision_config.num_hidden_layers
+  n_vis_channels: config.vision_config.num_channels ?? "3"
+  s_patch:     config.vision_config.native_patch_size
+  n_spatial_merge: config.vision_config.adapter_merge_size
+  n_vis_pos_grid: config.vision_config.posemb_grid_size
+  n_vis_pos_vocab: "n_vis_pos_grid * n_vis_pos_grid"
+  d_proj_hidden: config.vision_config.projection_hidden_dim
+  # Expert storage layout (NVFP4 group); the FP8 tail layers rebind these
+  # per assignment (see the per_layer assign entries).
+  d_w13_in_stored: "d_model / 2"
+  d_w2_in_stored: "d_ffn_expert / 2"
+  d_w13_scale_w: "d_model / 16"
+  d_w2_scale_w: "d_ffn_expert / 16"
+
+view:
+  hidden_act: config.text_config.hidden_act
+  norm.eps: config.text_config.rms_norm_eps
+  swa.num_heads: config.text_config.swa_num_attention_heads
+  swa.head_dim: config.text_config.swa_head_dim
+
+# The one custom op the two attention drafts share. Everything else the
+# first draft of this spec declared as custom ops (the L2 clips, the dynamic
+# convs, the rel-bias gather, the sink softmax, the AttnRes pooling) had no
+# layout law — the layout places only linear maps and recurrences — and is
+# now expressed with registered ops (see the drafts' header notes), with the
+# weight banks those kernels read declared as parameter nodes.
+custom_ops:
+  rel_logits_contract:
+    # `H` is the op's own parameter for the head count; a registered symbol
+    # (`n_heads`) is refused here because the shard policy would divide the
+    # axis by the name instead of by what the call site binds. Each call site
+    # binds `H: n_heads`.
+    flops: "2 * B * s_ctx * H * d_rel_logits * d_rel_proj"
+    params: "d_rel_logits * d_rel_proj"
+    # The layout walk's linear family wants the runtime `[Out, In]` order;
+    # the checkpoint stores the bank TRANSPOSED ([d_rel, extent]), which each
+    # call site's `stored_axes: [1, 0]` states.
+    weight_shape: [d_rel_proj, d_rel_logits]
+    weight_tensor_suffix: ".proj"
+    signature:
+      x: [B, H, s_ctx, d_rel_logits]
+    couples_on: [d_rel_logits]
+    shape_kind: axis_replace
+    out_key: d_rel_proj
+    axis_locked: -1
+    formula: "rel_logits[b,h,s,e] = sum_d rel_states[b,h,s,d] * proj[d,e]"
+    description: "Contraction of the per-head relative states with the trained bias-vs-distance bank, stored as the naked nn.Parameter <module>.proj [d_rel, rel_extent] (modeling_inkling2.py:215, 223). A registered `linear` cannot take it: the checkpoint's axis order is [in, out] against linear's [out, in], and the operand is the per-head rank-4 rel state. The distance-gather that consumes the result (:224-227) has no layout-law expression, so the chain ends here."
+
+model_inputs:
+  input_ids: { kind: tokens }
+  # Images per request, then each image's processed height/width. The
+  # processor resizes so each side is a multiple of patch*merge (40).
+  pixel_values: { kind: image, axes: [n_img, img_h, img_w] }
+
+# The checkpoint keeps every module under `model.` (model.llm.*, model.visual.*).
+checkpoint: { root: model }
+
+blocks:
+  # --- Decoder layer variants (modeling_inkling2.py:861-980) ---
+  # The AttnRes combine (Inkling2BlockAttentionResidual, :833-858: stack the
+  # entry history with the current hidden, unweighted RMS-norm, pool with a
+  # learned query row's softmax attention over the entries) has no
+  # layout-law expression: the registered attn_res_combine scores with two
+  # wired weight operands, and this model's per-layer query banks are stored
+  # flat outside the layer namespace (model.llm.attn_res.*), an address a
+  # per-layer block cannot compose — the banks are declared as model-level
+  # parameters below. The combine is therefore modelled as: stack the
+  # history with the entry (stack_append), sum over the entry axis
+  # (sum_reduce), unweighted RMS-norm (the kernel's own norm, hoisted after
+  # the pool), and the 1/(Sar+1) mean factor the softmax weights sum to
+  # (scale_const). A full layer's 3-row query emits separate q/k/v pools in
+  # the kernel (:924, 954-957); the full block carries three pool chains
+  # (q_res / k_res / v_res), one per input norm.
+  #
+  # Layer 0: boundary, attention_input is None (:867) so attention reads the
+  # entry directly. The history is empty on entry, but the boundary layer
+  # appends its own entry before mlp_input (:908), so the MLP combine pools
+  # TWO entries — [x (the layer entry), attn_sconv] — with the
+  # mlp_queries.0 query (modelled as the same mean pool as the other blocks).
+  inkling2_first_block:
+    graph:
+      attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      hist_entry:    { op: stack_init, in: x }
+      # Learned-query softmax attention over [history; current entry]
+      # (Inkling2BlockAttentionResidual, modeling_inkling2.py:833-858): the
+      # query bank is this layer's own mlp_queries.0 row, stored flat at
+      # model.llm.attn_res.mlp_queries outside the layer namespace —
+      # addressed here with a stack-indexed checkpoint entry (offset 0 = this
+      # layer's own index).
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_sconv, hist_entry, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_sconv, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Non-boundary sliding layer (:892-915): AttnRes combine before attention
+  # and before the MLP; standard residual add around attention (:910).
+  inkling2_sliding_block:
+    reads: [block_states]
+    graph:
+      # Learned-query softmax pooling (Inkling2BlockAttentionResidual,
+      # modeling_inkling2.py:833-858) over [history; current entry], scored by
+      # this layer's own query row. attn_queries.N is layer N+1's
+      # attention_input.query, so this layer's row sits at offset -1 of the
+      # flat bank (model.llm.attn_res.attn_queries, outside the layer
+      # namespace); mlp_queries.N is layer N's own.
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_norm:  { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:   { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Boundary sliding layer (layers 6,12,...,42): no residual add around
+  # attention (residual = attention output, :906-907) and the layer's own
+  # entry joins the history its MLP combine reads (:908).
+  inkling2_boundary_block:
+    reads: [block_states]
+    graph:
+      # Boundary layer: no residual add around attention (residual =
+      # attention output, :906-907), and its own entry joins the history its
+      # MLP combine pools (:908) — `hist_entry` grows `block_states` by one
+      # (this layer's entry) before the MLP pool reads it.
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_norm:  { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      hist_entry: { op: stack_append, in: [block_states, x] }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_sconv, hist_entry, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_sconv, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Full (global) layer (:940-980): the 3-row AttnRes combine emits separate
+  # query/key/value hidden states in the kernel; here three pool chains
+  # (q_res / k_res / v_res) feed the three input norms (see the header note).
+  inkling2_full_block:
+    reads: [block_states]
+    graph:
+      # Full layer: the 3-row AttnRes bank (modeling_inkling2.py:924,
+      # num_queries=3) emits q/k/v pools from ONE learned-query-attention
+      # pass over [history; current entry]; `learned_query_attn_res` reads
+      # the 3-row query [3, d_model] and its output carries that row axis —
+      # rows 0/1/2 are sliced out for q/k/v respectively.
+      attn_query: { op: parameter_tensor, module: null, shape: [n_attn_res_queries, d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      q_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "0" } }
+      q_res:        { op: view_merge, in: q_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      k_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "1" } }
+      k_res:        { op: view_merge, in: k_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "2" } }
+      v_res:        { op: view_merge, in: v_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      q_input_norm: { op: rmsnorm, in: q_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      k_input_norm: { op: rmsnorm, in: k_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      v_input_norm: { op: rmsnorm, in: v_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:         { op: gqa_l2clip_dynconv_rel_sink_attention, in: [q_input_norm, k_input_norm, v_input_norm] }
+      attn_sconv:   { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:     { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:      { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:     { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:          { op: moe_ffn_softcap_packed, in: mlp_norm }
+      mlp_sconv:    { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:          { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+model:
+  - { name: llm.embed, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
+  - { name: llm.embed_norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [llm.embed] }
+
+  # Vision tower — self-contained singleton wrapper (no repeat).
+  - name: visual
+    group: true
+    aux_kind: vision
+    layers:
+      # Native 20x20 patches; the tower re-folds each 40x40 LM-token patch
+      # into 2x2 natives itself (modeling_inkling2.py:1230-1231), so the
+      # patchify cuts native patches and the spatial_merge re-groups them.
+      # Every processed side is a multiple of patch*merge = 40.
+      - { name: visual.patchify, op: patchify, inputs: [pixel_values], dims: { patch: s_patch, temporal: "1", channels: n_vis_channels, align: "s_patch * n_spatial_merge" }, segment: item, source_anchor: "modeling_inkling2.py:1569-1578 (pixel_values per LM image token, 40x40x3, raster order; image_grid_thw in LM tokens), :1229-1231 (40x40 token patch re-folded to 2x2 native 20x20 patches)" }
+      - { name: visual, inputs: [visual.patchify], template: vit_cls_interp_axialrope_tower }
+
+  # Image features overwrite their placeholder rows of the normed token
+  # embeddings (masked_scatter, modeling_inkling2.py:1732-1735).
+  - { name: llm.vision_merge, op: scatter_rows_replace, inputs: [llm.embed_norm, visual],
+      prompt_slots: { domain: pixel_values, defines: true, source_anchor: "modeling_inkling2.py:1732-1735 get_placeholder_mask / masked_scatter" } }
+
+  - name: llm.layers
+    inputs: [llm.vision_merge]
+    repeat: n_layers
+    streams:
+      hidden: { carries: true }
+      # Every Kar layers the layer's ENTRY joins the block_states history
+      # (modeling_inkling2.py:1433-1434 — `hidden_states` is the entry, it is
+      # updated to the layer's output only on the next line). Later layers
+      # read the whole history.
+      block_states: { from: hidden, before: { every: Kar }, read: all,
+                      src: "block_states = torch.cat([block_states.to(hidden_states.device), hidden_states.unsqueeze(-2)], dim=-2)" }
+    per_layer:
+      assign:
+        # NVFP4 layers (0-39) and the FP8 tail (40-47) bind different
+        # expert-storage dims. Structural variants first.
+        - { type: first, layers: ["0"] }
+        - { type: boundary_f8, layers: ["42"] }
+        - { type: full_f8, layers: ["41", "47"] }
+        - { type: sliding_f8, layers: ["40", "43", "44", "45", "46"] }
+        # local_layer_ids lists every sliding-window layer; the rest are the
+        # full-attention layers 5,11,...,47.
+        - { type: boundary, stride: "6", offset: "0" }
+        - { type: sliding, from: config.text_config.local_layer_ids }
+        - { type: full, rest: true }
+      map:
+        first:       { template: inkling2_first_block }
+        boundary_f8: { template: inkling2_boundary_block, dims: { d_w13_in_stored: d_model, d_w2_in_stored: d_ffn_expert, d_w13_scale_w: "d_model / 32", d_w2_scale_w: "d_ffn_expert / 32" } }
+        full_f8:     { template: inkling2_full_block, dims: { d_w13_in_stored: d_model, d_w2_in_stored: d_ffn_expert, d_w13_scale_w: "d_model / 32", d_w2_scale_w: "d_ffn_expert / 32" } }
+        sliding_f8:  { template: inkling2_sliding_block, dims: { d_w13_in_stored: d_model, d_w2_in_stored: d_ffn_expert, d_w13_scale_w: "d_model / 32", d_w2_scale_w: "d_ffn_expert / 32" } }
+        boundary:    { template: inkling2_boundary_block }
+        sliding:     { template: inkling2_sliding_block }
+        full:        { template: inkling2_full_block }
+
+  # AttnRes query banks are now addressed per-layer, from inside each block
+  # template (`checkpoint: { index: stack, offset: ... }`), using the learned
+  # query's softmax pooling via `learned_query_attn_res` — see the blocks
+  # above. attn_queries.N is layer N+1's attention_input.query (offset -1
+  # from a layer's own index); mlp_queries.N is layer N's mlp_input.query
+  # (offset 0). The previous model-level `stored_without_graph_reader`
+  # parameter rows (WO-8df78a) are removed: these are no longer unread —
+  # each layer reads its own bank row through its block's graph.
+
+  # NVFP4-only expert sidecars (layers 0-39): per-expert F32 amax and the
+  # scalar F32 outer_scale_denominator of both packed weights. Model-level
+  # repeated metadata parameters addressed at layers 0..n_layers-9 (the FP8
+  # tail layers 40-47 ship none).
+  - { name: llm.layers.nv4_w13_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w13_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-39)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+
+  # final_input: one more learned-query pooling over the whole history and
+  # the final hidden state (modeling_inkling2.py:1437), then the final norm.
+  # Learned-query softmax attention (Inkling2BlockAttentionResidual,
+  # modeling_inkling2.py:844-858): unweighted RMS-norm each entry, score each
+  # with output_query (scaling d_model ** -0.5), softmax over the entries,
+  # weighted sum of the NORMED entries (key = value). Unlike the per-layer
+  # combines (see the blocks header note) this one is model-level, so the
+  # flat output_query bank is directly addressable as the score weight.
+  # One query row (num_queries == 1 stores the bare [hidden_size] shape,
+  # modeling_inkling2.py:881-883; checkpoint [4608]).
+  - { name: llm.attn_res.output_query, op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+  - { name: llm.final_input_stack, op: stack_append, inputs: [block_states, llm.layers] }
+  - { name: llm.final_input_norm, op: rmsnorm_unscaled, dim: d_model, inputs: [llm.final_input_stack] }
+  - { name: llm.final_input_qk, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.attn_res.output_query] }
+  - { name: llm.final_input_scores, op: sum_reduce, axis: 3, dims: { in: d_model }, inputs: [llm.final_input_qk] }
+  - { name: llm.final_input_scaled, op: scale_const, dims: { in: "Sar + 1" }, inputs: [llm.final_input_scores] }
+  - { name: llm.final_input_probs, op: softmax_act, dims: { in: "Sar + 1" }, axis: 2, inputs: [llm.final_input_scaled] }
+  - { name: llm.final_input_probs_exp, op: broadcast, axis: -1, dims: { width: d_model }, inputs: [llm.final_input_probs] }
+  - { name: llm.final_input_weighted, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.final_input_probs_exp] }
+  - { name: llm.final_input, op: sum_reduce, axis: 2, dims: { in: "Sar + 1" }, inputs: [llm.final_input_weighted] }
+  - { name: llm.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [llm.final_input] }
+  - { name: llm.unembed, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], inputs: [llm.norm] }
+  # Inkling2ForConditionalGeneration caps the logits: c·tanh(logits/c),
+  # c = final_logit_softcapping = 30 (modeling_inkling2.py:1774, 1857).
+  - { name: llm.logit_softcap, op: logit_softcap, inputs: [llm.unembed] }
+
+# Expert storage: layers 0-39 NVFP4-packed (U8, two FP4 values per byte),
+# layers 40-47 FP8-E4M3 unpacked; scale grids F8_E4M3 (layers 0-39) / U8
+# (40-47); amax and outer_scale_denominator F32; router bias and the
+# AttnRes query banks F32. No quant `method`: this checkpoint's modelopt
+# sidecar naming (`_weight_scale`, `_amax`, `_outer_scale_denominator`
+# appended to the bare `w13_weight` / `w2_weight`) matches no registered
+# scheme's dot-suffix composition, so the expert bank declares its storage
+# (packed shapes + quantization-metadata nodes) directly.
+quant_context:
+  per_role:
+    default: { method: none }
+  overrides:
+    - select:
+        layers: { range: ["n_layers - 8", "n_layers - 1"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight$'
+      dtype: F8_E4M3
+    - select:
+        layers: { range: ["0", "n_layers - 9"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight$'
+      dtype: U8
+    - select:
+        layers: { range: ["n_layers - 8", "n_layers - 1"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight_scale$'
+      dtype: U8
+    - select:
+        layers: { range: ["0", "n_layers - 9"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight_scale$'
+      dtype: F8_E4M3
+    - tensors_re: 'mlp\.experts\.w(13|2)_weight_(amax|outer_scale_denominator)$'
+      dtype: F32
+    - tensors_re: 'mlp\.gate\.bias$'
+      dtype: F32
+    - tensors_re: 'attn_res\.(attn_queries|mlp_queries|output_query)'
+      dtype: F32
+  default_dtype: BF16

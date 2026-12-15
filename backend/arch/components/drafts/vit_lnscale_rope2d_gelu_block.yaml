@@ -1,0 +1,28 @@
+# Inkling-2 ViT encoder layer (Inkling2VisionEncoderLayer,
+# modeling_inkling2.py:1181-1208): pre-LayerNorm (biased) + 2-D-RoPE attention
+# and a biased GELU MLP, each branch scaled by a learned LayerScale vector
+# before joining the residual:
+#   x = x + ls_1.gamma * attn(ln_1(x))
+#   x = x + ls_2.gamma * mlp(ln_2(x))
+#
+# The checkpoint names the norms ln_1 / ln_2 and the LayerScale vectors
+# ls_1.gamma / ls_2.gamma (HF: layernorm_before/after, lambda_1/lambda_2);
+# the MLP is the PE-style c_fc / c_proj pair.
+#
+# Required dims: d_vis_model, n_vis_heads, d_vis_head, d_vis_ffn.
+role: block
+description: "ViT encoder block: biased pre-LayerNorm + LayerScale on both branches, separate-QKV 2-D-RoPE attention, biased GELU MLP. Inkling-2 vision tower."
+graph:
+  ln_1:          { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  self_attn:     { op: vit_bias_rope2d_attention, in: ln_1 }
+  ls_1.gamma:    { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  ls_scaled_attn: { op: mul, in: [self_attn, ls_1.gamma], dim: d_vis_model }
+  attn_residual: { op: add, in: [x, ls_scaled_attn], dim: d_vis_model }
+  ln_2:          { op: layernorm, in: attn_residual, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  # vision_config.hidden_act is `gelu` (configuration_inkling2.py:156), the
+  # exact erf GELU of ACT2FN["gelu"] (modeling_inkling2.py:1214).
+  mlp:           { op: perception_encoder_mlp, role: ffn_dense, in: ln_2, params: { act: gelu } }
+  ls_2.gamma:    { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  ls_scaled_mlp: { op: mul, in: [mlp, ls_2.gamma], dim: d_vis_model }
+  block_out:     { op: add, in: [attn_residual, ls_scaled_mlp], dim: d_vis_model }
+outputs: [block_out]

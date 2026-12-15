@@ -1,0 +1,23 @@
+# Inkling-2 MoE FFN (Inkling2SparseMoeBlock, modeling_inkling2.py:819-830).
+#
+# Router is the noaux_tc form (Inkling2TopKRouter, modeling_inkling2.py:796-816):
+# sigmoid scores, e_score_correction_bias added for SELECTION only, top-k,
+# weights gathered from the raw sigmoid scores, renormalized, then multiplied
+# by routed_scaling_factor (route_scale) — exactly `router_noaux_tc` with a
+# single group. The checkpoint names the correction bias `mlp.gate.bias`.
+# No shared experts (n_shared_experts = 0).
+#
+#   mlp.gate.weight [n_experts, d_model]   router weight (BF16 on disk)
+#   mlp.gate.bias [n_experts]              e_score_correction_bias (F32 on disk)
+#   mlp.experts.w13_weight / w2_weight     packed soft-capped SwiGLU bank
+#
+# Required dims: d_model, d_ffn_expert, n_route_targets, n_experts_active,
+#                n_expert_groups (1), n_groups_active (1).
+role: ffn_moe
+description: "MoE: noaux_tc sigmoid router (correction bias stored as gate.bias) + packed fused soft-capped SwiGLU experts (w13/w2), no shared expert. Inkling-2."
+graph:
+  gate:     { op: router_noaux_tc, in: x, inner_modules: { e_score_correction_bias: bias } }
+  permute:  { op: permute, in: [x, gate] }
+  experts:  { op: softcap_swiglu_fused_experts, role: ffn_moe, in: permute, dims: { d_model: d_model, d_ffn: d_ffn_expert }, expert_weight: leading_axis }
+  combine:  { op: combine, in: [experts, gate] }
+outputs: [combine]
