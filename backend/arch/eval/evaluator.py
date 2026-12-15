@@ -76,21 +76,37 @@ class CarryEntry:
     model_input: Optional[str] = None
     #: Whether this is a dynamic step loop's typed token carry.
     strict: bool = False
+    #: Iterations at which a restart-each-pass loop re-enters with the
+    #: value that entered pass 1.
+    restarts: Tuple[int, ...] = ()
+    #: That value's producer iteration (`-1` / None for the stack input).
+    restart_entry: Optional[int] = None
 
     def resolve(self, exits: Sequence[Tuple[Tuple[int, ...], int]]
                 ) -> Reference:
         chain = sorted((i, uid) for iterations, uid in exits
                        for i in iterations)
         order = [i for i, _uid in chain]
+        producer = {i: uid for i, uid in chain}
+        restarts = set(self.restarts)
         table = []
         for iteration in self.iterations:
-            at = order.index(iteration)
-            if at:
-                previous, uid = chain[at - 1]
-                found: Tuple[Source, ...] = (
-                    Source(Occurrence(uid, previous), "out", "carry"),)
+            if iteration in restarts:
+                if self.restart_entry is None or self.restart_entry < 0:
+                    found = self.start.via("carry").at(iteration)
+                else:
+                    found = (
+                        Source(Occurrence(producer[self.restart_entry],
+                                          self.restart_entry),
+                               "out", "carry"),)
             else:
-                found = self.start.via("carry").at(iteration)
+                at = order.index(iteration)
+                if at:
+                    previous, uid = chain[at - 1]
+                    found = (
+                        Source(Occurrence(uid, previous), "out", "carry"),)
+                else:
+                    found = self.start.via("carry").at(iteration)
             table.append((iteration, found))
         return Reference(table=tuple(table), model_input=self.model_input)
 
@@ -735,11 +751,24 @@ class Evaluator:
         template = stage.template
         indices = template.layer_indices
         start = inbounds[carry.formal].origin
+        restarts: Tuple[int, ...] = ()
+        restart_entry: Optional[int] = None
+        if carry.restart_each_pass:
+            schedule = self.program.execution_schedule(stage.layer_path)
+            if schedule.loop is not None:
+                restart_entry = schedule.pass_entry(1)
+                restarts = tuple(
+                    iteration for iteration in indices
+                    if schedule.executions[iteration].stored
+                    == schedule.loop[0]
+                    and schedule.executions[iteration].pass_ > 1)
         entry = replace(
             walk.carried.get(carry.key, inbounds[carry.formal]),
             origin=CarryEntry(key=carry.key, iterations=indices, start=start,
                               model_input=(start.model_input if first
-                                           else None), strict=carry.strict))
+                                           else None), strict=carry.strict,
+                              restarts=restarts,
+                              restart_entry=restart_entry))
         # Occurs more than once: a count above one, a chain the enclosing
         # group repeats, or iterations with another variant between them.
         repeats = (not isinstance(executions, int)

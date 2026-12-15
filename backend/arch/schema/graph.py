@@ -516,27 +516,27 @@ class GraphNode(BaseModel):
         check_stored_axes(self.stored_axes, self.weight_axes)
         check_stored_split(self.stored_split, self.expert_weight)
         if self.checkpoint is not None:
-            if self.checkpoint.index == "stack":
+            if self.checkpoint.index in ("stack", "flat"):
                 self.checkpoint.only("prefix", "index", "offset",
                                      where=f"graph node {self.op!r}")
                 if self.checkpoint.prefix is None:
                     raise ValueError(
-                        "GraphNode.checkpoint declares `index: stack` without "
+                        "GraphNode.checkpoint declares a sibling bank without "
                         "the sibling bank's dotted `prefix`")
                 if self.module is not None:
                     raise ValueError(
-                        "GraphNode.checkpoint `index: stack` requires "
+                        "GraphNode.checkpoint sibling-bank indexing requires "
                         "`module: null`: the external address supplies the "
                         "module, not the node's structural path")
                 if self.copies is not None:
                     raise ValueError(
-                        "GraphNode.checkpoint `index: stack` indexes the "
+                        "GraphNode.checkpoint sibling-bank indexing indexes the "
                         "enclosing block stack, so the node itself must "
                         "declare no `repeat:` / `chain:`")
                 if self.op not in _STACK_ADDRESSABLE_LEAVES:
                     raise ValueError(
                         f"graph node {self.op!r} cannot declare "
-                        "`checkpoint.index: stack`; this address is for a "
+                        "a checkpoint sibling bank; this address is for a "
                         "stored parameter leaf")
             else:
                 self.checkpoint.only("index", where=f"graph node {self.op!r}")
@@ -545,11 +545,11 @@ class GraphNode(BaseModel):
                         "GraphNode.checkpoint declares `index: local` on a node "
                         "with copies (`repeat:` / `chain:`): where the checkpoint "
                         "indexes them")
-            if (self.checkpoint.index != "stack"
+            if (self.checkpoint.index not in ("stack", "flat")
                     and self.checkpoint.offset is not None):
                 raise ValueError(
                     "GraphNode.checkpoint `offset` belongs to "
-                    "`index: stack`; this node does not declare it")
+                    "a sibling-bank index; this node does not declare it")
         return self
 
     @field_validator("inputs", mode="before")
@@ -1712,12 +1712,12 @@ class BlockGraph(BaseModel):
         }
         for name, node in self.graph.items():
             if (node.checkpoint is None
-                    or node.checkpoint.index != "stack"):
+                    or node.checkpoint.index not in ("stack", "flat")):
                 continue
             if (name not in consumed
                     and node.stored_without_graph_reader is None):
                 raise ValueError(
-                    f"node {name!r} declares `checkpoint.index: stack` but "
+                    f"node {name!r} declares a checkpoint sibling bank but "
                     "no node reads it; either wire its value into the graph "
                     "or declare `stored_without_graph_reader`")
 

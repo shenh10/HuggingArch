@@ -525,6 +525,12 @@ class CheckpointAddress(BaseModel):
         beside the stack, at ``prefix.<stored layer + offset>``. The offset is
         authoritative in the checkpoint join (an attention bank whose layer N
         is stored at N−1 says ``offset: "-1"``).
+      * ``index: flat`` on a stored graph-node leaf: every stored layer reads
+        its own consecutive rows of ONE tensor at ``prefix``. The per-layer
+        row window begins at ``(stored layer + offset) × rows``, where
+        ``rows`` is the leaf's leading weight axis; the copies partition that
+        axis. This is the flat-bank form of a sibling address (a whole-stack
+        query bank with two rows per layer), not a second index space.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -532,7 +538,7 @@ class CheckpointAddress(BaseModel):
     # An undeclared field is not serialized, so a spec's dump (and its
     # fingerprint) carries only what the spec wrote.
     prefix: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
-    index: Optional[Union[Literal["local", "stack"],
+    index: Optional[Union[Literal["local", "stack", "flat"],
                           CheckpointIndexAfter]] = Field(
         default=None, exclude_if=lambda v: v is None)
     #: The stack-index offset for ``index: stack``, resolved in the declaring
@@ -926,7 +932,10 @@ class StreamSpec(BaseModel):
       carries — attach at the block boundary (see above). A stack has at most
                one. Omitted means false, as for any boolean field. A
                carried stream settles its pending layout at every
-               iteration exit.
+               iteration exit. `restart_each_pass` says a looped stack's
+               later passes re-enter with the value that entered the FIRST
+               pass (the exit of the layer before the loop), not the exit
+               of the previous pass.
       from   — what an appended stream appends: the stack's carried stream,
                or `out`, the block's output at each iteration of a stack
                that carries none.
@@ -990,6 +999,8 @@ class StreamSpec(BaseModel):
     # Left out of the dump while unset, so a stream dumps as it did before
     # the field existed.
     carries: bool = Field(default=False, exclude_if=lambda v: not v)
+    restart_each_pass: bool = Field(
+        default=False, exclude_if=lambda v: not v)
     from_: Optional[str] = Field(default=None, alias="from",
                                  exclude_if=lambda v: v is None)
     after: Optional[Union[List[Union[int, str]], str, Dict[str, Any]]] = Field(
@@ -1862,9 +1873,10 @@ class ModelLayer(BaseModel):
             if address is not None:
                 address.only("prefix", "index", "root",
                              where=f"model group {self.name!r}")
-                if address.index == "stack" or address.offset is not None:
+                if address.index in ("stack", "flat") or address.offset is not None:
                     raise ValueError(
-                        f"Model group {self.name!r}: `checkpoint.index: stack` "
+                        f"Model group {self.name!r}: a graph-node sibling "
+                        "bank address "
                         "addresses a graph-node leaf beside an indexed block; "
                         "a model group owns its own index space")
             if indexed_blocks and (address is None or address.prefix is None):
@@ -1904,10 +1916,11 @@ class ModelLayer(BaseModel):
         elif self.checkpoint is not None:
             self.checkpoint.only("prefix", "index",
                                  where=f"model layer {self.name!r}")
-            if (self.checkpoint.index == "stack"
+            if (self.checkpoint.index in ("stack", "flat")
                     or self.checkpoint.offset is not None):
                 raise ValueError(
-                    f"Model layer {self.name!r}: `checkpoint.index: stack` "
+                    f"Model layer {self.name!r}: a graph-node sibling bank "
+                    "address "
                     "addresses a graph-node leaf beside an indexed block; a "
                     "model stack owns its own index space")
             if self.checkpoint.prefix is None:

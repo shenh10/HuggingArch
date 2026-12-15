@@ -184,6 +184,139 @@ def test_a_looped_stack_costs_what_its_unrolled_twin_runs_and_stores_once(
     assert _runs_by_op(looped) == _runs_by_op(twin)
 
 
+def test_a_loop_ties_flat_sibling_banks_by_their_indexed_checkpoint_module():
+    """A flat bank beside the stack has no module segment of its own.
+
+    Before the fix, `_tie_loop_passes` keyed every layer's bank leaf by its
+    empty `weight_name`; two layers in one declaration then looked like two
+    weights at one address. The leaf's `checkpoint_module`
+    (`model.bank.{0,1,2,3,4,5}` here) is the address, so each later pass
+    ties to its own row of the bank.
+    """
+    text = (_HEADER.format(name="banked_loop") + """\
+blocks:
+  banked:
+    graph:
+      bank: { op: parameter_tensor, module: null, shape: [d_model],
+              checkpoint: { prefix: model.bank, index: stack, offset: "0" },
+              weight_axes: [{ replicated: true }] }
+      scaled: { op: mul, in: [x, bank], dim: d_model }
+    outputs: [scaled]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+""" + _EMBED + """\
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: 2 }
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: banked, rest: true }
+      map:
+        banked: { template: banked }
+""" + _head("layers"))
+    program = _program("banked_loop", text)
+    banked = [node for node in program.nodes()
+              if node.op == "parameter_tensor"]
+    assert len(banked) == 2
+    assert {node.checkpoint_module for node in banked} == {
+        "model.bank.{0-5}", "model.bank.{2-3}"}
+    later = [node for node in banked if node.tied_to_uid is not None]
+    assert len(later) == 1
+    owner = next(node for node in banked if node.tied_to_uid is None)
+    assert later[0].tied_to_uid == owner.uid
+
+
+def test_a_tied_pass_keeps_the_owner_tensor_geometry_for_layout():
+    """A later pass stores no second tensor, but it still contracts one.
+
+    The layout rule used to read the later pass's empty storage list as an
+    owner with no tensor. `stored_axes` then looked like a reordered weight
+    with no stored tensor and the replay refused a legal loop. A tied reader
+    owns no storage; its owner's one tensor is checked where it is stored.
+    """
+    name = "transposed_loop"
+    text = (_HEADER.format(name=name) + """\
+blocks:
+  transposed:
+    graph:
+      n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+      p: { op: linear, in: n, dims: { in: d_model, out: d_model }, stored_axes: [1, 0], weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [p]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+""" + _EMBED + """\
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: 2 }
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: transposed, rest: true }
+      map:
+        transposed: { template: transposed }
+""" + _head("layers"))
+    resolved = _load(name, text)
+    from backend.inference.parallel_config import ParallelConfig
+    from backend.inference.parallel_sweep import layout_verdict
+    warnings = layout_verdict(
+        resolved, ParallelConfig(tp_attention=2, tp_dense_ffn=2))
+    assert warnings == []
+
+
+def test_loop_tie_shares_ground_custom_op_dim_extents():
+    """A custom op's stored width can be an extent, not a bare int.
+
+    `Fraction` requires Python Rationals. Before grounding the extent with
+    `as_python(value_of(...))`, a tie whose owner and reader both held
+    `Dim(32)` crashed while computing its read share even though both sides
+    had the same concrete value.
+    """
+    name = "dim_custom_loop"
+    text = (_HEADER.format(name=name) + """\
+custom_ops:
+  dim_contract:
+    flops: "2 * B * s_ctx * In_logical * Out"
+    params: "Out * (In_logical // pack)"
+    weight_shape: [Out, "In_logical // pack"]
+    signature: { x: [B, s_ctx, "In_logical // pack"] }
+    shape_kind: axis_replace
+    out_key: Out
+    axis_locked: -1
+    couples_on: ["In_logical // pack"]
+    formula: "y = x . w"
+    description: "A test-only contraction whose stored shape stays an extent."
+blocks:
+  transposed:
+    graph:
+      p: { op: dim_contract, in: x, dims: { In_logical: d_model, pack: "2", Out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [p]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+""" + _EMBED + """\
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: 2 }
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: transposed, rest: true }
+      map:
+        transposed: { template: transposed }
+""" + _head("layers"))
+    program = _program(name, text)
+    later = next(node for node in program.nodes()
+                 if node.name == "p" and node.tied_to_uid is not None)
+    read = program.read_aliases[later.uid][later.tied_to_uid]
+    assert read.share == 1
+
+
 def _weight_reads(analysis) -> int:
     """Weight bytes the step reads: every leaf's, times its copies."""
     from backend.arch.eval import traffic as traffic_mod
@@ -234,6 +367,36 @@ def test_the_gate_reads_the_value_leaving_the_pass_and_the_value_entering_it():
     assert read(norm, 0) == {4: [(w, 1)], 7: [(out(gate, "a"), 4)]}
 
 
+def test_a_restarting_loop_reenters_each_pass_at_the_pre_loop_exit():
+    """`restart_each_pass` is the recurrent-depth loop's main edge.
+
+    Pass 2's first layer must read the exit of the layer before the loop
+    (ordinal 1), not the gate or the last layer of pass 1; the second layer
+    still reads its predecessor inside pass 2.
+    """
+    text = _looped("looped", _rows("{ type: w, rest: true }")).replace(
+        "hidden: { carries: true }",
+        "hidden: { carries: true, restart_each_pass: true }")
+    analysis = _walk(_program("looped", text))
+    program = analysis.program
+    (pass1,) = [t for t in program.blocks
+                if t.meta.pass_ == 1 and not t.meta.loop_gate]
+    (pass2,) = [t for t in program.blocks if t.meta.pass_ == 2]
+
+    def out(template, name):
+        return next(n for n in template.nodes() if n.name == name).uid
+
+    first = next(n for n in pass2.nodes() if n.name == "n")
+    table = analysis.input_references.references[(first.uid, 0)].table
+    reads = {iteration: [(source.occurrence.uid, source.occurrence.iteration)
+                         for source in found]
+             for iteration, found in table}
+    assert reads == {
+        5: [(out(pass1, "o"), 1)],
+        6: [(out(pass2, "o"), 5)],
+    }
+
+
 def test_a_later_pass_stores_nothing_and_reads_its_owner():
     program = _program("looped", _looped(
         "looped", _rows("{ type: w2, pass: 2 }", "{ type: w, rest: true }"),
@@ -251,11 +414,154 @@ def test_a_later_pass_stores_nothing_and_reads_its_owner():
         assert node.tied_to_uid == held[node.weight_name]
 
 
-def test_a_later_pass_that_reads_a_weight_its_stored_layer_lacks_is_refused():
-    with pytest.raises(ValueError, match="adds none"):
-        _program("looped", _looped(
-            "looped", _rows("{ type: x2, pass: 2 }", "{ type: w, rest: true }"),
-            types="w: { template: w }\n        x2: { template: extra }"))
+def test_a_weight_only_a_later_pass_reads_is_owned_once():
+    """A later pass can have a graph the pass-1 form does not.
+
+    The first pass that reads an address owns its one stored tensor; the
+    next pass ties to that owner. Normal weights still tie to their pass-1
+    owners, and the extra projection is stored once per looped layer, not
+    once per pass.
+    """
+    program = _program("looped", _looped(
+        "looped",
+        _rows('{ type: x2, pass: 2, layers: ["2", "3"] }',
+              '{ type: x3, pass: 3, layers: ["2", "3"] }',
+              '{ type: w, rest: true }'),
+        types=("w: { template: w }\n"
+               "        x2: { template: extra }\n"
+               "        x3: { template: extra }"),
+        gate=False,
+        loop="{ layers: [loop_first, loop_last], passes: 3 }"))
+    projections = [node for node in program.nodes() if node.name == "p"]
+    assert len(projections) == 2
+    owners = [node for node in projections if node.tied_to_uid is None]
+    later = [node for node in projections
+             if node.tied_to_uid is not None]
+    assert len(owners) == 1 and len(later) == 1
+    assert later[0].tied_to_uid == owners[0].uid
+
+    (pass1,) = [t for t in program.blocks
+                if t.meta.pass_ == 1 and t.meta.template_name == "w"]
+    (pass2,) = [t for t in program.blocks
+                if t.meta.pass_ == 2
+                and t.meta.template_name == "extra"]
+    held = {node.weight_name: node.uid
+            for node in pass1.nodes() if not node.children}
+    for node in pass2.nodes():
+        if node.name in ("n", "o"):
+            assert node.tied_to_uid == held[node.weight_name]
+
+    analysis = _walk(program)
+    # Six normal layers (norm 8 + linear 64), two extra projections (64
+    # each), the embedding (64), and the output head (64).
+    assert int(analysis.total().params) == 6 * 72 + 2 * 64 + 64 + 64
+
+
+def test_a_loop_can_read_one_tensor_through_two_pass_forms():
+    """One checkpoint gain, two graph forms.
+
+    Pass 1 runs it as the weight of `rmsnorm`; a later pass reads the same
+    `n.weight` as a `parameter_vector` and multiplies it into an unweighted
+    norm. The tie is by storage address and contract, not by the op that
+    uses the tensor, and the resolved-geometry gate still owns the shape and
+    axis check.
+    """
+    text = (_HEADER.format(name="pass_forms") + """\
+blocks:
+  normed:
+    graph:
+      n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+      o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [o]
+  gain_reader:
+    graph:
+      n: { op: parameter_vector, module: n.weight, dim: d_model, weight_axes: [{ replicated: true }] }
+      scaled: { op: mul, in: [x, n], dim: d_model }
+      o: { op: linear, in: scaled, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [o]
+model_inputs:
+  input_ids: { kind: tokens }
+model:
+""" + _EMBED + """\
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: 2 }
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: gain_reader, pass: 2, layers: ["2", "3"] }
+        - { type: normed, rest: true }
+      map:
+        normed: { template: normed }
+        gain_reader: { template: gain_reader }
+""" + _head("layers"))
+    program = _program("pass_forms", text)
+    gains = [node for node in program.nodes() if node.name == "n"]
+    owners = [node for node in gains if node.tied_to_uid is None]
+    readers = [node for node in gains if node.tied_to_uid is not None]
+    assert len(owners) == 1 and len(readers) == 1
+    owner_uids = {owner.uid for owner in owners}
+    assert {reader.tied_to_uid for reader in readers} <= owner_uids
+    aliases = program.read_aliases
+    assert len(aliases) == 2
+    assert all(tie.share == 1 and not tie.split
+               for targets in aliases.values() for tie in targets.values())
+
+
+def test_a_loop_reads_row_windows_of_one_flat_sibling_bank():
+    """One flat tensor, one row window per stored layer.
+
+    An indexed sibling bank writes a module per layer. A flat bank writes
+    ONE module whose leading axis is partitioned by the stored layers; the
+    leaf's leading shape is the row window and the block count is the copy
+    count. Later loop passes tie to the same flat module, not to a stripped
+    prefix of it.
+    """
+    text = (_HEADER.format(name="flat_bank") + _BLOCKS.replace(
+        "model_inputs:", """\
+  flat:
+    graph:
+      bank: { op: parameter_tensor, module: null, shape: ["2", d_model],
+              checkpoint: { prefix: model.flat_bank, index: flat, offset: "-loop_first" },
+              weight_axes: [{ replicated: true }, { replicated: true }] }
+      row0: { op: slice, in: bank, axis: 0, dims: { out: "1", start: "0" } }
+      row0_vec: { op: view_merge, in: row0, dims: { n_heads: "1", d_head: d_model } }
+      scaled: { op: mul, in: [x, row0_vec], dim: d_model }
+      o: { op: linear, in: scaled, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
+    outputs: [o]
+model_inputs:""", 1) + """\
+model:
+""" + _EMBED + """\
+  - name: layers
+    inputs: [embed]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: 3 }
+    streams: { hidden: { carries: true } }
+    per_layer:
+      assign:
+        - { type: flat2, pass: 2, layers: ["2", "3"] }
+        - { type: flat3, pass: 3, layers: ["2", "3"] }
+        - { type: w, rest: true }
+      map:
+        w: { template: w }
+        flat2: { template: flat }
+        flat3: { template: flat }
+""" + _head("layers"))
+    program = _program("flat_bank", text)
+    banks = [node for node in program.nodes() if node.name == "bank"]
+    assert len(banks) == 2
+    assert {node.checkpoint_module for node in banks} == {"model.flat_bank"}
+    owners = [node for node in banks if node.tied_to_uid is None]
+    readers = [node for node in banks if node.tied_to_uid is not None]
+    assert len(owners) == 1 and len(readers) == 1
+    assert readers[0].tied_to_uid == owners[0].uid
+
+    analysis = _walk(program)
+    (row,) = [row for row in analysis.tensors()
+              if row.name == "model.flat_bank"]
+    assert tuple(int(extent) for extent in row.tensor.shape) == (2, 8)
+    assert row.count == 2
 
 
 # --- reads_from in a looped stack -------------------------------------------

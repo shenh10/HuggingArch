@@ -862,6 +862,18 @@ symbols:
     meaning: >-
       A looped stack (`loop:`): how many times the looped range runs per
       forward pass (GLM-5.4: 2). Executions multiply; stored weights do not.
+  n_loop_core_end:
+    kind: whole
+    group: backbone
+    meaning: >-
+      A looped stack: the index after the last looped layer. A layer number
+      that selects, not an extent, so nothing divides it.
+  d_loop_gate:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: >-
+      Rank of a loop message controller's low-rank projection. Controllers
+      hold this width whole on every rank, so nothing splits it.
   n_mtp_layers:
     kind: whole
     group: mtp_speculative

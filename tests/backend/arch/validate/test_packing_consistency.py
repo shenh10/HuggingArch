@@ -21,6 +21,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 
 from backend.arch.schema.quant import QuantContext
+from backend.arch.eval.dim import Dim
 from backend.arch.validate._packing_consistency import (
     run_packing_consistency_check,
     run_quant_method_check,
@@ -77,6 +78,15 @@ class TestPackingConsistency(unittest.TestCase):
             _row("layers.X.ffn.experts.X.w1.weight", "I8", _W_ELEMS, method="fp4"),
             _row("layers.X.ffn.experts.X.w1.scale", "F8_E8M0FNU", _S_ELEMS,
                  is_metadata=True),
+        ]
+        self.assertEqual(_run(rows), [])
+
+    def test_bound_dim_storage_bytes_render_as_integers(self):
+        rows = [
+            _row("layers.X.ffn.experts.X.w1.weight", "I8",
+                 Dim.of(_W_ELEMS), method="fp4"),
+            _row("layers.X.ffn.experts.X.w1.scale", "F8_E8M0FNU",
+                 Dim.of(_S_ELEMS), is_metadata=True),
         ]
         self.assertEqual(_run(rows), [])
 

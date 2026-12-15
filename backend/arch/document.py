@@ -267,17 +267,27 @@ class PerLayerBlock(BaseModel):
         """Flatten into `BlockAssignment` kwargs — one per generator.
 
         The map entry supplies the binding, the generator supplies the
-        selection, and the generator's own `dims` / `params` win: they are the
-        more specific statement about the layers it selects.
+        selection. The generator's own `dims` / `params` win key by key: they
+        are the more specific statement about the layers it selects, but a
+        key it does not restate is still the type's binding. Replacing the
+        whole map made one generator dim (`Sar`, say) erase the map's
+        storage-layout dims, silently turning an FP8 layer back into the
+        family default.
         """
         out: List[Dict[str, Any]] = []
         for a in self.assign:
             entry: Dict[str, Any] = self.map[a.type].model_dump(exclude_none=True)
             for sel in ("range", "layers", "stride", "offset", "rest",
-                        "dims", "params", "reads_from"):
+                        "reads_from"):
                 val = getattr(a, sel)
                 if val is not None:
                     entry[sel] = val
+            for sel in ("dims", "params"):
+                val = getattr(a, sel)
+                if val is not None:
+                    merged = dict(entry.get(sel) or {})
+                    merged.update(val)
+                    entry[sel] = merged
             if a.from_ is not None:
                 # `from: config.layer_types ?? absent` declares that the
                 # config may lack the list, in which case this generator

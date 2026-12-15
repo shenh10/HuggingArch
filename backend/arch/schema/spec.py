@@ -1408,6 +1408,19 @@ class ArchSpec(BaseModel):
         """
         def walk(layers: List[ModelLayer]) -> None:
             for layer in layers:
+                for name, spec in layer.streams.items():
+                    if spec.restart_each_pass and not spec.carries:
+                        raise ValueError(
+                            f"Model layer {layer.name!r} stream {name!r} "
+                            "declares `restart_each_pass` without "
+                            "`carries: true`; only a carried stream can "
+                            "restart")
+                    if (spec.restart_each_pass
+                            and layer.loop is None):
+                        raise ValueError(
+                            f"Model layer {layer.name!r} stream {name!r} "
+                            "declares `restart_each_pass` on a stack with "
+                            "no `loop:`; a loop is what restarts")
                 stream = layer.carried_stream
                 if stream is not None:
                     if layer.group:

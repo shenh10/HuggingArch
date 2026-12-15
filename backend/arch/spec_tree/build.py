@@ -91,6 +91,9 @@ def _reads_of(layer) -> StackReads:
         if axis is not None)
     inner = tuple(layer.inner_streams)
     carried = layer.carried_stream
+    restart_each_pass = any(
+        spec.restart_each_pass
+        for name, spec in layer.streams.items() if name == carried)
     shapes = tuple(
         (name, tuple(str(axis) for axis in spec.shape))
         for name, spec in layer.streams.items()
@@ -102,6 +105,7 @@ def _reads_of(layer) -> StackReads:
         concat=concat,
         inner=inner,
         carried=carried,
+        restart_each_pass=restart_each_pass,
         shapes=shapes,
     )
 
@@ -1350,8 +1354,21 @@ class _StreamTable:
             value = (NearestLayer(nearest=value.nearest)
                      if value.nearest is not None else value.layer)
         out: Dict[int, StreamAt] = {}
-        for reader in self.decl_layers[(tuple(meta.layer_path),
-                                        meta.assignment_index)]:
+        readers = self.decl_layers[(tuple(meta.layer_path),
+                                    meta.assignment_index)]
+        mapped_sources = None
+        if isinstance(value, LayerMap):
+            # A looped declaration selects executions, while a map's keys are
+            # STORED layers. Resolve the map once against every stored layer
+            # the declaration covers, then each execution reads the source its
+            # own stored layer names. Calling `mapped` per execution made an
+            # assignment that covered two stored layers look as though it had
+            # selected only the current execution's one.
+            stored_layers = sorted({
+                schedule.executions[reader].stored for reader in readers})
+            mapped_sources = self.mapped(meta, owner, name, value,
+                                         stored_layers)
+        for reader in readers:
             stored = schedule.executions[reader].stored
             if value is None:
                 source = (owner, stored)
@@ -1366,8 +1383,7 @@ class _StreamTable:
             elif isinstance(value, StreamLayerRef):
                 source = self.point(meta, owner, name, value)
             elif isinstance(value, LayerMap):
-                source = self.mapped(meta, owner, name, value,
-                                     [stored])[stored]
+                source = mapped_sources[stored]
             else:
                 distance = relative_distance(value)
                 if distance is None:
@@ -1937,41 +1953,95 @@ def _tie_loop_passes(tree: SpecIRTree, walk) -> List[SpecIRNode]:
     """A looped stack's later pass runs the stored layer's weights
     (`BlockMeta.loop_owner`): each of its holders — a leaf that would store
     a tensor and is not already tied in its own graph — reads the owner
-    pass's holder at the same checkpoint address (`weight_name`, relative
-    to the layer) with the same stored declaration, whole. A split piece is
+    pass's holder at the same checkpoint address (`checkpoint_module` when
+    the leaf stores beside the stack, else `weight_name` relative to the
+    layer) with the same storage contract and resolved geometry, whole. The
+    two passes may reach that tensor through different ops — a norm in one
+    form, a parameter-vector reader in another — as long as they store and
+    cut it identically. A split piece is
     not a holder: it is tied to its graph's holder, which is tied here, and
     the chain collapse takes it on to the owner's (`split_of` keeps the
-    graph's own). A holder with no such owner holder reads a weight the
-    stored layer does not have, and is refused."""
+    graph's own).
+
+    A pass's graph may differ from the pass-1 form: a later pass can be the
+    first one that reads a controller the source's first pass skips. That
+    first reading pass owns the stored tensor, and every later pass ties to
+    it exactly as it would have tied to a pass-1 holder. No pass adds a
+    second copy; the pass-1 invocation still owns the stored LAYER for
+    layer-count pages."""
     by_declaration = {meta.declaration: roots
                       for meta, roots in tree.blocks if meta.pass_ == 1}
     tied: List[SpecIRNode] = []
+    extra_holders: Dict[Tuple[Tuple[int, ...], Optional[int], str],
+                        Dict[str, Tuple[SpecIRNode, int]]] = {}
     for meta, roots in tree.blocks:
         if meta.loop_owner is None:
             continue
         held: Dict[str, SpecIRNode] = {}
+
+        def address(node: SpecIRNode) -> str:
+            """A leaf's checkpoint address inside this stack.
+
+            The address is the checkpoint tensor's module path relative to
+            the stack: the node's module plus its stored weight suffix. A
+            sibling bank has no module segment of its own — its exact indexed
+            module is `checkpoint_module`. An indexed bank's two passes can
+            select different index sets, so their shared address is the bank
+            prefix before the final index segment; a flat bank is one module
+            and that module is the address.
+            """
+            if node.checkpoint_module is not None:
+                if node.checkpoint_flat:
+                    return node.checkpoint_module
+                return node.checkpoint_module.rsplit(".", 1)[0]
+            suffix = (node.tensor_suffix or {}).get(".weight", "")
+            if not suffix and node.declaration is not None:
+                suffix = (getattr(node.declaration, "weight_tensor_suffix",
+                                  "") or "")
+            return f"{node.weight_name}{suffix}"
+
         for node in walk(by_declaration[meta.loop_owner]):
             if _holds_weight(node) and node.tied_to_uid is None:
-                if node.weight_name in held:
+                key = address(node)
+                if key in held:
                     raise ValueError(
                         f"{node.display_path}: two weights of one layer store "
-                        f"at {node.weight_name!r}")
-                held[node.weight_name] = node
+                        f"at {key!r}")
+                held[key] = node
+        extras = extra_holders.setdefault(meta.loop_owner, {})
         for node in walk(roots):
             if not _holds_weight(node) or node.tied_to_uid is not None:
                 continue
-            owner = held.get(node.weight_name)
-            if owner is None or (owner.stored_declaration()
-                                 != node.stored_declaration()):
-                found = ("no weight there" if owner is None
-                         else "a weight declared otherwise")
+            key = address(node)
+            owner = held.get(key)
+            if owner is not None and (owner.stored_contract()
+                                      != node.stored_contract()):
                 raise ValueError(
                     f"{node.display_path}: pass {meta.pass_} of a looped "
                     f"stack reads the stored layer's weight at "
-                    f"{node.weight_name!r}, and its pass-1 invocation "
+                    f"{key!r}, and its pass-1 invocation "
                     f"({meta.loop_owner_label or meta.loop_owner[2]}) holds "
-                    f"{found}. A later pass runs the stored layer's "
-                    f"weights and adds none.")
+                    "a weight stored otherwise. A later pass runs the "
+                    "stored layer's weights and adds none.")
+            if owner is None:
+                held_extra = extras.get(key)
+                if held_extra is not None:
+                    extra_owner, owner_pass = held_extra
+                    if extra_owner.stored_contract() != node.stored_contract():
+                        raise ValueError(
+                            f"{node.display_path}: passes "
+                            f"{owner_pass} and {meta.pass_} of a "
+                            f"looped stack read the stored layer's weight "
+                            f"at {key!r} with different storage contracts")
+                    node.tied_to, node.tied_to_uid = (
+                        extra_owner.name, extra_owner.uid)
+                    tied.append(node)
+                    continue
+                # The first pass that reads this address owns it. The
+                # checkpoint has one tensor there; validation against the
+                # file decides whether that tensor exists.
+                extras[key] = (node, meta.pass_)
+                continue
             node.tied_to, node.tied_to_uid = owner.name, owner.uid
             tied.append(node)
     return tied
@@ -1979,10 +2049,20 @@ def _tie_loop_passes(tree: SpecIRTree, walk) -> List[SpecIRNode]:
 
 def _holds_weight(node: SpecIRNode) -> bool:
     """Whether a leaf's op may store a weight: a registered op that
-    declares one (`OpSpec.has_weight`), or an op the registry does not know
-    (a spec's own op). A component holds none of its own."""
+    declares one (`OpSpec.has_weight`), or a spec-scoped custom op that
+    declares one (`weight_shape`, or parameters beyond the zero default).
+    A component holds none of its own."""
     spec = OP_REGISTRY.get(node.op or "")
-    return not node.children and (spec is None or spec.has_weight())
+    if spec is not None:
+        return not node.children and spec.has_weight()
+    declaration = node.declaration
+    if declaration is not None and hasattr(declaration, "weight_shape"):
+        params = str(getattr(declaration, "params", "0") or "0").strip()
+        weight_shape = getattr(declaration, "weight_shape", None)
+        return (not node.children
+                and (bool(weight_shape)
+                     or params not in ("", "0", "0.0")))
+    return not node.children
 
 
 def _named_earlier(layers: Sequence[Any], name: str) -> int:
@@ -2853,6 +2933,9 @@ class SpecTreeWalker:
             is_component=is_comp,
             module_name=module_name_of(node, name),
             checkpoint_module=checkpoint_module,
+            checkpoint_flat=(
+                node.checkpoint is not None
+                and node.checkpoint.index == "flat"),
             checkpoint_indexed=node.checkpoint is not None,
             tensor_suffix={f".{declared}": stored for declared, stored
                            in (node.tensor_suffix or {}).items()},
@@ -2932,20 +3015,22 @@ class SpecTreeWalker:
         """The exact sibling-bank module a stored graph leaf claims.
 
         `offset` is resolved in this node's dim frame, then applied to every
-        stored layer of the enclosing block invocation. The result is a
-        storage path with an exact index set; it never becomes a graph input.
+        stored layer of the enclosing block invocation. An indexed bank's
+        result is a storage path with an exact index set; a flat bank's result
+        is the one module every row window reads. Neither becomes a graph
+        input.
         """
         if (node.checkpoint is None
-                or node.checkpoint.index != "stack"):
+                or node.checkpoint.index not in ("stack", "flat")):
             return None
         layers = self._block_layers_stack[-1]
         if layers is None:
             raise ValueError(
-                f"{name}: `checkpoint.index: stack` is outside an indexed "
+                f"{name}: a checkpoint sibling bank is outside an indexed "
                 "block stack; there is no stored layer to index")
         if not layers:
             raise ValueError(
-                f"{name}: `checkpoint.index: stack` selects no stored layers")
+                f"{name}: a checkpoint sibling bank selects no stored layers")
         offset_expr = node.checkpoint.offset
         if offset_expr is None:
             offset = 0
@@ -2962,8 +3047,49 @@ class SpecTreeWalker:
                 f"{name}: checkpoint `offset: {offset_expr}` makes stored "
                 f"layer {min(layers)} select negative bank index "
                 f"{min(indices)}")
+        if node.checkpoint.index == "flat":
+            rows = self._flat_bank_rows(node, name, params_stack)
+            if len(indices) > 1:
+                span = max(indices) - min(indices) + 1
+                if span != len(indices):
+                    raise ValueError(
+                        f"{name}: `checkpoint.index: flat` maps stored layers "
+                        f"{min(layers)}..{max(layers)} to bank rows "
+                        f"{min(indices) * rows}.."
+                        f"{(max(indices) + 1) * rows - 1}, which are not "
+                        "contiguous; a flat bank's row windows partition its "
+                        "leading axis")
+            return node.checkpoint.prefix
         return (f"{node.checkpoint.prefix}."
                 + _format_index_set(indices))
+
+    def _flat_bank_rows(self, node: GraphNode, name: str,
+                        params_stack) -> int:
+        """The leading-axis rows one stored layer reads from a flat bank.
+
+        A flat sibling bank is unlike an indexed one in that the checkpoint
+        module is shared: the layer count is the copy count and this row
+        count is the slice width. It is declared by the parameter leaf's own
+        leading extent — `shape[0]` for a parameter tensor, `dim` for a
+        parameter vector — so the address never invents a stride.
+        """
+        values: Dict[str, Any] = dict(self._dims_stack[-1])
+        values.update(node.dims or {})
+        expr: Any = None
+        if node.shape:
+            expr = node.shape[0]
+        elif node.dim is not None:
+            expr = node.dim
+        if expr is None:
+            raise ValueError(
+                f"{name}: `checkpoint.index: flat` requires the parameter "
+                "leaf to declare its leading row count (`shape` or `dim`)")
+        rows = self._resolve_dim_in(expr, values, params_stack)
+        if varies(rows) or rows != int(rows) or int(rows) < 1:
+            raise ValueError(
+                f"{name}: `checkpoint.index: flat` leading row count "
+                f"{expr!r} resolves to {rows!r}, not a positive integer")
+        return int(rows)
 
 
     def _inherit_role(self, node, op_name, is_comp, role):

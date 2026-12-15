@@ -93,6 +93,31 @@ def test_per_layer_map_has_no_dead_rows_and_rest_is_final():
         )
 
 
+def test_a_generator_dim_extends_the_map_binding_instead_of_replacing_it():
+    block = PerLayerBlock(
+        assign=[{
+            "type": "f8",
+            "layers": ["20"],
+            "dims": {"Sar": "4", "d_w13_in_stored": "d_model"},
+        }],
+        map={
+            "f8": {
+                "template": "block",
+                "dims": {
+                    "d_w13_in_stored": "d_model / 2",
+                    "d_w13_scale_w": "d_model / 32",
+                },
+            },
+        },
+    )
+    (expanded,) = block.expand()
+    assert expanded["dims"] == {
+        "Sar": "4",
+        "d_w13_in_stored": "d_model",
+        "d_w13_scale_w": "d_model / 32",
+    }
+
+
 def test_model_layer_rejects_unknown_and_conflicting_forms():
     with pytest.raises(ValidationError, match="extra_forbidden"):
         ModelLayer(name="x", op="linear", typo_field=1)

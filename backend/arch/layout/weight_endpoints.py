@@ -102,8 +102,10 @@ class WeightGeometry:
     weight through ``TensorDecl.axis_refs`` in runtime coordinates, and how a
     quant format packs a transposed payload is not declared anywhere. A
     non-identity order is therefore accepted only on an owner whose one
-    stored tensor is saved unquantized; everything else is refused, not
-    guessed.
+    stored tensor is saved unquantized, or on a TIED READER of that owner (a
+    looped stack's later pass): the reader stores none, and the owner's
+    single tensor is checked where it is stored. Everything else is refused,
+    not guessed.
     """
 
     display_path: str
@@ -172,7 +174,8 @@ class WeightGeometry:
                 f"{rank} axes, but op {node.op!r} declares weight shape "
                 f"{tuple(weight_shape)!r}"
             )
-        if len(tensors) != 1:
+        tied_reader = (not tensors and node.tied_to_uid is not None)
+        if len(tensors) != 1 and not tied_reader:
             raise ValueError(
                 f"{node.display_path}: stored_axes reorders a weight with "
                 f"{len(tensors)} stored tensors; sibling tensors (a bias) "

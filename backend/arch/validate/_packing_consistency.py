@@ -92,7 +92,7 @@ def run_packing_consistency_check(analysis, header) -> List[Finding]:
                 comparable = False      # no width, no element identity
                 break
             spec_total_elems += (
-                round(row.storage_bytes / width) * int(row.count)
+                int(row.storage_bytes) // width * int(row.count)
             )
         if comparable and spec_total_elems != header_total_elems:
             names = ", ".join(sorted({row.name for row in tensors}))

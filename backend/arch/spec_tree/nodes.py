@@ -35,6 +35,8 @@ class StackReads:
     # The inner streams this layer declares (`ModelLayer.inner_streams`).
     inner: Tuple[str, ...] = ()
     carried: Optional[str] = None
+    # Whether the carried stream restarts at each pass of a loop.
+    restart_each_pass: bool = False
     # Isolated-component `shape:` per stream name, copied off YAML so
     # Evaluator does not peek `layer.streams`. Empty for most stacks.
     shapes: Tuple[Tuple[str, Tuple[str, ...]], ...] = ()
@@ -831,6 +833,11 @@ class SpecIRNode:
     # grammar the header join reads (`model.bank.{0-2,5}`), and deliberately
     #: is not a structural path: `display_path` keeps the graph's location.
     checkpoint_module: Optional[str] = None
+    #: Whether `checkpoint_module` is one FLAT bank shared by every stored
+    #: layer (`checkpoint.index: flat`), rather than an indexed module set.
+    #: Tie logic needs the distinction: a flat bank's module is already the
+    #: whole address, while an indexed set shares only its prefix.
+    checkpoint_flat: bool = False
     # Compute-only nodes (no on-disk weight) that disambiguate their
     # local name across components via a `__<component_scope>` suffix.
     # Stored explicitly so display-path derivation doesn't need to
@@ -878,6 +885,19 @@ class SpecIRNode:
                 self.stored_axes, self.stored_without_graph_reader,
                 self.host_offload, self.expert_weight, self.has_bias,
                 self.from_custom_op, self.repeat)
+
+    def stored_contract(self) -> Tuple[Any, ...]:
+        """The storage side of `stored_declaration`, without the op and the
+        file-name spelling: what must agree when two graph forms declare the
+        same CHECKPOINT tensor. A looped stack may run one pass through the
+        generic norm op and a later pass through a parameter-vector reader;
+        the op explains how the tensor is used, while this contract and the
+        resolved geometry (`Program._refuse_another_tensor`) decide whether
+        both readers point at the same stored tensor."""
+        return (self.stored_axes, self.stored_split,
+                self.stored_without_graph_reader,
+                self.host_offload, self.expert_weight, self.has_bias,
+                self.repeat)
 
     @property
     def processor_step(self) -> Optional[str]:

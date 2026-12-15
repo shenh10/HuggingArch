@@ -69,7 +69,7 @@ from ..spec_tree import (
 )
 from .binding import Binding
 from .copies import copy_factors_of
-from .dim import eval_dim_expr, names_of, value_of
+from .dim import as_python, eval_dim_expr, names_of, value_of
 from .layer import Layer
 from .node import Evaluable
 from .occurrence import Occurrence, Reference, Source
@@ -376,6 +376,9 @@ class Carry:
     #: Whether entry and exit must be one shape, rank and layout. A step
     #: loop's token carry is a typed fixed point, not a stream that may grow.
     strict: bool = False
+    #: A looped stack's later passes re-enter with the value that entered
+    #: the first pass, rather than the previous pass's exit.
+    restart_each_pass: bool = False
 
     @property
     def key(self) -> Tuple[str, str]:
@@ -1329,8 +1332,13 @@ class Program:
                     f"{self.spec.name}: {node.display_path} declares "
                     f"`tied_weight.to: {node.tied_to}` but the tree was never "
                     f"finalized (`finalize_ir_tree` resolves it)")
+            # A resolved extent can still be a `Dim` (custom-op shape laws
+            # carry their expression beside the value). `Fraction` asks for a
+            # Python Rational, not a sympy one, so ground the exact number
+            # first.
             mine, held = (
-                math.prod(ir_to_leaf(n, "", self.spec.custom_ops or {}).shape)
+                as_python(value_of(
+                    math.prod(ir_to_leaf(n, "", self.spec.custom_ops or {}).shape)))
                 for n in (node, self.by_uid(node.tied_to_uid)))
             share = Fraction(mine, held)
             aliases[node.uid] = {node.tied_to_uid: TiedRead(
@@ -1880,7 +1888,9 @@ class Program:
                     stream=name, formal=formal,
                     next_from=entry.step_carry_next_from, strict=True)
             return Carry(owner=f"{group}/{entry.name}" if group else entry.name,
-                         stream=stream)
+                         stream=stream,
+                         restart_each_pass=self.ir.stack_reads[
+                             tuple(entry.layer_path)].restart_each_pass)
 
         def _walk(entries, stack: str,
                   aux_kind: Optional[str], group: Optional[str] = None,
