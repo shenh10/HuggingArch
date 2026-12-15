@@ -1,0 +1,173 @@
+# Inkling-2 full (global) attention — Inkling2FullAttention
+# (modeling_inkling2.py:642-730). Same structure as the sliding variant with
+# three changes:
+#   - q and the rel states use Inkling2LogScaledL2Clip (scale + L2 clip +
+#     per-position log scaling tau(p) = 1 + alpha*log(max((p+1)/n_floor, 1)),
+#     modeling_inkling2.py:162-193) instead of the plain ScaledL2Clip.
+#   - K/V short convs are DYNAMIC (Inkling2DynamicShortConvolution,
+#     modeling_inkling2.py:353-412): taps = static per-channel weights
+#     (k_sconv.static_w [kernel, C]) + per-token weights projected from the
+#     projection's own input (k_sconv.weight_proj [H*kernel, d_model]).
+#   - The component takes THREE inputs: the AttnRes attention_input emits
+#     separate query/key/value hidden states (modeling_inkling2.py:954-967),
+#     so x is [xq, xk, xv]; every q-side read (gate, sink, rel) uses xq.
+#
+# How each step is written (see the sliding variant for the shared notes):
+# the L2 clips run in [B, s, H, d] with the stored [H, d] scale matrix and the
+# config-bound thresholds, `position_log_scale` applies tau(p) to the clipped
+# q and rel states (:174-177, 191-193), `relative_distance_bias` is added onto
+# the scores and `token_sink_softmax` normalizes them with the per-token sink.
+# The dynamic K/V convs are the custom `dynamic_tap_short_conv` declared below:
+# static per-channel taps + per-token taps from weight_proj over the unfolded
+# window, with the residual and 1/sqrt(2k+1) scale and one conv-window state
+# per stream (:417-458).
+#
+# Tensor layout (model.llm.layers.X.attn.*, full layers 5,11,...,47):
+#   k_sconv.static_w / v_sconv.static_w [s_conv_kernel, n_kv_heads*d_head]
+#   k_sconv.weight_proj / v_sconv.weight_proj [n_kv_heads*s_conv_kernel, d_model]
+#     (naked Parameters, no .weight suffix)
+#   everything else as the sliding variant.
+#
+# Required dims: d_model, n_heads, n_kv_heads, d_head, d_rel_logits (d_rel),
+#                d_rel_proj (rel_extent), s_conv_kernel.
+role: attention
+description: "Full GQA with log-scaled L2-clip Q/rel norms, dynamic (input-conditioned) depthwise K/V short convs with their own window states, a learned relative-position bias added to the scores, per-token attention sinks in the softmax and a sigmoid-gated output projection. Inkling-2 global layers."
+attn_variant: hybrid
+cache:
+  family: GQA
+  entries:
+    - { node: k_clip, kind: kv }
+    - { node: v_norm, kind: kv }
+    # Each dynamic conv keeps its own kernel_size-column window of its input
+    # (cache.update_conv_state, modeling_inkling2.py:447-452); the conv runs
+    # in F32 (:438, 445).
+    # The review (WO-36fe31) asks for `kind: conv_state`, matching the
+    # static K/V convs' window semantics (a causal kernel_size-column
+    # window, not an unbounded recurrence) — correct about what the state
+    # HOLDS. But the engine's custom-op layout walk only places a custom op
+    # that is a linear map (`shape_kind: axis_replace` with an `[Out, In]`
+    # weight) or a declared recurrence (`carries_recurrent_state` +
+    # `axis_use: {category: recurrent}`); a `category: window` custom op has
+    # no layout law and every multi-GPU deployment refuses the node
+    # (`SpecRefusal`, "neither a linear map ... nor a recurrence"). Declaring
+    # `kind: conv_state` without `carries_recurrent_state` is rejected at
+    # load (the loader requires `kind: recurrent_state` on a
+    # `carries_recurrent_state` carrier); declaring it as `conv_state` and
+    # removing `carries_recurrent_state` passes load but fails every
+    # multi-GPU replay. Kept as `recurrent_state` (the only path through the
+    # engine's two placeable custom-op families) — an engine capability gap
+    # (no `window`-category layout law for custom ops), not a structural
+    # choice; see dynamic_tap_short_conv's own note.
+    - { state: k_conv_state, kind: recurrent_state, carrier: k_sconv, shape: [C, kernel_size], dtype: F32 }
+    - { state: v_conv_state, kind: recurrent_state, carrier: v_sconv, shape: [C, kernel_size], dtype: F32 }
+inputs: [xq, xk, xv]
+custom_ops:
+  dynamic_tap_short_conv:
+    # One causal depthwise convolution whose taps are per token: the static
+    # per-channel bank plus the projected per-(token, kv head) taps, with the
+    # module's own residual and 1/sqrt(2·kernel_size+1) output scale
+    # (Inkling2DynamicShortConvolution.forward, modeling_inkling2.py:417-458).
+    # No registered conv takes per-token weights; the kernel streams a
+    # kernel_size-column state along the sequence, which is its layout law.
+    # Convolution multiply-accumulates per channel tap (2*C*kernel_size: the
+    # windowed multiply plus the kernel_size-wide sum), tap construction
+    # (static + dynamic add) per HEAD tap, not per channel tap (Ntaps =
+    # n_kv_heads * kernel_size, shared across the channels of each kv head —
+    # modeling_inkling2.py:435-436), and the residual add plus output scale
+    # each once per channel (2*C).
+    flops: "2 * B * s_ctx * C * kernel_size + B * s_ctx * Ntaps + 2 * B * s_ctx * C"
+    params: "0"
+    signature:
+      x: [B, s_ctx, C]
+      taps: [B, s_ctx, Ntaps]
+      static: [kernel_size, C]
+    # Semantically a bounded kernel_size-wide window (like the registered
+    # conv1d's own cached window), not an unbounded recurrence — but the
+    # engine's custom-op layout walk only places a linear map or a declared
+    # recurrence (no `window`-category layout law for custom ops; see the
+    # cache entries' note above), so this is declared a recurrence to keep
+    # multi-GPU analysis working.
+    couples_on: [s_ctx]
+    axis_use:
+      s_ctx: { category: recurrent, note: "the conv reads and rewrites a kernel_size-column window of its input every step (modeling_inkling2.py:447-452); declared recurrent rather than window because the engine's custom-op layout walk has no window-category law" }
+    carries_recurrent_state: true
+    shape_kind: preserve
+    formula: "y[b,s,c] = (Σ_l (static[l,c] + taps[b,s,head(c),l]) · x[b,s-l,c] + x[b,s,c]) / sqrt(2·kernel_size + 1)   (l = backward tap distance, head(c) = the kv head channel c belongs to)"
+    description: "Causal depthwise short convolution with per-token taps: static per-channel weights summed with weights projected from the layer's own input, shared within each kv head, plus the module's residual and output scale. The registered conv1d applies one static kernel; no primitive multiplies an unfolded window by a per-token weight, and the taps are an activation rather than a weight, so this is one kernel with a recurrent window state."
+graph:
+  wq_du:           { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  # LogScaledL2Clip (:162-193): x * scale[H, d] on the flat projection, then
+  # shrink each head vector to the threshold only when longer, then the
+  # per-position log scale (UNRESOLVED, see the header).
+  q_view:          { op: view_split, in: wq_du, axis: -1, dims: { in: "n_heads * d_head", n_heads: n_heads, d_head: d_head } }
+  q_l2_clip_scale: { op: parameter_tensor, module: "q_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_head], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  q_scaled:        { op: mul, in: [q_view, q_l2_clip_scale], dim: d_head }
+  q_sq:            { op: mul, in: [q_scaled, q_scaled], dim: d_head }
+  q_sumsq:         { op: sum_reduce, in: q_sq, axis: 3, dims: { in: d_head } }
+  q_norm_len:      { op: sqrt, in: q_sumsq, dim: "1" }
+  q_norm_cap:      { op: clamp, in: q_norm_len, dim: "1", dims: { dim: "1", clamp_limit: clamp_limit }, formula: "y = min(|q|, clamp_limit = qk_l2_clip_threshold)" }
+  q_cap_exp:       { op: broadcast, in: q_norm_cap, axis: -1, dims: { width: d_head } }
+  q_unit:          { op: l2norm, in: q_scaled, dims: { dim: d_head } }
+  q_clipped:       { op: mul, in: [q_unit, q_cap_exp], dim: d_head }
+  q_heads:         { op: transpose, in: q_clipped, axes: [0, 2, 1, 3] }
+  # Inkling2LogScale (modeling_inkling2.py:162-193): the clipped query states
+  # times 1 + alpha·log(max((position + 1) / n_floor, 1)).
+  q_l2_clip:       { op: position_log_scale, in: q_heads, dims: { n_heads: n_heads, dim: d_head, log_scale_alpha: log_scale_alpha, log_scale_floor: log_scale_floor } }
+  wk_dv:           { op: linear, in: xk, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  # The dynamic K conv (modeling_inkling2.py:400-458): static per-channel taps
+  # + per-token taps projected from the key-side input, applied to the
+  # unfolded window with the residual and output scale.
+  k_sconv_static_w: { op: parameter_tensor, module: "k_sconv.static_w", shape: [s_conv_kernel, "n_kv_heads * d_head"], weight_axes: [{ replicated: true }, { placement_by_symbol: { n_kv_heads: { world: attention, parts: n_kv_heads, fit: replica_cells }, n_kv_heads_swa: { world: attention, parts: n_kv_heads_swa, fit: replica_cells }, d_model: { replicated: true } } }] }
+  # weight_proj's rows are num_kv_heads · kernel_size and the loader narrows
+  # dim 0 per rank (vllm/models/inkling2/nvidia/sconv.py:64-90).
+  k_sconv_dyn: { op: linear_param, in: xk, dims: { in: d_model, out: "n_kv_heads * s_conv_kernel" }, module: "k_sconv.weight_proj", weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  k_sconv:         { op: dynamic_tap_short_conv, in: [wk_dv, k_sconv_dyn, k_sconv_static_w], dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel, Ntaps: "n_kv_heads * s_conv_kernel" } }
+  k_split_heads:   { op: head_split, in: k_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  # Weightless L2Clip (:132-144): shrink to the threshold only when longer.
+  k_sq:            { op: mul, in: [k_split_heads, k_split_heads], dim: d_head }
+  k_sumsq:         { op: sum_reduce, in: k_sq, axis: 3, dims: { in: d_head } }
+  k_norm_len:      { op: sqrt, in: k_sumsq, dim: "1" }
+  k_norm_cap:      { op: clamp, in: k_norm_len, dim: "1", formula: "y = min(|k|, qk_l2_clip_threshold = 22.627)" }
+  k_cap_exp:       { op: broadcast, in: k_norm_cap, axis: -1, dims: { width: d_head } }
+  k_unit:          { op: l2norm, in: k_split_heads, dims: { dim: d_head } }
+  k_clip:          { op: mul, in: [k_unit, k_cap_exp], dim: d_head }
+  wv_dv:           { op: linear, in: xv, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  v_sconv_static_w: { op: parameter_tensor, module: "v_sconv.static_w", shape: [s_conv_kernel, "n_kv_heads * d_head"], weight_axes: [{ replicated: true }, { placement_by_symbol: { n_kv_heads: { world: attention, parts: n_kv_heads, fit: replica_cells }, n_kv_heads_swa: { world: attention, parts: n_kv_heads_swa, fit: replica_cells }, d_model: { replicated: true } } }] }
+  v_sconv_dyn: { op: linear_param, in: xv, dims: { in: d_model, out: "n_kv_heads * s_conv_kernel" }, module: "v_sconv.weight_proj", weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  v_sconv:         { op: dynamic_tap_short_conv, in: [wv_dv, v_sconv_dyn, v_sconv_static_w], dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel, Ntaps: "n_kv_heads * s_conv_kernel" } }
+  v_split_heads:   { op: head_split, in: v_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  v_norm:          { op: rmsnorm_unscaled, in: v_split_heads, dim: d_head }
+  # Learned relative-position branch (log-scaled on full layers).
+  wr_du:           { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_rel_logits", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_view:        { op: view_split, in: wr_du, axis: -1, dims: { in: "n_heads * d_rel_logits", n_heads: n_heads, d_head: d_rel_logits } }
+  rel_l2_clip_scale: { op: parameter_tensor, module: "rel_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_rel_logits], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_scaled:      { op: mul, in: [rel_view, rel_l2_clip_scale], dim: d_rel_logits }
+  rel_sq:          { op: mul, in: [rel_scaled, rel_scaled], dim: d_rel_logits }
+  rel_sumsq:       { op: sum_reduce, in: rel_sq, axis: 3, dims: { in: d_rel_logits } }
+  rel_norm_len:    { op: sqrt, in: rel_sumsq, dim: "1" }
+  rel_norm_cap:    { op: clamp, in: rel_norm_len, dim: "1", dims: { dim: "1", clamp_limit: rel_clamp_limit }, formula: "y = min(|r|, rel_clamp_limit = rel_l2_clip_threshold)" }
+  rel_cap_exp:     { op: broadcast, in: rel_norm_cap, axis: -1, dims: { width: d_rel_logits } }
+  rel_unit:        { op: l2norm, in: rel_scaled, dims: { dim: d_rel_logits } }
+  rel_clipped:     { op: mul, in: [rel_unit, rel_cap_exp], dim: d_rel_logits }
+  rel_heads:       { op: transpose, in: rel_clipped, axes: [0, 2, 1, 3] }
+  # The full layers' relative states are log-scaled too (log_scaling=True,
+  # modeling_inkling2.py:206-215, 731-736).
+  rel_l2_clip:     { op: position_log_scale, in: rel_heads, dims: { n_heads: n_heads, dim: d_rel_logits, log_scale_alpha: log_scale_alpha, log_scale_floor: log_scale_floor } }
+  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {H: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: d_rel_proj}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
+  # The gathered, range-masked relative profile is added onto every score
+  # (modeling_inkling2.py:224-227, 577-578); keys beyond rel_extent are not
+  # excluded, their bias is zero.
+  rel_bias:        { op: relative_distance_bias, in: rel_logits_proj, dims: { n_heads: n_heads, in: d_rel_proj, s_attend: s_kv } }
+  qk_score:        { op: attention_score, in: [q_l2_clip, k_clip], dims: { n_heads: n_heads, d_head: d_head } }
+  qk_biased:       { op: add, in: [rel_bias, qk_score], dim: s_kv, formula: "attn_weights = q·kᵀ/sqrt(d_head) + position_bias   (added over the key axis)" }
+  # Per-token, per-head sink logit, normalized with the scores and dropped
+  # from the probabilities (modeling_inkling2.py:759, 582-585).
+  attn_sink_proj:  { op: linear, in: xq, dims: { in: d_model, out: n_heads, bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  softmax:         { op: token_sink_softmax, in: [qk_biased, attn_sink_proj], dims: { n_heads: n_heads, s_attend: s_kv } }
+  attn_apply:      { op: attention_apply, in: [softmax, v_norm], dims: { n_heads: n_heads, d_head: d_head } }
+  o_merge_heads:   { op: head_merge, in: attn_apply, dims: { n_heads: n_heads, d_head: d_head } }
+  gate_attn:       { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  gate_sigmoid:    { op: sigmoid, in: gate_attn, dim: "n_heads * d_head" }
+  o_gated:         { op: mul, in: [o_merge_heads, gate_sigmoid], dim: "n_heads * d_head" }
+  wo_ud:           { op: linear, in: o_gated, dims: { in: "n_heads * d_head", out: d_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }] }
+outputs: [wo_ud]

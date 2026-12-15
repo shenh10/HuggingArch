@@ -1,0 +1,134 @@
+# Inkling-2 sliding-window (local) attention — Inkling2SlidingAttention
+# (modeling_inkling2.py:549-639). No RoPE: GQA whose positional signal is a
+# hidden-conditioned learned relative-position branch plus per-token sinks.
+#
+#   q = ScaledL2Clip(wq_du(x))                       # q_l2_clip.scale [H, d]
+#   k = L2Clip(short_conv(wk_dv(x)))                 # weightless L2 clip
+#   v = RMSNorm-w/o-gamma(short_conv(wv_dv(x)))      # rmsnorm_unscaled
+#   rel = ScaledL2Clip(wr_du(x)) @ rel_logits_proj.proj, gathered by distance
+#   scores = swa(q, k) + rel_bias;  sinks = attn_sink_proj(x) per token/head
+#   p = softmax(cat([scores, sinks]))[..., :-1];  o = p @ v
+#   out = wo_ud(o * sigmoid(gate_attn(x)))           # gated output projection
+#
+# How each step is written:
+#   - The L2 clips run in the [B, s, H, d] layout the source views the
+#     projection in (:475-478), so the stored [H, d] scale matrix multiplies
+#     its last two axes and shards by head like the loader does
+#     (vllm/.../attention.py:251-264); the shrink-only-if-longer step is
+#     x * clamp(thr/(|x|+eps), max=1) = l2norm(x) * min(|x|, thr), with the
+#     threshold bound from config (`clamp_limit` = qk_l2_clip_threshold,
+#     `rel_clamp_limit` = rel_l2_clip_threshold). The K clip has no scale
+#     (Inkling2L2Clip) and only the shrink. The head-major transpose follows.
+#   - The rel logits contraction (rel_states @ proj) is the custom
+#     `rel_logits_contract`, a linear map; the checkpoint stores its bank
+#     TRANSPOSED ([d_rel, extent]), which the node's `stored_axes` states.
+#     `relative_distance_bias` then reads the profile at each pair's backward
+#     distance, zero outside [0, rel_extent) (:224-227), and the bias is added
+#     onto the window scores (:577-578).
+#   - `token_sink_softmax` normalizes the scores together with the per-token,
+#     per-head sink logit and drops its column (:582-585, 668-669).
+#
+# Tensor layout (model.llm.layers.X.attn.*):
+#   wq_du [n_heads*d_head, d_model]        q_proj.linear
+#   q_l2_clip.scale [n_heads, d_head]      q_proj.norm.scale
+#   wk_dv / wv_dv [n_kv_heads*d_head, d_model]   k/v_proj.linear
+#   k_sconv.weight / v_sconv.weight [n_kv_heads*d_head, 1, s_conv_kernel]  static depthwise conv
+#   wr_du [n_heads*d_rel, d_model]         relative_position_bias.linear
+#   rel_l2_clip.scale [n_heads, d_rel]     relative_position_bias.norm.scale
+#   rel_logits_proj.proj [d_rel, s_window] relative_position_bias.proj (naked Parameter;
+#                                          rel_extent == sliding_window_size on local layers)
+#   attn_sink_proj [n_heads, d_model]      sink_proj
+#   gate_attn [n_heads*d_head, d_model]    o_proj.gate_proj
+#   wo_ud [d_model, n_heads*d_head]        o_proj.linear
+#
+# Required dims: d_model, n_heads, n_kv_heads, d_head, s_window,
+#                d_rel_logits (d_rel), s_conv_kernel.
+role: attention
+description: "Sliding-window GQA with scaled-L2-clip Q/K norms, static depthwise K/V short convs, a learned relative-position bias branch, per-token attention sinks and a sigmoid-gated output projection. Inkling-2 local layers."
+attn_variant: hybrid_sliding
+cache:
+  family: SWA
+  entries:
+    - { node: k_clip, kind: kv }
+    - { node: v_norm, kind: kv }
+graph:
+  wq_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  # ScaledL2Clip (modeling_inkling2.py:147-159): x * scale[H, d] on the flat
+  # [B, s, H*d] projection (the [H, d] bank flattens head-major, matching the
+  # head split), then each head vector is shrunk to `threshold` only when its
+  # norm exceeds it: x * min(1, thr / (|x| + eps)) = l2norm(x) * min(|x|, thr).
+  # The scale is stored as the [n_heads, d_head] matrix the loader shards by
+  # head (vllm/models/inkling2/nvidia/attention.py:251-264 narrows dim 0 by
+  # tp_rank), so it is applied per head, after the head split.
+  # The projection is viewed as [B, s, n_heads, d_head] and the clip runs in
+  # that layout (modeling_inkling2.py:475-478), so the stored [n_heads, d_head]
+  # scale matrix multiplies its last two axes; the transpose to head-major
+  # follows the clip.
+  q_view:          { op: view_split, in: wq_du, axis: -1, dims: { in: "n_heads * d_head", n_heads: n_heads, d_head: d_head } }
+  q_l2_clip_scale: { op: parameter_tensor, module: "q_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_head], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  q_scaled:        { op: mul, in: [q_view, q_l2_clip_scale], dim: d_head }
+  q_sq:            { op: mul, in: [q_scaled, q_scaled], dim: d_head }
+  q_sumsq:         { op: sum_reduce, in: q_sq, axis: 3, dims: { in: d_head } }
+  q_norm_len:      { op: sqrt, in: q_sumsq, dim: "1" }
+  q_norm_cap:      { op: clamp, in: q_norm_len, dim: "1", dims: { dim: "1", clamp_limit: clamp_limit }, formula: "y = min(|q|, clamp_limit = qk_l2_clip_threshold)" }
+  q_cap_exp:       { op: broadcast, in: q_norm_cap, axis: -1, dims: { width: d_head } }
+  q_unit:          { op: l2norm, in: q_scaled, dims: { dim: d_head } }
+  # x * clamp(thr / (|x| + eps), max=1) written with the two primitives that
+  # exist: the unit vector times min(|x|, thr) (modeling_inkling2.py:143-145).
+  q_clipped:       { op: mul, in: [q_unit, q_cap_exp], dim: d_head }
+  q_l2_clip:       { op: transpose, in: q_clipped, axes: [0, 2, 1, 3] }
+  wk_dv:           { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  k_sconv:         { op: scaled_short_conv, in: wk_dv, dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel } }
+  k_split_heads:   { op: head_split, in: k_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  # Weightless L2Clip (:132-144): shrink to the threshold only when longer.
+  k_sq:            { op: mul, in: [k_split_heads, k_split_heads], dim: d_head }
+  k_sumsq:         { op: sum_reduce, in: k_sq, axis: 3, dims: { in: d_head } }
+  k_norm_len:      { op: sqrt, in: k_sumsq, dim: "1" }
+  k_norm_cap:      { op: clamp, in: k_norm_len, dim: "1", dims: { dim: "1", clamp_limit: clamp_limit }, formula: "y = min(|k|, clamp_limit = qk_l2_clip_threshold)" }
+  k_cap_exp:       { op: broadcast, in: k_norm_cap, axis: -1, dims: { width: d_head } }
+  k_unit:          { op: l2norm, in: k_split_heads, dims: { dim: d_head } }
+  k_clip:          { op: mul, in: [k_unit, k_cap_exp], dim: d_head }
+  wv_dv:           { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  v_sconv:         { op: scaled_short_conv, in: wv_dv, dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel } }
+  v_split_heads:   { op: head_split, in: v_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  v_norm:          { op: rmsnorm_unscaled, in: v_split_heads, dim: d_head }
+  # Learned relative-position branch (modeling_inkling2.py:196-227): hidden-
+  # conditioned per-head rel states, clipped, contracted with the trained
+  # bias-vs-distance bank. The distance-gather into the scores is
+  # inexpressible (the index is a function of the two positions), so the
+  # chain ends at the contraction and the scores go straight to the softmax.
+  wr_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_rel_logits", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  # ScaledL2Clip on the rel states (:215): flat [H, d_rel] gain, then the shrink.
+  rel_view:        { op: view_split, in: wr_du, axis: -1, dims: { in: "n_heads * d_rel_logits", n_heads: n_heads, d_head: d_rel_logits } }
+  rel_l2_clip_scale: { op: parameter_tensor, module: "rel_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_rel_logits], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_scaled:      { op: mul, in: [rel_view, rel_l2_clip_scale], dim: d_rel_logits }
+  rel_sq:          { op: mul, in: [rel_scaled, rel_scaled], dim: d_rel_logits }
+  rel_sumsq:       { op: sum_reduce, in: rel_sq, axis: 3, dims: { in: d_rel_logits } }
+  rel_norm_len:    { op: sqrt, in: rel_sumsq, dim: "1" }
+  rel_norm_cap:    { op: clamp, in: rel_norm_len, dim: "1", dims: { dim: "1", clamp_limit: rel_clamp_limit }, formula: "y = min(|r|, rel_clamp_limit = rel_l2_clip_threshold)" }
+  rel_cap_exp:     { op: broadcast, in: rel_norm_cap, axis: -1, dims: { width: d_rel_logits } }
+  rel_unit:        { op: l2norm, in: rel_scaled, dims: { dim: d_rel_logits } }
+  rel_clipped:     { op: mul, in: [rel_unit, rel_cap_exp], dim: d_rel_logits }
+  rel_l2_clip:     { op: transpose, in: rel_clipped, axes: [0, 2, 1, 3] }
+  rel_logits_proj: {op: rel_logits_contract, in: rel_l2_clip, dims: {H: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: s_window}, stored_axes: [1, 0], weight_axes: [{replicated: true}, {replicated: true}]}
+  # The profile is read at the backward distance of each (query, key) pair and
+  # is zero outside [0, rel_extent) (modeling_inkling2.py:224-227), then added
+  # onto the scores (:577-578).
+  rel_bias:        { op: relative_distance_bias, in: rel_logits_proj, dims: { n_heads: n_heads, in: s_window, s_attend: "Min(s_kv, s_window)" } }
+  qk_score:        { op: swa_attention_score, in: [q_l2_clip, k_clip], dims: { n_heads: n_heads, d_head: d_head, s_window: s_window } }
+  # Per-token, per-head sink logit (modeling_inkling2.py:668-669, 582-585):
+  # one extra logit per query, normalized with the scores and dropped from the
+  # probabilities before the value apply — `token_sink_softmax` is exactly
+  # that normalization.
+  attn_sink_proj:  { op: linear, in: x, dims: { in: d_model, out: n_heads, bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  qk_biased:       { op: add, in: [rel_bias, qk_score], dim: s_window }
+  softmax:         { op: token_sink_softmax, in: [qk_biased, attn_sink_proj], dims: { n_heads: n_heads, s_attend: s_window } }
+  attn_apply:      { op: swa_attention_apply, in: [softmax, v_norm], dims: { n_heads: n_heads, d_head: d_head, s_window: s_window } }
+  o_merge_heads:   { op: head_merge, in: attn_apply, dims: { n_heads: n_heads, d_head: d_head } }
+  # Sigmoid-gated output projection (Inkling2GatedOutputProjection,
+  # modeling_inkling2.py:488-500): the gate reads the attention block's input.
+  gate_attn:       { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  gate_sigmoid:    { op: sigmoid, in: gate_attn, dim: "n_heads * d_head" }
+  o_gated:         { op: mul, in: [o_merge_heads, gate_sigmoid], dim: "n_heads * d_head" }
+  wo_ud:           { op: linear, in: o_gated, dims: { in: "n_heads * d_head", out: d_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }] }
+outputs: [wo_ud]

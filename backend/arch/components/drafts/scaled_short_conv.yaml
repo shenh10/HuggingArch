@@ -1,0 +1,27 @@
+# Depthwise causal short conv with its own residual AND an output scale:
+# `y = (conv(x) + x) / sqrt(kernel_size + 1)` (Inkling2ShortConvolution.forward,
+# modeling_inkling2.py:323-350 — "Different from Inkling which has no output
+# scale"). Same wiring as the library `inkling_short_conv` plus the scale.
+#
+# Call sites per decoder layer: the projected K and V inside the sliding
+# attention (`attn.k_sconv`, `attn.v_sconv`) and the attention / MLP outputs
+# before the block's residual handling (`attn_sconv`, `mlp_sconv`).
+# The checkpoint stores the conv weight directly on the module
+# (`attn.k_sconv.weight`, `attn_sconv.weight`), so the conv node carries no
+# module level of its own.
+#
+# Conv state: the HF cache keeps the last kernel_size columns
+# (cache_utils.py conv_states [B, C, kernel_size]); the conv runs in fp32
+# (modeling_inkling2.py:321, 464, 875-878), so the window follows the HF
+# forward and stays F32.
+#
+# Required dims (call site): C (channels), kernel_size.
+description: "Depthwise causal short conv with its own residual and a 1/sqrt(kernel_size+1) output scale, plus a kernel_size-row conv state. Inkling-2 K/V and attention/MLP-output streams."
+cache:
+  entries:
+    - { state: conv_state, kind: conv_state, carrier: conv, shape: [C, kernel_size], dtype: F32 }
+graph:
+  conv:      { op: conv1d, in: x, module: null, dims: { C: C, C_in: C, C_out: C, kernel_size: kernel_size, dilation: "1", groups: C, bias: "0" }, weight_axes: [{ placement_by_symbol: { n_kv_heads: { world: attention, parts: n_kv_heads, fit: replica_cells }, n_kv_heads_swa: { world: attention, parts: n_kv_heads_swa, fit: replica_cells }, d_model: { replicated: true } } }, { replicated: true }, { replicated: true }] }
+  residual:  { op: add, in: [x, conv], dim: C }
+  out_scale: { op: scale_const, in: residual, dims: { in: C } }
+outputs: [out_scale]

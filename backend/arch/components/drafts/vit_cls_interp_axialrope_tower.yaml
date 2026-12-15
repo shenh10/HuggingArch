@@ -1,0 +1,47 @@
+# Inkling-2 vision tower (Inkling2VisionModel, modeling_inkling2.py:1533-1603)
+# + the LM projector. Singleton wrapper — the group's `visual` name places the
+# leaves at model.visual.* with no index:
+#   visual.backbone.embeddings.patch_embedding.weight [d_vis_model, C*P*P]   (no bias)
+#   visual.backbone.embeddings.position_embedding [n_vis_pos_vocab, d_vis_model]
+#   visual.backbone.embeddings.class_embedding / cls_position_embedding [d_vis_model]
+#   visual.backbone.ln_pre.{weight,bias}
+#   visual.backbone.layers.X.*  (n_vis_layers ViT blocks)
+#   proj_in.weight  [d_proj_hidden, merge^2 * d_vis_model]   (HF merger.linear_1, no bias)
+#   proj_out.weight [d_model, d_proj_hidden]                 (HF merger.linear_2, no bias)
+#
+# Forward: native 20x20 patches (the patchify cuts them; the HF module
+# re-folds each 40x40 token patch into 2x2 natives, modeling_inkling2.py:1230)
+# -> patch_embedding linear -> + bilinear-interpolated learned position grid
+# -> prepend class_embedding + cls_position_embedding once per image
+# -> ln_pre -> ViT blocks -> drop each image's class row
+# -> 2x2 spatial merge -> proj_in -> GELU -> proj_out.
+# The class rows participate in every ViT block; only patch rows reach the
+# merger (modeling_inkling2.py:1290-1294, :1639-1646).
+#
+# Required dims: n_vis_channels, s_patch, d_vis_model, n_vis_pos_vocab,
+#                n_vis_layers, n_spatial_merge, d_proj_hidden, d_model
+#                (+ the block's d_vis_ffn, n_vis_heads, d_vis_head).
+role: aux_block
+description: "Inkling-2 vision tower: native-patch linear embed + interpolated learned position grid + ln_pre + n_vis_layers LayerScale/2-D-RoPE ViT blocks + 2x2 spatial merge + proj_in/GELU/proj_out to the text width. Singleton wrapper."
+graph:
+  visual.backbone.embeddings.patch_embedding:      { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  visual.backbone.embeddings.position_embedding:   { op: parameter_tensor, shape: [n_vis_pos_vocab, d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }] }
+  # hidden + bilinear-interpolated position grid (modeling_inkling2.py:1233-1244:
+  # (position_embedding(interp_indices) * interp_weights).sum(1)).
+  pos_add:                                  { op: position_table_add, in: [visual.backbone.embeddings.patch_embedding, visual.backbone.embeddings.position_embedding], dim: d_vis_model }
+  visual.backbone.embeddings.class_embedding:      { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  visual.backbone.embeddings.cls_position_embedding: { op: parameter_vector, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  cls_sum:                                  { op: add, in: [visual.backbone.embeddings.class_embedding, visual.backbone.embeddings.cls_position_embedding], dim: d_vis_model }
+  cls_row:                                  { op: broadcast, in: cls_sum, axis: 0, dims: { width: "1" }, formula: "cls[1, d_vis_model] = (class_embedding + cls_position_embedding).reshape(1, d_vis_model)" }
+  cls_expand:                               { op: broadcast, in: cls_row, axis: 0, dims: { width: "B * n_img" }, formula: "cls[N, 1, d_vis_model] = cls_row.expand(N, 1, d_vis_model) (N = B * n_img images)" }
+  cls_concat:                               { op: concat, in: [cls_expand, pos_add], axis: 1, formula: "y = cat([cls, patch_embeddings], dim=1); one class row precedes each image's native patches" }
+  visual.backbone.ln_pre:                   { op: layernorm, in: cls_concat, dim: d_vis_model, weight_axes: [{ replicated: true }] }
+  visual.backbone.layers:                   { op: vit_lnscale_rope2d_gelu_block, in: visual.backbone.ln_pre, chain: n_vis_layers, checkpoint: { index: local }, role: aux_block }
+  patch_rows:                               { op: slice, in: visual.backbone.layers, axis: 1, dims: { out: "(img_h // s_patch) * (img_w // s_patch)", start: "1" } }
+  # The merger drops each image's class row, then folds each 2x2 native block
+  # (patch_states.reshape(-1, merge**2 * d), modeling_inkling2.py:1601-1602).
+  visual.proj_merge:  { op: spatial_merge, in: patch_rows, dims: { n_spatial_merge: n_spatial_merge } }
+  visual.proj_in:     { op: linear, in: visual.proj_merge, dims: { in: "n_spatial_merge * n_spatial_merge * d_vis_model", out: d_proj_hidden, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  visual.proj_gelu:   { op: gelu, in: visual.proj_in, dim: d_proj_hidden }
+  visual.proj_out:    { op: linear, in: visual.proj_gelu, dims: { in: d_proj_hidden, out: d_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+outputs: [visual.proj_out]

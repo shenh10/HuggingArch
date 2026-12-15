@@ -1,0 +1,31 @@
+# Vision MHA with separate biased q/k/v/out projections and 2-D axial RoPE
+# on q/k — Inkling2VisionAttention (modeling_inkling2.py:1060-1163).
+# Non-causal: every patch attends every patch of its image (is_causal=False,
+# modeling_inkling2.py:1074, 1132, 1152), one attention segment per image.
+#
+# The axial rope composes per-axis frequencies over the whole head dim and
+# rotates interleaved channel pairs (rotate_pairwise, modeling_inkling2.py
+# 1024-1057); the pairing and the h/w section split are rope constants the
+# `rope_2d` op does not parameterize (constant not expressible).
+#
+# Required dims: d_vis_model, n_vis_heads, d_vis_head.
+role: attention
+description: "ViT MHA: separate biased q/k/v/out projections + 2-D axial RoPE on q/k + bidirectional attention. Inkling-2 vision tower."
+cache:
+  family: ViT
+  entries: []
+graph:
+  q_proj:        { op: linear, in: x, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }
+  k_proj:        { op: linear, in: x, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }
+  v_proj:        { op: linear, in: x, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }
+  q_split_heads: { op: head_split, in: q_proj, dims: { n_heads: n_vis_heads, d_head: d_vis_head } }
+  k_split_heads: { op: head_split, in: k_proj, dims: { n_heads: n_vis_heads, d_head: d_vis_head } }
+  v_split_heads: { op: head_split, in: v_proj, dims: { n_heads: n_vis_heads, d_head: d_vis_head } }
+  q_rope:        { op: rope_2d, in: q_split_heads, dim: d_vis_head }
+  k_rope:        { op: rope_2d, in: k_split_heads, dim: d_vis_head }
+  qk_score:      { op: attention_score, in: [q_rope, k_rope], dims: { is_causal: "0", n_heads: n_vis_heads, d_head: d_vis_head } }
+  softmax:       { op: softmax, in: qk_score, dims: { is_causal: "0", n_heads: n_vis_heads } }
+  attn_apply:    { op: attention_apply, in: [softmax, v_split_heads], dims: { is_causal: "0", n_heads: n_vis_heads, d_head: d_vis_head } }
+  o_merge_heads: { op: head_merge, in: attn_apply, dims: { n_heads: n_vis_heads, d_head: d_vis_head } }
+  out_proj:      { op: linear, in: o_merge_heads, dims: { in: "n_vis_heads * d_vis_head", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { world: attention, parts: n_vis_heads, fit: replica_cells }] }
+outputs: [out_proj]

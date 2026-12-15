@@ -1799,3 +1799,70 @@ symbols:
       The token id a `token_block` writes after its seed row. A function
       constant, not an extent: nothing splits it and the walk reads it from
       the node's own frame.
+  rel_clamp_limit:
+    kind: constant
+    group: function_constants
+    meaning: The L2-clip bound of the relative-position states, from its own config
+      field (`rel_l2_clip_threshold`, modeling_inkling2.py:206-215); the Q/K clips read
+      `clamp_limit` (`qk_l2_clip_threshold`).
+    config: text_config.rel_l2_clip_threshold
+    used_by: Inkling-2-Small
+  n_vis_pos_grid:
+    kind: whole
+    group: vision_tower
+    meaning: Side of the vision tower's learned position-embedding grid (posemb_grid_size,
+      modeling_inkling2.py:1216); the table holds n_vis_pos_grid ** 2 rows.
+    config: posemb_grid_size
+    used_by: Inkling-2-Small
+  n_attn_res_queries:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: Query rows of a full (global) layer's AttnRes attention_input query bank
+      — one row each for the query / key / value hidden states it emits (modeling_inkling2.py:924
+      Inkling2BlockAttentionResidual(config, num_queries=3)). Sliding layers use one
+      row.
+    derived: '3'
+    used_by: Inkling-2-Small
+  n_attn_res_query_rows:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: Query rows of a non-full layer's AttnRes query bank (one row — the pool's
+      single output), used to size `view_merge`'s head axis when squeezing a `learned_query_attn_res`
+      pool's output row back to d_model (modeling_inkling2.py:881-883, num_queries=1
+      default).
+    derived: '1'
+    used_by: Inkling-2-Small
+  d_w13_in_stored:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: 'Stored contraction width of the fused gate+up expert weight: the logical
+      d_model on FP8 layers 40-47, half of it (FP4 packs two values per U8) on NVFP4
+      layers 0-39.'
+    used_by: Inkling-2-Small
+  d_w2_in_stored:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: 'Stored contraction width of the down-projection expert weight: d_ffn on
+      FP8 layers 40-47, d_ffn / 2 on NVFP4 layers 0-39.'
+    used_by: Inkling-2-Small
+  d_w13_scale_w:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: 'Width of the w13 quantization-scale grid: d_model / 16 (NVFP4 group 16)
+      on layers 0-39, d_model / 32 (UE8M0 per 32) on layers 40-47.'
+    used_by: Inkling-2-Small
+  d_w2_scale_w:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: 'Width of the w2 quantization-scale grid: d_ffn / 16 on layers 0-39, d_ffn
+      / 32 on layers 40-47.'
+    used_by: Inkling-2-Small
+  n_nv4_layers:
+    kind: whole
+    group: per_arch_one_offs
+    unit: layers
+    meaning: 'Number of NVFP4-packed layers (40: all but the FP8 tail 40-47). The repeat
+      count of the model-level NVFP4 sidecar rows (llm.layers.nv4_w13_* / nv4_w2_*),
+      which the checkpoint stores at layers 0..n_nv4_layers-1.'
+    derived: n_layers - 8
+    used_by: Inkling-2-Small
