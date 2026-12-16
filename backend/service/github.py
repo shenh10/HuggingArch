@@ -177,7 +177,15 @@ def _token() -> str:
     return tok
 
 
-def _headers() -> dict:
+def _headers(*, refresh: bool = False) -> dict:
+    """REST headers. `refresh` mints a new App installation token first: a
+    long admission can leave the cached token close enough to expiry (or a
+    transient 401 can have invalidated it) that the write phase should not
+    trust it.
+    """
+    if refresh and _app_configured():
+        _inst_token["token"] = _mint_installation_token()
+        _inst_token["exp"] = time.time() + 55 * 60
     return {
         "Authorization": f"Bearer {_token()}",
         "Accept": "application/vnd.github+json",
@@ -313,6 +321,14 @@ def _one_commit_on_base(cx: httpx.Client, repo: str, *, base_sha: str,
             f"{_API}/repos/{repo}/git/blobs",
             json={"content": content, "encoding": "utf-8"},
         )
+        if blob.status_code == 401:
+            # One refresh-and-retry: the token that admitted the PR need not
+            # be the token that writes it.
+            cx.headers.update(_headers(refresh=True))
+            blob = cx.post(
+                f"{_API}/repos/{repo}/git/blobs",
+                json={"content": content, "encoding": "utf-8"},
+            )
         blob.raise_for_status()
         entries.append({
             "path": path, "mode": "100644", "type": "blob",
@@ -483,7 +499,7 @@ def publish_files_pr(
     if not files:
         raise ValueError("open_files_pr: no files to write")
     repo = _repo()
-    headers = _headers()
+    headers = _headers(refresh=True)
     trailer = _coauthor_trailer(contributor)
     names = ", ".join(sorted(p.rsplit("/", 1)[-1] for p in files))
     message = f"{commit_prefix}: {names}{trailer}"
