@@ -69,7 +69,7 @@ from ..spec_tree import (
 )
 from .binding import Binding
 from .copies import copy_factors_of
-from .dim import as_python, eval_dim_expr, names_of, value_of
+from .dim import as_python, equal, eval_dim_expr, names_of, value_of
 from .layer import Layer
 from .node import Evaluable
 from .occurrence import Occurrence, Reference, Source
@@ -1350,7 +1350,7 @@ class Program:
                 pieces[node.split_of] = (
                     pieces.get(node.split_of, Fraction(0)) + share)
         for holder, total in pieces.items():
-            if total != 1:
+            if not equal(total, 1):
                 stored = self.by_uid(holder)
                 raise ValueError(
                     f"{self.spec.name}: the weights stored at module "
