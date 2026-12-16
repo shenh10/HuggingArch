@@ -226,6 +226,7 @@
       "stepfun-ai__Step-5-Preview",
       "tencent__Hy3",
       "tencent__Hy4-preview",
+      "thinkingmachines__Inkling-2-Mini",
       "thinkingmachines__Inkling-2-Small",
       "zai-org__GLM-5.3-Flash"
     ],
@@ -944,6 +945,15 @@
     "kind": "curated",
     "module": "tests/backend/inference/test_precision_launch_selection.py",
     "name": "_DOT_STEMS"
+  },
+  {
+    "identifiers": [
+      "thinkingmachines__Inkling-2-Mini",
+      "thinkingmachines__Inkling-2-Small"
+    ],
+    "kind": "curated",
+    "module": "tests/backend/inference/test_precision_launch_selection.py",
+    "name": "_INKLING_STEMS"
   },
   {
     "identifiers": [

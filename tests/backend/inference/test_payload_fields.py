@@ -263,6 +263,17 @@ _FANOUT = ("a routed exchange sends a token once per distinct destination its "
 for _rows in ("per_op_timing", "per_op_timing_decode"):
     ADDED[f"{_rows}[*].comm_route_fanout"] = _FANOUT
 
+# Which routed-MoE leg an exchange is. A framework may hide one side behind
+# its own kernel (SBO hides the combine leg), so an absent exchange is not
+# enough to tell which side is absent; the row names the leg it priced.
+_ROUTE_LEG = ("which routed-MoE leg an exchange is (`dispatch` or `combine`), "
+              "so a plan can tell an absent exchange from a side the "
+              "framework hid behind its own kernel")
+for _rows in ("per_op_timing", "per_op_timing_decode"):
+    ADDED[f"{_rows}[*].comm_route_leg"] = _ROUTE_LEG
+for _phase in ("prefill", "decode"):
+    ADDED[f"phases.{_phase}.flops_by_module[*].comm_route_leg"] = _ROUTE_LEG
+
 REMOVED = {}
 for _phase in ("per_op_timing", "per_op_timing_decode"):
     for _where in ("node_dims", "point_law.dims", "point_law.flops.record"):

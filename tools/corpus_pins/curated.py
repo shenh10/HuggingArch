@@ -267,6 +267,12 @@ CURATED_OUT_OF_SCOPE: Tuple[CuratedSet, ...] = (
                'the two pack-quantized MXFP4 shapes whose Hopper/Blackwell '
                'answers are pinned; a new MXFP4 shape joins through its own '
                'selector coverage, not by growing this set'),
+    CuratedSet('tests/backend/inference/test_precision_launch_selection.py',
+               '_INKLING_STEMS',
+               'the two Inkling modelopt checkpoints the snapshot census '
+               'sees but whose packed storage is declared directly rather '
+               'than through a resident MXFP4 scheme; the selector matrix '
+               'does not join them, so this census is the coverage gate'),
     CuratedSet('tests/backend/inference/test_prefill_chunk_sol.py', 'MODEL',
                'the one dense model whose chunked-prefill closure is checked '
                'against itself; the corpus is not asked to grow this set'),
