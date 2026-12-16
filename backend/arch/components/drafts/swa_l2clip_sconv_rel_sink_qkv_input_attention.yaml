@@ -1,0 +1,90 @@
+# Inkling-2-Loop sliding-window attention taking THREE inputs —
+# Inkling2LoopSlidingAttention called from Inkling2LoopSlidingLoopDecoderLayer
+# in a pass after the first (modeling_inkling2_loop.py:1060-1078): the layer's
+# single AttnRes pool is blended with a per-stream cross-pass message and
+# normalized separately for the query, key and value paths, so the attention
+# receives `hidden_states`, `key_hidden_states` and `value_hidden_states`
+# (:682-709 — the key/value projections read their own input, every q-side
+# read (gate, sink, rel) reads `hidden_states`).
+#
+# Structurally identical to `swa_l2clip_sconv_rel_sink_attention` (the reuse
+# query reports 1.00 against it: same ops, same edges, the only difference
+# being which FORMAL each projection reads). It exists because a component's
+# formals are not a `params:` slot and not a `when:` switch — the single-input
+# form declares one `x`, and no binding of it gives the key and value
+# projections (and their dynamic-free short convs) their own inbound tensors.
+# `library/` and `adapters/` are review-gated, so the single-input component
+# cannot be given the extra formals here.
+#
+# Everything else (the ScaledL2Clip q norm, the weightless K clip, the
+# unweighted-RMS V norm, the static depthwise K/V short convs, the learned
+# relative-position branch, the per-token sink softmax and the sigmoid-gated
+# output projection) is the single-input component's graph, node for node;
+# see its header for the per-step notes.
+#
+# Tensor layout: identical to swa_l2clip_sconv_rel_sink_attention
+# (model.llm.layers.X.attn.*).
+#
+# Required dims: d_model, n_heads, n_kv_heads, d_head, s_window,
+#                d_rel_logits (d_rel), s_conv_kernel.
+role: attention
+description: "Sliding-window GQA with scaled-L2-clip Q/K norms, static depthwise K/V short convs, a learned relative-position bias branch, per-token attention sinks and a sigmoid-gated output projection, reading separate query / key / value hidden states. Inkling-2-Loop local layers in a later loop pass."
+attn_variant: hybrid_sliding
+cache:
+  family: SWA
+  entries:
+    - { node: k_clip, kind: kv }
+    - { node: v_norm, kind: kv }
+inputs: [xq, xk, xv]
+graph:
+  wq_du:           { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  q_view:          { op: view_split, in: wq_du, axis: -1, dims: { in: "n_heads * d_head", n_heads: n_heads, d_head: d_head } }
+  q_l2_clip_scale: { op: parameter_tensor, module: "q_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_head], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  q_scaled:        { op: mul, in: [q_view, q_l2_clip_scale], dim: d_head }
+  q_sq:            { op: mul, in: [q_scaled, q_scaled], dim: d_head }
+  q_sumsq:         { op: sum_reduce, in: q_sq, axis: 3, dims: { in: d_head } }
+  q_norm_len:      { op: sqrt, in: q_sumsq, dim: "1" }
+  q_norm_cap:      { op: clamp, in: q_norm_len, dim: "1", dims: { dim: "1", clamp_limit: clamp_limit }, formula: "y = min(|q|, clamp_limit = qk_l2_clip_threshold)" }
+  q_cap_exp:       { op: broadcast, in: q_norm_cap, axis: -1, dims: { width: d_head } }
+  q_unit:          { op: l2norm, in: q_scaled, dims: { dim: d_head } }
+  q_clipped:       { op: mul, in: [q_unit, q_cap_exp], dim: d_head }
+  q_l2_clip:       { op: transpose, in: q_clipped, axes: [0, 2, 1, 3] }
+  wk_dv:           { op: linear, in: xk, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  k_sconv:         { op: scaled_short_conv, in: wk_dv, dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel } }
+  k_split_heads:   { op: head_split, in: k_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  k_sq:            { op: mul, in: [k_split_heads, k_split_heads], dim: d_head }
+  k_sumsq:         { op: sum_reduce, in: k_sq, axis: 3, dims: { in: d_head } }
+  k_norm_len:      { op: sqrt, in: k_sumsq, dim: "1" }
+  k_norm_cap:      { op: clamp, in: k_norm_len, dim: "1", dims: { dim: "1", clamp_limit: clamp_limit }, formula: "y = min(|k|, clamp_limit = qk_l2_clip_threshold)" }
+  k_cap_exp:       { op: broadcast, in: k_norm_cap, axis: -1, dims: { width: d_head } }
+  k_unit:          { op: l2norm, in: k_split_heads, dims: { dim: d_head } }
+  k_clip:          { op: mul, in: [k_unit, k_cap_exp], dim: d_head }
+  wv_dv:           { op: linear, in: xv, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }
+  v_sconv:         { op: scaled_short_conv, in: wv_dv, dims: { C: "n_kv_heads * d_head", kernel_size: s_conv_kernel } }
+  v_split_heads:   { op: head_split, in: v_sconv, dims: { n_heads: n_kv_heads, d_head: d_head } }
+  v_norm:          { op: rmsnorm_unscaled, in: v_split_heads, dim: d_head }
+  wr_du:           { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_rel_logits", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_view:        { op: view_split, in: wr_du, axis: -1, dims: { in: "n_heads * d_rel_logits", n_heads: n_heads, d_head: d_rel_logits } }
+  rel_l2_clip_scale: { op: parameter_tensor, module: "rel_l2_clip.scale", quant_metadata: false, shape: [n_heads, d_rel_logits], weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  rel_scaled:      { op: mul, in: [rel_view, rel_l2_clip_scale], dim: d_rel_logits }
+  rel_sq:          { op: mul, in: [rel_scaled, rel_scaled], dim: d_rel_logits }
+  rel_sumsq:       { op: sum_reduce, in: rel_sq, axis: 3, dims: { in: d_rel_logits } }
+  rel_norm_len:    { op: sqrt, in: rel_sumsq, dim: "1" }
+  rel_norm_cap:    { op: clamp, in: rel_norm_len, dim: "1", dims: { dim: "1", clamp_limit: rel_clamp_limit }, formula: "y = min(|r|, rel_clamp_limit = rel_l2_clip_threshold)" }
+  rel_cap_exp:     { op: broadcast, in: rel_norm_cap, axis: -1, dims: { width: d_rel_logits } }
+  rel_unit:        { op: l2norm, in: rel_scaled, dims: { dim: d_rel_logits } }
+  rel_clipped:     { op: mul, in: [rel_unit, rel_cap_exp], dim: d_rel_logits }
+  rel_l2_clip:     { op: transpose, in: rel_clipped, axes: [0, 2, 1, 3] }
+  rel_logits_proj: { op: rel_logits_contract, in: rel_l2_clip, dims: { n_rel_heads: n_heads, d_rel_logits: d_rel_logits, d_rel_proj: s_window }, stored_axes: [1, 0], weight_axes: [{ replicated: true }, { replicated: true }] }
+  rel_bias:        { op: relative_distance_bias, in: rel_logits_proj, dims: { n_heads: n_heads, in: s_window, s_attend: "Min(s_kv, s_window)" } }
+  qk_score:        { op: swa_attention_score, in: [q_l2_clip, k_clip], dims: { n_heads: n_heads, d_head: d_head, s_window: s_window } }
+  attn_sink_proj:  { op: linear, in: xq, dims: { in: d_model, out: n_heads, bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  qk_biased:       { op: add, in: [rel_bias, qk_score], dim: s_window }
+  softmax:         { op: token_sink_softmax, in: [qk_biased, attn_sink_proj], dims: { n_heads: n_heads, s_attend: s_window } }
+  attn_apply:      { op: swa_attention_apply, in: [softmax, v_norm], dims: { n_heads: n_heads, d_head: d_head, s_window: s_window } }
+  o_merge_heads:   { op: head_merge, in: attn_apply, dims: { n_heads: n_heads, d_head: d_head } }
+  gate_attn:       { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
+  gate_sigmoid:    { op: sigmoid, in: gate_attn, dim: "n_heads * d_head" }
+  o_gated:         { op: mul, in: [o_merge_heads, gate_sigmoid], dim: "n_heads * d_head" }
+  wo_ud:           { op: linear, in: o_gated, dims: { in: "n_heads * d_head", out: d_model, bias: "0" }, weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }] }
+outputs: [wo_ud]

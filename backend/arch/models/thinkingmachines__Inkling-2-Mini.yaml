@@ -1,0 +1,802 @@
+# Inkling-2-Mini (Thinking Machines) — natively multimodal MoE decoder with a
+# LOOPED core. Same family as Inkling-2-Small (models/
+# thinkingmachines__Inkling-2-Small.yaml) and the same per-layer structure;
+# what is new here is the loop (`text_config.loop_config`).
+#
+# 24 stored decoder layers, every one MoE (128 packed soft-capped SwiGLU
+# experts, top-8, sigmoid noaux_tc router with gate.bias correction,
+# route_scale 8, no shared experts). Attention replaces RoPE with a
+# hidden-conditioned learned relative-position bias plus per-token attention
+# sinks; Q/K are L2-clipped (learned per-head scale), K/V pass through
+# depthwise short convolutions, and the output projection is sigmoid-gated.
+# Layers 5, 11, 17 and 23 (the complement of `local_layer_ids`) are FULL
+# attention with dynamic (input-conditioned) K/V convs and log-scaled L2
+# clips; the other 20 are sliding-window (1024).
+#
+# LOOP (modeling_inkling2_loop.py:1460-1550, vllm/models/inkling2/nvidia/
+# loop.py:332-412): layers [core_start, core_end) = [6, 18) run
+# `num_passes` = 3 times with the same weights — 48 layer applications from 24
+# layers of weights. Passes after the first restart from the pre-loop state
+# and blend a cross-pass MESSAGE into each of the four sublayer inputs
+# (attention q/k/v and MLP) through a low-rank tanh controller
+# (`controllers.{attn,k,v,mlp}`, the new draft
+# `low_rank_tanh_message_gate`). Each pass holds its own KV and conv-state
+# caches (:1464-1467, loop.py docstring).
+#
+# Attention Residuals (AttnRes): every Kar = 6 layers (is_block_boundary,
+# layer_idx % 6 == 0 — layers 0, 6, 12, 18) the layer's ENTRY hidden joins a
+# `block_states` history (:1484-1485). Each layer derives its attention input
+# (and full layers their q/k/v inputs) and its MLP input from a learned-query
+# attention over [history; current] (Inkling2LoopBlockAttentionResidual,
+# :927-952, the registered `learned_query_attn_res` op). Boundary layers skip
+# the residual add around attention (:1000-1004) and their MLP combine also
+# sees their own entry (:1002). The query banks are stored FLAT OUTSIDE the
+# layer namespace — model.llm.attn_res.attn_queries.N (layer N+1's
+# attention_input.query; 3 rows at N = 4, 10, 16, 22 for the full layers, 1
+# otherwise), mlp_queries.N (layer N's mlp_input.query), output_query
+# (final_input) — and each layer addresses its own row from inside its block
+# template with `checkpoint: { prefix, index: stack, offset }` (attn_queries
+# offset -1, mlp_queries offset 0).
+#
+# Vision: a 23-layer ViT (biased LayerNorms, LayerScale, separate biased QKV,
+# 2-D axial RoPE, biased GELU MLP) over native 20x20 patches with an
+# interpolated learned position grid, plus a 2x2-merge projector
+# (proj_in / GELU / proj_out) to the text width — byte-for-byte the
+# Inkling-2-Small tower, so the same `vit_cls_interp_axialrope_tower` draft.
+#
+# MTP: `mtp_config` exists in config.json but the checkpoint ships no MTP
+# tensors (no `model.mtp.*` / `model.draft.*` group in the header), so no MTP
+# stack is declared, as in Inkling-2-Small.
+#
+# LOOP REPRESENTATION — the stack declares its 24 stored layers once and its
+# 48 executions (24 + two more passes over layers 6-17). Two engine facts make
+# that possible:
+#   - `block_states` is an INNER stream. Each boundary writes `hist_entry`, and
+#     every reader's `reads_from` names the stored writer layer; the resolved
+#     source is that writer's latest execution before the reader, so pass 2/3
+#     readers see the writer in their own pass after the restart. The explicit
+#     `Sar` values state the restarted history lengths (1/2/3 within the loop).
+#   - A pass's graph may differ from pass 1. The ordinary first pass owns the
+#     normal sublayer weights; the first later pass that reads a controller or
+#     a message-query row owns it, and the next later pass ties to that owner.
+#     No controller is priced on the source's message-free first pass.
+#   - Sibling banks come in both checkpoint forms: indexed modules for AttnRes
+#     queries, and `index: flat` for the two whole-stack message-query tensors,
+#     whose per-layer two-row windows partition the leading axis. WEIGHTS,
+#     BYTES and tensor names are exact; all three passes share one set of
+#     stored tensors.
+#
+# RESOLVED (loop-0): pass 1 uses the ordinary sliding/boundary/full forms, as
+# the source does when `messages is None` (modeling_inkling2_loop.py:1060-1061,
+# 1498-1509). The controllers and their message-query rows are first read in
+# pass 2; pass 3 ties to those owners, so neither is charged on pass 1.
+#
+# RESOLVED (loop-1): the per-pass MESSAGE POOL
+# (Inkling2LoopMessageAttentionResidual, :147-175) is exact. Two inner streams
+# carry its entries from the previous pass: `loop_message` is the final hidden
+# of stored layer 17, and `loop_block_message` is the boundary entry of stored
+# layer 12. `learned_query_two_entry_pool` normalizes both entries, scores them
+# with one bound query row, softmaxes over the two entries, and returns the
+# weighted sum. The two flat F32 banks declare `checkpoint.index: flat`; each
+# looped layer reads its own two-row window, with
+# `middle_cycle_cross_pass_queries` holding (attn, mlp) and
+# `..._kv_queries` holding (k, v).
+#
+# RESOLVED (loop-2): a sliding loop layer's three message-blended inputs share
+# one stored `attn_norm.weight` (:1064-1066). The block exposes that one gain
+# (`attn_norm_gain`) and multiplies it into all three normalized paths, so no
+# path silently drops the shared gain. Full loop layers have three stored
+# norms (q/k/v_input_norm) and are exact.
+#
+# RESOLVED (loop-3): passes 2 and 3 restart from the pre-loop hidden and
+# pre-loop `block_states` (:1510-1512). The inner-stream `reads_from` maps and
+# explicit per-variant `Sar` values state those restarted histories; the
+# model-level final-input stack reads the history left by the final pass plus
+# the post-loop boundary, matching the source's final `block_states`.
+#
+# UNRESOLVED (c), (d), (e), (f), (h): identical to Inkling-2-Small's — the
+# vision merger's per-image class-row crop, the L2-clip decomposition
+# (`l2norm` x `min(|x|, thr)` for `x * clamp(thr/(|x|+eps), max=1)`), the
+# output head's padded vocab width, the absence of an activation-quantization
+# node before the expert matmuls, and the packed expert bank's stored-vs-
+# logical contraction width. See that spec's header for the full statements;
+# nothing about them differs here.
+#
+# Quantization (quantization_config: modelopt / NVFP4): layers 0-19 store the
+# Mask construction is three separate calls at modeling_inkling2_loop.py:
+# 1454-1458 (`full_attention`, `sliding_attention`, `linear_attention`);
+# non-adjacent statements are cited separately.
+#
+# Quantization (quantization_config: modelopt / NVFP4): layers 0-19 store the
+# expert bank as NVFP4 (E2M1 packed 2-per-U8 + E4M3 scale per 16 + per-expert
+# F32 amax + outer_scale_denominator); layers 20-23 store it as FP8-E4M3 with
+# UE8M0 scales per 32. The sidecar naming (`_weight_scale` / `_amax` /
+# `_outer_scale_denominator` appended to the bare `w13_weight` / `w2_weight`)
+# matches no registered scheme's dot-suffix composition, so the expert bank
+# declares its storage layout directly (packed shapes + quantization-metadata
+# nodes) and no quant `method` is attached. Everything else is BF16 except the
+# router bias, the AttnRes query banks and the cross-pass query banks (F32).
+match:
+  model_id: [thinkingmachines/Inkling-2-Mini]
+  model_type: [inkling2_loop]
+
+drafts:
+  - swa_l2clip_sconv_rel_sink_attention
+  - swa_l2clip_sconv_rel_sink_qkv_input_attention
+  - gqa_l2clip_dynconv_rel_sink_attention
+  - scaled_short_conv
+  - softcap_swiglu_fused_experts_ep
+  - moe_ffn_softcap_packed_ep
+  - low_rank_tanh_message_gate
+  - learned_query_two_entry_pool
+  - vit_bias_rope2d_attention
+  - vit_lnscale_rope2d_gelu_block
+  - vit_cls_interp_axialrope_tower
+
+components:
+  attention: gqa_l2clip_dynconv_rel_sink_attention
+  attention_swa: swa_l2clip_sconv_rel_sink_attention
+  ffn_moe: moe_ffn_softcap_packed_ep
+  norm: rmsnorm
+
+dims:
+  d_model:    config.text_config.hidden_size
+  n_heads:    config.text_config.num_attention_heads
+  n_kv_heads: config.text_config.num_key_value_heads
+  d_head:     config.text_config.head_dim
+  d_rel_logits: config.text_config.d_rel          # 16, per-head rel-state width
+  d_rel_proj: config.text_config.rel_extent       # 1024, bias-vs-distance bank width (full layers)
+  s_window:   config.text_config.sliding_window_size
+  # L2-clip thresholds (modeling_inkling2_loop.py:178-204, 225-238) and the
+  # position-dependent log scale of the full layers (:207-222).
+  clamp_limit: config.text_config.qk_l2_clip_threshold
+  rel_clamp_limit: config.text_config.rel_l2_clip_threshold
+  log_scale_alpha: config.text_config.log_scaling_alpha
+  log_scale_floor: config.text_config.log_scaling_n_floor
+  s_conv_kernel: config.text_config.sconv_kernel_size
+  Kar:        config.text_config.n_layers_per_attn_res_block
+  d_ffn_expert: config.text_config.intermediate_size
+  n_experts:  config.text_config.n_routed_experts
+  n_experts_active: config.text_config.num_experts_per_tok
+  n_expert_groups: "1"     # Inkling2LoopTopKRouter has no grouped routing (:1262-1271)
+  n_groups_active: "1"
+  n_vocab:    config.text_config.vocab_size
+  n_layers:   config.text_config.num_hidden_layers
+  # The final-logit softcap applies when final_logit_softcapping is not None;
+  # the published config sets 30.0 (:1588, 1645).
+  n_logit_softcap: present(config.text_config.final_logit_softcapping) ?? "1"
+  s_max:      config.text_config.max_position_embeddings ?? config.text_config.model_max_length
+  # Loop (text_config.loop_config; the configuration class defaults are the
+  # fallbacks, configuration_inkling2_loop.py:134-144).
+  loop_first:      config.text_config.loop_config.core_start ?? "6"
+  n_loop_core_end: config.text_config.loop_config.core_end ?? "18"
+  loop_last:       "n_loop_core_end - 1"
+  n_loop_passes:   config.text_config.loop_config.num_passes ?? "3"
+  d_loop_gate:     config.text_config.loop_config.gate_rank ?? "64"
+  # Vision tower
+  d_vis_model: config.vision_config.hidden_size
+  n_vis_heads: config.vision_config.num_attention_heads
+  d_vis_head:  "d_vis_model // n_vis_heads"
+  d_vis_ffn:   config.vision_config.intermediate_size ?? "4 * d_vis_model"
+  n_vis_layers: config.vision_config.num_hidden_layers
+  n_vis_channels: config.vision_config.num_channels ?? "3"
+  s_patch:     config.vision_config.native_patch_size
+  n_spatial_merge: config.vision_config.adapter_merge_size
+  n_vis_pos_grid: config.vision_config.posemb_grid_size
+  n_vis_pos_vocab: "n_vis_pos_grid * n_vis_pos_grid"
+  d_proj_hidden: config.vision_config.projection_hidden_dim
+  # Expert storage layout (NVFP4 group, layers 0-19); the FP8 tail layers
+  # 20-23 rebind these per assignment (see the per_layer map rows).
+  d_w13_in_stored: "d_model / 2"
+  d_w2_in_stored: "d_ffn_expert / 2"
+  d_w13_scale_w: "d_model / 16"
+  d_w2_scale_w: "d_ffn_expert / 16"
+  # Model-bound one-off extents (as in Inkling-2-Small).
+  n_attn_res_queries: "3"
+  n_attn_res_query_rows: "1"
+  n_nv4_layers: "n_layers - 4"
+
+view:
+  hidden_act: config.text_config.hidden_act
+  norm.eps: config.text_config.rms_norm_eps
+  swa.num_heads: config.text_config.swa_num_attention_heads
+  swa.head_dim: config.text_config.swa_head_dim
+
+# The one custom op the two full/sliding attention drafts share (see
+# Inkling-2-Small's header for why the rest of this family's kernels are
+# registered ops instead).
+custom_ops:
+  rel_logits_contract:
+    flops: "2 * B * s_ctx * n_rel_heads * d_rel_logits * d_rel_proj"
+    params: "d_rel_logits * d_rel_proj"
+    weight_shape: [d_rel_proj, d_rel_logits]
+    weight_tensor_suffix: ".proj"
+    signature:
+      x: [B, n_rel_heads, s_ctx, d_rel_logits]
+    couples_on: [d_rel_logits]
+    shape_kind: axis_replace
+    out_key: d_rel_proj
+    axis_locked: -1
+    formula: "rel_logits[b,h,s,e] = sum_d rel_states[b,h,s,d] * proj[d,e]"
+    description: "Contraction of the per-head relative states with the trained bias-vs-distance bank, stored as the naked nn.Parameter <module>.proj [d_rel, rel_extent] (modeling_inkling2_loop.py:260, 269). A registered `linear` cannot take it: the checkpoint's axis order is [in, out] against linear's [out, in], and the operand is the per-head rank-4 rel state. The distance-gather that consumes the result (:270-272) has no layout-law expression, so the chain ends here."
+
+model_inputs:
+  input_ids: { kind: tokens }
+  # Images per request, then each image's processed height/width. The
+  # processor resizes so each side is a multiple of patch*merge (40).
+  pixel_values: { kind: image, axes: [n_img, img_h, img_w] }
+
+# The checkpoint keeps every module under `model.` (model.llm.*, model.visual.*).
+checkpoint: { root: model }
+
+blocks:
+  # ---------------------------------------------------------------- #
+  # Non-looped decoder layers (modeling_inkling2_loop.py:955-1009 sliding,
+  # :1099-1161 full). Identical to Inkling-2-Small's four variants.
+  # ---------------------------------------------------------------- #
+
+  # Layer 0: boundary, attention_input is None (:987) so attention reads the
+  # entry directly. The history is empty on entry, but the boundary layer
+  # appends its own entry before mlp_input (:1002), so the MLP combine pools
+  # TWO entries — [x (the layer entry), attn_sconv] — with mlp_queries.0.
+  inkling2_first_block:
+    stream_out: { block_states: hist_entry }
+    graph:
+      attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      hist_entry: { op: stack_init, in: x }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_sconv, hist_entry, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_sconv, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Non-boundary sliding layer: AttnRes combine before attention and before
+  # the MLP; standard residual add around attention (:1004).
+  inkling2_sliding_block:
+    reads: [block_states]
+    graph:
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_norm:  { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:   { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Boundary sliding layer (6, 12, 18): no residual add around attention
+  # (residual = attention output, :1000-1001) and the layer's own entry joins
+  # the history its MLP combine reads (:1002).
+  inkling2_boundary_block:
+    reads: [block_states]
+    stream_out:
+      block_states: hist_entry
+      loop_block_message: loop_block_entry
+    graph:
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_norm:  { op: rmsnorm, in: attn_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      hist_entry: { op: stack_append, in: [block_states, x] }
+      loop_block_entry_slice: { op: slice, in: hist_entry, axis: 2, dims: { out: "1", start: "Sar" } }
+      loop_block_entry: { op: view_merge, in: loop_block_entry_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_sconv, hist_entry, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:   { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_sconv, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # Full (global) layer 5 / 23 (:1099-1161): the 3-row AttnRes combine emits
+  # separate query/key/value hidden states, each through its own stored norm.
+  inkling2_full_block:
+    reads: [block_states]
+    # Layer 5 seeds `loop_message` for the first messaged layer; layer 23's
+    # write is unread because the final-input pool reads the history directly.
+    stream_out: { loop_message: out }
+    graph:
+      attn_query: { op: parameter_tensor, module: null, shape: [n_attn_res_queries, d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      q_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "0" } }
+      q_res:        { op: view_merge, in: q_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      k_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "1" } }
+      k_res:        { op: view_merge, in: k_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "2" } }
+      v_res:        { op: view_merge, in: v_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      q_input_norm: { op: rmsnorm, in: q_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      k_input_norm: { op: rmsnorm, in: k_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      v_input_norm: { op: rmsnorm, in: v_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:         { op: gqa_l2clip_dynconv_rel_sink_attention, in: [q_input_norm, k_input_norm, v_input_norm] }
+      attn_sconv:   { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:     { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:      { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_norm:     { op: rmsnorm, in: mlp_res, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:          { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:    { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:          { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  # ---------------------------------------------------------------- #
+  # Looped core layers 6-17, in their messaged form. The AttnRes pool of each
+  # sublayer input is blended with that stream's cross-pass message by a
+  # low-rank tanh controller (modeling_inkling2_loop.py:1062-1066, 1090-1091,
+  # 1214-1218, 1242-1243), then normalized. Each stream has its own pooled
+  # message: the flat query banks slice that layer's (attn, mlp) or (k, v)
+  # rows, and the two-entry pool reads the previous pass's boundary entry and
+  # final hidden.
+  # ---------------------------------------------------------------- #
+
+  # Full loop layers 11 and 17 keep the full-layer q/k/v_input_norm tensors
+  # (the checkpoint stores those three norms at layers 5, 11, 17 and 23); the
+  # message gates feed those same stored norms in every pass.
+
+  inkling2_loop_sliding_msg_block:
+    reads: [block_states, loop_message, loop_block_message]
+    stream_out: { loop_message: out }
+    graph:
+      message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      attn_message_query: { op: view_merge, in: attn_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_message_slice:  { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      mlp_message_query:  { op: view_merge, in: mlp_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      message_kv_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_kv_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      k_message_query: { op: view_merge, in: k_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      v_message_query: { op: view_merge, in: v_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_message: { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, attn_message_query], dims: { d_model: d_model } }
+      k_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, k_message_query], dims: { d_model: d_model } }
+      v_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, v_message_query], dims: { d_model: d_model } }
+      mlp_message:  { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, mlp_message_query], dims: { d_model: d_model } }
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.attn: { op: low_rank_tanh_message_gate, in: [attn_res, attn_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.k:    { op: low_rank_tanh_message_gate, in: [attn_res, k_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.v:    { op: low_rank_tanh_message_gate, in: [attn_res, v_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      attn_norm_gain:   { op: parameter_vector, module: attn_norm.weight, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.attn, dim: d_model }
+      attn_norm:  { op: mul, in: [attn_rms_unscaled, attn_norm_gain], dim: d_model, formula: "query path: unweighted RMS norm of the q-message-gated hidden times the stored attn_norm.weight gain (modeling_inkling2_loop.py:1062)" }
+      k_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.k, dim: d_model }
+      k_path_norm: { op: mul, in: [k_rms_unscaled, attn_norm_gain], dim: d_model, formula: "key path: the SAME stored attn_norm.weight gain applied to the k-message-gated hidden (modeling_inkling2_loop.py:1064)" }
+      v_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.v, dim: d_model }
+      v_path_norm: { op: mul, in: [v_rms_unscaled, attn_norm_gain], dim: d_model, formula: "value path: the SAME stored attn_norm.weight gain applied to the v-message-gated hidden (modeling_inkling2_loop.py:1066)" }
+      attn:       { op: swa_l2clip_sconv_rel_sink_qkv_input_attention, in: [attn_norm, k_path_norm, v_path_norm] }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:   { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.mlp: { op: low_rank_tanh_message_gate, in: [mlp_res, mlp_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      mlp_norm:   { op: rmsnorm, in: controllers.mlp, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  inkling2_loop_boundary_msg_block:
+    reads: [block_states, loop_message, loop_block_message]
+    stream_out:
+      block_states: hist_entry
+      loop_message: out
+      loop_block_message: loop_block_entry
+    graph:
+      message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      attn_message_query: { op: view_merge, in: attn_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_message_slice:  { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      mlp_message_query:  { op: view_merge, in: mlp_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      message_kv_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_kv_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      k_message_query: { op: view_merge, in: k_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      v_message_query: { op: view_merge, in: v_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_message: { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, attn_message_query], dims: { d_model: d_model } }
+      k_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, k_message_query], dims: { d_model: d_model } }
+      v_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, v_message_query], dims: { d_model: d_model } }
+      mlp_message:  { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, mlp_message_query], dims: { d_model: d_model } }
+      attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      attn_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      attn_res:   { op: view_merge, in: attn_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.attn: { op: low_rank_tanh_message_gate, in: [attn_res, attn_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.k:    { op: low_rank_tanh_message_gate, in: [attn_res, k_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.v:    { op: low_rank_tanh_message_gate, in: [attn_res, v_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      attn_norm_gain:   { op: parameter_vector, module: attn_norm.weight, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.attn, dim: d_model }
+      attn_norm:  { op: mul, in: [attn_rms_unscaled, attn_norm_gain], dim: d_model, formula: "query path: unweighted RMS norm of the q-message-gated hidden times the stored attn_norm.weight gain (modeling_inkling2_loop.py:1062)" }
+      k_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.k, dim: d_model }
+      k_path_norm: { op: mul, in: [k_rms_unscaled, attn_norm_gain], dim: d_model, formula: "key path: the SAME stored attn_norm.weight gain applied to the k-message-gated hidden (modeling_inkling2_loop.py:1064)" }
+      v_rms_unscaled: { op: rmsnorm_unscaled, in: controllers.v, dim: d_model }
+      v_path_norm: { op: mul, in: [v_rms_unscaled, attn_norm_gain], dim: d_model, formula: "value path: the SAME stored attn_norm.weight gain applied to the v-message-gated hidden (modeling_inkling2_loop.py:1066)" }
+      attn:       { op: swa_l2clip_sconv_rel_sink_qkv_input_attention, in: [attn_norm, k_path_norm, v_path_norm] }
+      attn_sconv: { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      hist_entry: { op: stack_append, in: [block_states, x] }
+      loop_block_entry_slice: { op: slice, in: hist_entry, axis: 2, dims: { out: "1", start: "Sar" } }
+      loop_block_entry: { op: view_merge, in: loop_block_entry_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_sconv, hist_entry, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:    { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.mlp: { op: low_rank_tanh_message_gate, in: [mlp_res, mlp_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      mlp_norm:   { op: rmsnorm, in: controllers.mlp, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:        { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:  { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:        { op: add, in: [attn_sconv, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+  inkling2_loop_full_msg_block:
+    reads: [block_states, loop_message, loop_block_message]
+    stream_out: { loop_message: out }
+    graph:
+      message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      attn_message_query: { op: view_merge, in: attn_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      mlp_message_slice:  { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      mlp_message_query:  { op: view_merge, in: mlp_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      message_kv_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_kv_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      k_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "0" } }
+      k_message_query: { op: view_merge, in: k_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_message_slice: { op: slice, in: message_kv_query_bank, axis: 0, dims: { out: "1", start: "1" } }
+      v_message_query: { op: view_merge, in: v_message_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      attn_message: { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, attn_message_query], dims: { d_model: d_model } }
+      k_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, k_message_query], dims: { d_model: d_model } }
+      v_message:    { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, v_message_query], dims: { d_model: d_model } }
+      mlp_message:  { op: learned_query_two_entry_pool, in: [loop_block_message, loop_message, mlp_message_query], dims: { d_model: d_model } }
+      attn_query: { op: parameter_tensor, module: null, shape: [n_attn_res_queries, d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
+      q_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "0" } }
+      q_res:        { op: view_merge, in: q_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      k_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "1" } }
+      k_res:        { op: view_merge, in: k_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      v_res_slice: { op: slice, in: attn_res_pool, axis: 2, dims: { out: n_attn_res_query_rows, start: "2" } }
+      v_res:        { op: view_merge, in: v_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.attn: { op: low_rank_tanh_message_gate, in: [q_res, attn_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.k:    { op: low_rank_tanh_message_gate, in: [k_res, k_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      controllers.v:    { op: low_rank_tanh_message_gate, in: [v_res, v_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      q_input_norm: { op: rmsnorm, in: controllers.attn, dim: d_model, weight_axes: [{ replicated: true }] }
+      k_input_norm: { op: rmsnorm, in: controllers.k, dim: d_model, weight_axes: [{ replicated: true }] }
+      v_input_norm: { op: rmsnorm, in: controllers.v, dim: d_model, weight_axes: [{ replicated: true }] }
+      attn:         { op: gqa_l2clip_dynconv_rel_sink_attention, in: [q_input_norm, k_input_norm, v_input_norm] }
+      attn_sconv:   { op: scaled_short_conv, in: attn, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      attn_add:     { op: add, in: [x, attn_sconv], dim: d_model }
+      mlp_query:  { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.mlp_queries, index: stack, offset: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
+      mlp_res_pool: { op: learned_query_attn_res, in: [attn_add, block_states, mlp_query] }
+      mlp_res_slice: { op: slice, in: mlp_res_pool, axis: 2, dims: { out: n_attn_res_query_rows } }
+      mlp_res:      { op: view_merge, in: mlp_res_slice, dims: { n_heads: n_attn_res_query_rows, d_head: d_model } }
+      controllers.mlp: { op: low_rank_tanh_message_gate, in: [mlp_res, mlp_message], dims: { d_model: d_model, d_loop_gate: d_loop_gate } }
+      mlp_norm:     { op: rmsnorm, in: controllers.mlp, dim: d_model, weight_axes: [{ replicated: true }] }
+      mlp:          { op: moe_ffn_softcap_packed_ep, in: mlp_norm }
+      mlp_sconv:    { op: scaled_short_conv, in: mlp, dims: { C: d_model, kernel_size: s_conv_kernel } }
+      out:          { op: add, in: [attn_add, mlp_sconv], dim: d_model }
+    outputs: [out]
+
+model:
+  - { name: llm.embed, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
+  - { name: llm.embed_norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [llm.embed] }
+
+  # Vision tower — self-contained singleton wrapper (no repeat).
+  - name: visual
+    group: true
+    aux_kind: vision
+    layers:
+      - { name: visual.patchify, op: patchify, inputs: [pixel_values], dims: { patch: s_patch, temporal: "1", channels: n_vis_channels, align: "s_patch * n_spatial_merge" }, segment: item, source_anchor: "modeling_inkling2_loop.py:1693-1699 (get_image_features: pixel_values per LM image token, image_grid_thw in LM tokens); the tower re-folds each 40x40 token patch into 2x2 native 20x20 patches" }
+      - { name: visual, inputs: [visual.patchify], template: vit_cls_interp_axialrope_tower }
+
+  # Image features overwrite their placeholder rows of the normed token
+  # embeddings (masked_scatter, modeling_inkling2_loop.py:1801-1804).
+  # The placeholder id is processor-side (`special_image_mask`), not a config
+  # field: the source line, not a `cfg:` value, is the evidence for this edge.
+  - { name: llm.vision_merge, op: scatter_rows_replace, inputs: [llm.embed_norm, visual],
+      prompt_slots: { domain: pixel_values, defines: true, source_anchor: "modeling_inkling2_loop.py:1801-1804 get_placeholder_mask / masked_scatter" } }
+
+  - name: llm.layers
+    inputs: [llm.vision_merge]
+    repeat: n_layers
+    loop: { layers: [loop_first, loop_last], passes: n_loop_passes }
+    streams:
+      hidden: { carries: true, restart_each_pass: true }
+      block_states:
+        src: "block_states = torch.cat([block_states.to(hidden_states.device), hidden_states.unsqueeze(-2)], dim=-2)"
+      loop_message:
+        src: "messages = self.message_input(previous_block_states, previous_hidden_states, loop_layer_idx)"
+      loop_block_message:
+        src: "previous_block_states = block_states[..., num_pre_loop_blocks + 1 :, :]"
+    per_layer:
+      assign:
+        # Layer 0 (boundary, no attention_input).
+        - { type: first, layers: ["0"] }
+        # Pass 1 runs the looped layers 6-17 in their ordinary form; the
+        # carried hidden restarts from the pre-loop exit for every later pass.
+        - type: loop_boundary_1
+          pass: 1
+          layers: [loop_first]
+          dims: { Sar: "1" }
+          reads_from:
+            block_states: { map: { "6": "0" } }
+        - type: loop_boundary_2
+          pass: 1
+          layers: ["loop_first + Kar"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "12": "6" } }
+        - type: loop_full_2
+          pass: 1
+          layers: ["loop_first + Kar - 1"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "11": "6" } }
+        - type: loop_full_3
+          pass: 1
+          layers: [loop_last]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "17": "12" } }
+        - type: loop_sliding_2
+          pass: 1
+          range: ["loop_first + 1", "loop_first + Kar - 2"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "7": "6", "8": "6", "9": "6", "10": "6" } }
+        - type: loop_sliding_3
+          pass: 1
+          range: ["loop_first + Kar + 1", "loop_last - 1"]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "13": "12", "14": "12", "15": "12", "16": "12" } }
+
+        # Passes 2 and 3 run the messaged form. Every layer reads the final
+        # hidden of the PREVIOUS pass (stored layer 17 in that pass), not the
+        # predecessor in its own pass. The controllers are first read in pass
+        # 2, so that invocation owns their one stored copy; pass 3 ties to it.
+        - type: loop_boundary_msg_1_p2
+          pass: 2
+          layers: [loop_first]
+          dims: { Sar: "1" }
+          reads_from:
+            block_states: { map: { "6": "0" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_boundary_msg_2_p2
+          pass: 2
+          layers: ["loop_first + Kar"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "12": "6" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_full_msg_2_p2
+          pass: 2
+          layers: ["loop_first + Kar - 1"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "11": "6" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_full_msg_3_p2
+          pass: 2
+          layers: [loop_last]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "17": "12" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_sliding_msg_2_p2
+          pass: 2
+          range: ["loop_first + 1", "loop_first + Kar - 2"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "7": "6", "8": "6", "9": "6", "10": "6" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_sliding_msg_3_p2
+          pass: 2
+          range: ["loop_first + Kar + 1", "loop_last - 1"]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "13": "12", "14": "12", "15": "12", "16": "12" } }
+            loop_message: { pass: 1, layer: "17" }
+            loop_block_message: { pass: 1, layer: "12" }
+        - type: loop_boundary_msg_1_p3
+          pass: 3
+          layers: [loop_first]
+          dims: { Sar: "1" }
+          reads_from:
+            block_states: { map: { "6": "0" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        - type: loop_boundary_msg_2_p3
+          pass: 3
+          layers: ["loop_first + Kar"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "12": "6" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        - type: loop_full_msg_2_p3
+          pass: 3
+          layers: ["loop_first + Kar - 1"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "11": "6" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        - type: loop_full_msg_3_p3
+          pass: 3
+          layers: [loop_last]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "17": "12" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        - type: loop_sliding_msg_2_p3
+          pass: 3
+          range: ["loop_first + 1", "loop_first + Kar - 2"]
+          dims: { Sar: "2" }
+          reads_from:
+            block_states: { map: { "7": "6", "8": "6", "9": "6", "10": "6" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        - type: loop_sliding_msg_3_p3
+          pass: 3
+          range: ["loop_first + Kar + 1", "loop_last - 1"]
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "13": "12", "14": "12", "15": "12", "16": "12" } }
+            loop_message: { pass: 2, layer: "17" }
+            loop_block_message: { pass: 2, layer: "12" }
+        # The FP8 tail (layers 20-23) binds the unpacked expert-storage dims.
+        - type: sliding_f8
+          range: ["n_layers - 4", "n_layers - 2"]
+          dims: { Sar: "4" }
+          reads_from:
+            block_states: { map: { "20": "18", "21": "18", "22": "18" } }
+        - type: full_f8
+          layers: ["n_layers - 1"]
+          dims: { Sar: "4" }
+          reads_from:
+            block_states: { map: { "23": "18" } }
+        # local_layer_ids lists every sliding-window layer; the rest are the
+        # full-attention layers 5, 11, 17, 23.
+        - type: boundary
+          stride: Kar
+          offset: "0"
+          dims: { Sar: "3" }
+          reads_from:
+            block_states: { map: { "18": "12" } }
+        - type: sliding_1
+          layers: ["1", "2", "3", "4"]
+          dims: { Sar: "1" }
+          reads_from:
+            block_states: { map: { "1": "0", "2": "0", "3": "0", "4": "0" } }
+        - type: sliding_4
+          layers: ["19"]
+          dims: { Sar: "4" }
+          reads_from:
+            block_states: { map: { "19": "18" } }
+        - type: full
+          rest: true
+          dims: { Sar: "1" }
+          reads_from:
+            block_states: { map: { "5": "0" } }
+      map:
+        loop_boundary_1:     { template: inkling2_boundary_block }
+        loop_boundary_2:     { template: inkling2_boundary_block }
+        loop_full_2:         { template: inkling2_full_block }
+        loop_full_3:         { template: inkling2_full_block }
+        loop_sliding_2:      { template: inkling2_sliding_block }
+        loop_sliding_3:      { template: inkling2_sliding_block }
+        loop_boundary_msg_1_p2: { template: inkling2_loop_boundary_msg_block }
+        loop_boundary_msg_2_p2: { template: inkling2_loop_boundary_msg_block }
+        loop_full_msg_2_p2:     { template: inkling2_loop_full_msg_block }
+        loop_full_msg_3_p2:     { template: inkling2_loop_full_msg_block }
+        loop_sliding_msg_2_p2:  { template: inkling2_loop_sliding_msg_block }
+        loop_sliding_msg_3_p2:  { template: inkling2_loop_sliding_msg_block }
+        loop_boundary_msg_1_p3: { template: inkling2_loop_boundary_msg_block }
+        loop_boundary_msg_2_p3: { template: inkling2_loop_boundary_msg_block }
+        loop_full_msg_2_p3:     { template: inkling2_loop_full_msg_block }
+        loop_full_msg_3_p3:     { template: inkling2_loop_full_msg_block }
+        loop_sliding_msg_2_p3:  { template: inkling2_loop_sliding_msg_block }
+        loop_sliding_msg_3_p3:  { template: inkling2_loop_sliding_msg_block }
+        first:             { template: inkling2_first_block }
+        sliding_f8:        { template: inkling2_sliding_block, dims: { d_w13_in_stored: d_model, d_w2_in_stored: d_ffn_expert, d_w13_scale_w: "d_model / 32", d_w2_scale_w: "d_ffn_expert / 32" } }
+        full_f8:           { template: inkling2_full_block, dims: { d_w13_in_stored: d_model, d_w2_in_stored: d_ffn_expert, d_w13_scale_w: "d_model / 32", d_w2_scale_w: "d_ffn_expert / 32" } }
+        boundary:          { template: inkling2_boundary_block }
+        sliding_1:         { template: inkling2_sliding_block }
+        sliding_4:         { template: inkling2_sliding_block }
+        full:              { template: inkling2_full_block }
+
+  # NVFP4-only expert sidecars (layers 0-19): per-expert F32 amax and the
+  # scalar F32 outer_scale_denominator of both packed weights.
+  - { name: llm.layers.nv4_w13_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-19)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w13_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w13_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-19)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_amax, op: parameter_vector, quant_metadata: true, dim: n_expert_copies, repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_amax, }, weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }], expert_weight: leading_axis, stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's bank is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-19)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+  - { name: llm.layers.nv4_w2_denom, op: parameter_vector, quant_metadata: true, dim: "1", repeat: n_nv4_layers, checkpoint: { prefix: model.llm.layers, path: mlp.experts.w2_weight_outer_scale_denominator, }, weight_axes: [{ replicated: true }], stored_without_graph_reader: { kind: unmodelled_reader, reason: "the NVFP4 dequantization kernel applies this global scale beside the group grids; the packed_quant_expert_linear node's weight is the packed storage itself — the per-layer global factors cannot join the per-layer bank graph (present only on layers 0-19)", source_anchor: "modelopt NVFP4 checkpoint layout (w13_weight_amax / w2_weight_amax / *_outer_scale_denominator tensors)" } }
+
+  # final_input: one more learned-query pooling over the whole history and the
+  # final hidden state (modeling_inkling2_loop.py:1552), then the final norm.
+  # Unweighted RMS-norm each entry, score each with output_query (scaling
+  # d_model ** -0.5), softmax over the entries, weighted sum of the NORMED
+  # entries (key = value). Unlike the per-layer combines this one is
+  # model-level, so the flat output_query bank is directly addressable as the
+  # score weight. One query row (num_queries == 1 stores the bare
+  # [hidden_size] shape, :930-931; checkpoint [2304]).
+  - { name: llm.attn_res.output_query, op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
+  - { name: llm.final_input_stack, op: stack_append, inputs: [block_states, llm.layers] }
+  - { name: llm.final_input_norm, op: rmsnorm_unscaled, dim: d_model, inputs: [llm.final_input_stack] }
+  - { name: llm.final_input_qk, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.attn_res.output_query] }
+  - { name: llm.final_input_scores, op: sum_reduce, axis: 3, dims: { in: d_model }, inputs: [llm.final_input_qk] }
+  - { name: llm.final_input_scaled, op: scale_const, dims: { in: "Sar + 1" }, inputs: [llm.final_input_scores] }
+  - { name: llm.final_input_probs, op: softmax_act, dims: { in: "Sar + 1" }, axis: 2, inputs: [llm.final_input_scaled] }
+  - { name: llm.final_input_probs_exp, op: broadcast, axis: -1, dims: { width: d_model }, inputs: [llm.final_input_probs] }
+  - { name: llm.final_input_weighted, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.final_input_probs_exp] }
+  - { name: llm.final_input, op: sum_reduce, axis: 2, dims: { in: "Sar + 1" }, inputs: [llm.final_input_weighted] }
+  - { name: llm.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [llm.final_input] }
+  - { name: llm.unembed, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], inputs: [llm.norm] }
+  # Inkling2LoopForConditionalGeneration caps the logits: c·tanh(logits/c),
+  # c = final_logit_softcapping = 30 (modeling_inkling2_loop.py:1843, 1926).
+  - { name: llm.logit_softcap, op: logit_softcap, inputs: [llm.unembed] }
+
+# Expert storage: layers 0-19 NVFP4-packed (U8, two FP4 values per byte),
+# layers 20-23 FP8-E4M3 unpacked; scale grids F8_E4M3 (0-19) / U8 (20-23);
+# amax and outer_scale_denominator F32; router bias, the AttnRes query banks
+# and the cross-pass query banks F32. No quant `method`: this checkpoint's
+# modelopt sidecar naming (`_weight_scale`, `_amax`,
+# `_outer_scale_denominator` appended to the bare `w13_weight` / `w2_weight`)
+# matches no registered scheme's dot-suffix composition, so the expert bank
+# declares its storage (packed shapes + quantization-metadata nodes) directly.
+quant_context:
+  per_role:
+    default: { method: none }
+  overrides:
+    - select:
+        layers: { range: ["n_layers - 4", "n_layers - 1"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight$'
+      dtype: F8_E4M3
+    - select:
+        layers: { range: ["0", "n_layers - 5"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight$'
+      dtype: U8
+    - select:
+        layers: { range: ["n_layers - 4", "n_layers - 1"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight_scale$'
+      dtype: U8
+    - select:
+        layers: { range: ["0", "n_layers - 5"] }
+        tensors_re: 'mlp\.experts\.w(13|2)_weight_scale$'
+      dtype: F8_E4M3
+    - tensors_re: 'mlp\.experts\.w(13|2)_weight_(amax|outer_scale_denominator)$'
+      dtype: F32
+    - tensors_re: 'mlp\.gate\.bias$'
+      dtype: F32
+    - tensors_re: 'attn_res\.(attn_queries|mlp_queries|output_query)'
+      dtype: F32
+    - tensors_re: 'middle_cycle_cross_pass(_kv)?_queries$'
+      dtype: F32
+  default_dtype: BF16

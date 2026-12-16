@@ -1,0 +1,38 @@
+# Low-rank tanh message gate — Inkling2LoopMessageGate
+# (modeling_inkling2_loop.py:81-98; vLLM Inkling2MessageController,
+# vllm/models/inkling2/nvidia/loop.py:42-68). Blends a cross-pass message
+# into one sublayer input of a looped decoder layer:
+#
+#   pair   = cat([rms(dest), rms(message)], -1)        # unweighted RMS norms
+#   h      = down(pair)                                # [gate_rank, 2*d_model]
+#   forget = tanh(forget(h));  gain = tanh(gain(h))    # [d_model, gate_rank]
+#   out    = (1 - forget) * dest + gain * message
+#
+# `(1 - forget)` is written with the two primitives that exist: scale_const
+# (×-1) then add_const (+1); there is no `one_minus` primitive.
+#
+# Checkpoint layout (model.llm.layers.X.controllers.<stream>.*): the three
+# weights are naked Parameters whose names append `_weight` to the module
+# path (`down_weight`, `forget_weight`, `gain_weight`), which each node's
+# `tensor_suffix` states. The call site binds the stream's module
+# (controllers.attn / .k / .v / .mlp).
+#
+# Required dims: d_model, d_loop_gate.
+role: hyper_connection
+description: "Low-rank tanh message gate: unweighted RMS-normed [dest, message] pair projected to rank r, tanh forget and gain gates blending (1-forget)*dest + gain*message. Inkling-2 loop cross-pass controllers."
+inputs: [dest, message]
+graph:
+  dest_norm:     { op: rmsnorm_unscaled, in: dest, dim: d_model }
+  message_norm:  { op: rmsnorm_unscaled, in: message, dim: d_model }
+  pair_concat:   { op: concat, in: [dest_norm, message_norm], dims: { in_a: d_model, in_b: d_model, out: "2 * d_model" }, formula: "pair = cat([rms(dest), rms(message)], dim=-1)   (the pair axis the source stacks is flattened into the feature axis)" }
+  down:          { op: linear, in: pair_concat, dims: { in: "2 * d_model", out: d_loop_gate, bias: "0" }, tensor_suffix: { weight: _weight }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  forget:        { op: linear, in: down, dims: { in: d_loop_gate, out: d_model, bias: "0" }, tensor_suffix: { weight: _weight }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  forget_tanh:   { op: tanh, in: forget, dim: d_model }
+  forget_neg:    { op: scale_const, in: forget_tanh, dims: { in: d_model }, formula: "y = -tanh(forget)" }
+  forget_keep:   { op: add_const, in: forget_neg, dim: d_model, formula: "y = 1 - tanh(forget)" }
+  dest_kept:     { op: mul, in: [dest, forget_keep], dim: d_model }
+  gain:          { op: linear, in: down, dims: { in: d_loop_gate, out: d_model, bias: "0" }, tensor_suffix: { weight: _weight }, weight_axes: [{ replicated: true }, { replicated: true }] }
+  gain_tanh:     { op: tanh, in: gain, dim: d_model }
+  message_gated: { op: mul, in: [message, gain_tanh], dim: d_model }
+  out:           { op: add, in: [dest_kept, message_gated], dim: d_model }
+outputs: [out]
