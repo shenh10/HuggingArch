@@ -1,0 +1,29 @@
+# Two-entry learned-query pooling — Inkling2LoopMessageAttentionResidual
+# (modeling_inkling2_loop.py:147-175). One query row retrieves a message from
+# two normalized entries: the previous block entry and the previous final
+# hidden state:
+#
+#   entries = rms([block_entry, hidden])
+#   score_i = query · entries_i / sqrt(d_model)
+#   out     = softmax(score) · entries
+#
+# The component is parameter-free: the caller supplies the query row. This is
+# the same primitive chain as the model-level final-input pool, but reusable at
+# a block boundary where the two entries arrive as streams and the query is a
+# row of a flat sibling bank.
+role: hyper_connection
+description: "Two-entry learned-query softmax pool over an RMS-normalized block entry and final hidden state; the caller binds one query row per output stream."
+inputs: [block_entry, hidden, query]
+graph:
+  block_row:    { op: broadcast, in: block_entry, axis: -2, dims: { width: "1" } }
+  hidden_row:   { op: broadcast, in: hidden, axis: -2, dims: { width: "1" } }
+  pool:         { op: concat, in: [block_row, hidden_row], axis: -2, dims: { in_a: "1", in_b: "1", out: "2" } }
+  norm:         { op: rmsnorm_unscaled, in: pool, dim: d_model }
+  qk:           { op: mul, in: [norm, query], dim: d_model }
+  scores:       { op: sum_reduce, axis: 3, dims: { in: d_model }, inputs: [qk] }
+  scaled:       { op: scale_const, dims: { in: "2" }, inputs: [scores], formula: "scores · d_model^-0.5" }
+  probs:        { op: softmax_act, in: scaled, dim: "2", axis: 2 }
+  probs_exp:    { op: broadcast, axis: -1, dims: { width: d_model }, inputs: [probs] }
+  weighted:     { op: mul, in: [norm, probs_exp], dim: d_model }
+  out:          { op: sum_reduce, axis: 2, dims: { in: "2" }, inputs: [weighted] }
+outputs: [out]

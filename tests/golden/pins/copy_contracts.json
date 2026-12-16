@@ -10,6 +10,11 @@
     "leading_axis"
   ],
   [
+    "components/drafts/moe_ffn_softcap_packed_ep.yaml",
+    "experts",
+    "leading_axis"
+  ],
+  [
     "components/drafts/softcap_swiglu_fused_experts.yaml",
     "w13_weight",
     "leading_axis"
@@ -26,6 +31,26 @@
   ],
   [
     "components/drafts/softcap_swiglu_fused_experts.yaml",
+    "w2_weight_scale",
+    "leading_axis"
+  ],
+  [
+    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
+    "w13_weight",
+    "leading_axis"
+  ],
+  [
+    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
+    "w13_weight_scale",
+    "leading_axis"
+  ],
+  [
+    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
+    "w2_weight",
+    "leading_axis"
+  ],
+  [
+    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
     "w2_weight_scale",
     "leading_axis"
   ],
@@ -177,6 +202,16 @@
   [
     "components/library/step3p7_moe_packed_no_shared.yaml",
     "experts",
+    "leading_axis"
+  ],
+  [
+    "models/thinkingmachines__Inkling-2-Mini.yaml",
+    "llm.layers.nv4_w13_amax",
+    "leading_axis"
+  ],
+  [
+    "models/thinkingmachines__Inkling-2-Mini.yaml",
+    "llm.layers.nv4_w2_amax",
     "leading_axis"
   ],
   [

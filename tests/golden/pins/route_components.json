@@ -1,6 +1,7 @@
 [
   "components/drafts/moe_ffn_packed_debias_no_shared.yaml",
   "components/drafts/moe_ffn_softcap_packed.yaml",
+  "components/drafts/moe_ffn_softcap_packed_ep.yaml",
   "components/library/dsv41_moe_vl.yaml",
   "components/library/dsv4_moe_hash.yaml",
   "components/library/dsv4_moe_sigmoid.yaml",

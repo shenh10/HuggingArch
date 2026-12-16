@@ -2935,6 +2935,128 @@
       }
     }
   },
+  "thinkingmachines__Inkling-2-Mini": {
+    "1": {
+      "one": {
+        "max_tokens_per_item": 49,
+        "media": {
+          "pixel_values": {
+            "img_h": 280,
+            "img_w": 280,
+            "n_img": 1
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49
+        },
+        "output_cache_bytes_per_token": 4608,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 3631104,
+            "act_read_bytes": 15856576,
+            "act_write_bytes": 14000192,
+            "flops": 121061972912,
+            "handoff_rows": {
+              "visual": [
+                49
+              ]
+            },
+            "params": 318256128,
+            "weight_bytes_per_rank": 636512256
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 560,
+            "img_w": 280,
+            "n_img": 2
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196
+        },
+        "output_cache_bytes_per_token": 4608,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 22988928,
+            "act_read_bytes": 73143936,
+            "act_write_bytes": 65730688,
+            "flops": 497846593632,
+            "handoff_rows": {
+              "visual": [
+                196
+              ]
+            },
+            "params": 318256128,
+            "weight_bytes_per_rank": 636512256
+          }
+        }
+      }
+    },
+    "8": {
+      "one": {
+        "max_tokens_per_item": 49,
+        "media": {
+          "pixel_values": {
+            "img_h": 280,
+            "img_w": 280,
+            "n_img": 1
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 49
+        },
+        "output_cache_bytes_per_token": 4608,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 2899968,
+            "act_read_bytes": 15856576,
+            "act_write_bytes": 14000192,
+            "flops": 121061972912,
+            "handoff_rows": {
+              "visual": [
+                49
+              ]
+            },
+            "params": 318256128,
+            "weight_bytes_per_rank": 129761536
+          }
+        }
+      },
+      "two": {
+        "max_tokens_per_item": 98,
+        "media": {
+          "pixel_values": {
+            "img_h": 560,
+            "img_w": 280,
+            "n_img": 2
+          }
+        },
+        "media_tokens": {
+          "pixel_values": 196
+        },
+        "output_cache_bytes_per_token": 4608,
+        "stacks": {
+          "visual": {
+            "act_peak_bytes_per_rank": 5308416,
+            "act_read_bytes": 73143936,
+            "act_write_bytes": 65730688,
+            "flops": 497846593632,
+            "handoff_rows": {
+              "visual": [
+                196
+              ]
+            },
+            "params": 318256128,
+            "weight_bytes_per_rank": 129761536
+          }
+        }
+      }
+    }
+  },
   "thinkingmachines__Inkling-2-Small": {
     "1": {
       "one": {

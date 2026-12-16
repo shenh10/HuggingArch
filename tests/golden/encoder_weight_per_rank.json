@@ -763,6 +763,56 @@
       }
     }
   },
+  "thinkingmachines__Inkling-2-Mini": {
+    "1": {
+      "visual": {
+        "bytes_per_rank": 636512256,
+        "nodes": {
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.class_embedding": 2048,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.cls_position_embedding": 2048,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.patch_embedding": 2457600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.position_embedding": 2097152,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ln_1": 94208,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ln_2": 94208,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ls_1.gamma": 47104,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ls_2.gamma": 47104,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.mlp.c_fc": 193126400,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.mlp.c_proj": 192985088,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.k_proj": 48281600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.out_proj": 48281600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.q_proj": 48281600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.v_proj": 48281600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.ln_pre": 4096,
+          "vit_cls_interp_axialrope_tower@visual|visual.proj_in": 33554432,
+          "vit_cls_interp_axialrope_tower@visual|visual.proj_out": 18874368
+        }
+      }
+    },
+    "8": {
+      "visual": {
+        "bytes_per_rank": 129761536,
+        "nodes": {
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.class_embedding": 2048,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.cls_position_embedding": 2048,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.patch_embedding": 2457600,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.embeddings.position_embedding": 2097152,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ln_1": 94208,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ln_2": 94208,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ls_1.gamma": 47104,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.ls_2.gamma": 47104,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.mlp.c_fc": 24140800,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.mlp.c_proj": 24164352,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.k_proj": 6035200,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.out_proj": 6076416,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.q_proj": 6035200,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.layers.self_attn.v_proj": 6035200,
+          "vit_cls_interp_axialrope_tower@visual|visual.backbone.ln_pre": 4096,
+          "vit_cls_interp_axialrope_tower@visual|visual.proj_in": 33554432,
+          "vit_cls_interp_axialrope_tower@visual|visual.proj_out": 18874368
+        }
+      }
+    }
+  },
   "thinkingmachines__Inkling-2-Small": {
     "1": {
       "visual": {
