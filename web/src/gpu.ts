@@ -14,6 +14,8 @@ export type GpuItem = {
   /** The scale-up link's name (NVLink, HCCS, UB); set with `scaleup_gbps`. */
   scaleup_fabric?: string;
   pcie_gbps?: number;
+  /** Host↔accelerator C2C link bandwidth, GB/s per direction. */
+  c2c_gbps?: number;
   rdma_gbps?: number;
   rdma_hop_latency_us?: number;
   gpus_per_node?: number;

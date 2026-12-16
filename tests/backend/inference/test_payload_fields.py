@@ -284,6 +284,11 @@ ADDED["gpu.scaleup_fabric"] = (
     "the name of that link (`NVLink`, `HCCS`, `UB`), which the intra-node "
     "bandwidth label reads (`gpu_specs.intra_bw_label`)")
 
+ADDED["gpu.c2c_gbps"] = (
+    "the host link one accelerator package has to its CPU, per-direction — "
+    "NVLink-C2C on GB200, or a card's PCIe host port when no distinct C2C "
+    "cell is stated (`gpu_specs.host_link_gbps`), which H2D/D2H reads")
+
 # The batch's routing skew is a workload input the walk reads as `rho`
 # (`Workload.ep_load_factor`): a point names its value, and a routed row's
 # per-rank shapes are the busiest rank's, so no row publishes a load factor

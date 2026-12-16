@@ -50,7 +50,8 @@ from .comm_cost import Fabric
 from .framework_bindings import CardEnvironment
 from .gpu_specs import (GPUSpec, get_gpu, gpus_per_node, hbm_bytes,
                         inter_bw_label, intra_bw_label, peak_flops_for_dtype,
-                        peak_hbm_bw, peak_inter_bw_bytes_per_sec,
+                        peak_hbm_bw, peak_host_link_bw_bytes_per_sec,
+                        peak_inter_bw_bytes_per_sec,
                         peak_intra_bw_bytes_per_sec, peak_source)
 
 
@@ -65,10 +66,10 @@ class CardPrice:
     (`capacity._restamp_gpu`). The second statement of this arithmetic is
     how one card comes to be priced two ways.
 
-    Exhaustive over the sheet's price columns, which is why there is no
-    third price type: `mem_gib` is `mem_total_bytes`, `mem_bw_gbps` and the
-    peak columns are `rooflines`, and `scaleup_gbps` / `scaleup_fabric` /
-    `pcie_gbps` /
+    Exhaustive over the sheet's price columns, which is why the card's price
+    is not only memory-and-peaks: `mem_gib` is `mem_total_bytes`,
+    `mem_bw_gbps` and the peak columns are `rooflines`, `c2c_gbps` is
+    `peak_host_bw`, and `scaleup_gbps` / `scaleup_fabric` / `pcie_gbps` /
     `rdma_gbps` / `nvls` / `gpus_per_node` are `fabric`. `nvls` reaches
     only the fabric, which is why the memory-and-peaks half alone was never
     the whole price and every pricing site used to assemble the other half
@@ -89,6 +90,17 @@ class CardPrice:
     @property
     def gpu_sku(self) -> str:
         return self.card.sku
+
+    @property
+    def peak_host_bw(self) -> Optional[float]:
+        """The host link one accelerator has to its CPU, bytes/s,
+        per-direction (`gpu_specs.peak_host_link_bw_bytes_per_sec`).
+
+        Host transfers are not collectives and do not read `fabric()`: a
+        GB200's C2C link and its NVLink domain are two different wires, and
+        an Ascend's PCIe host port is not its UB scale-up fabric.
+        """
+        return peak_host_link_bw_bytes_per_sec(self.card.spec)
 
     def fabric(self, step_latency: float = 0.0) -> Fabric:
         """This card's interconnect at a link latency of `step_latency`

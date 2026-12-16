@@ -19,13 +19,16 @@ import unittest.mock
 _real_fields = dataclasses.fields
 
 from backend.arch.dtypes import UnknownDtype
+from backend.inference.card import Card
 from backend.inference.gpu_specs import (
     GPUSpec,
     get_gpu,
     gpus_per_node,
+    host_link_gbps,
     intra_bw_label,
     inter_bw_label,
     peak_flops_for_dtype,
+    peak_host_link_bw_bytes_per_sec,
     peak_inter_bw_bytes_per_sec,
     peak_intra_bw_bytes_per_sec,
     load_gpu_specs,
@@ -75,6 +78,77 @@ class TestGPUSpecsBandwidthLanes(unittest.TestCase):
         self.assertIsNotNone(gpu)
         self.assertEqual(gpus_per_node(gpu), 72)
         self.assertEqual(peak_intra_bw_bytes_per_sec(gpu), 900e9)
+
+    def test_gb200_host_transfers_read_c2c_not_scaleup(self):
+        """GB200's host link is NVLink-C2C, not the GPU-to-GPU NVLink domain.
+
+        The CUDA-visible GB200 GPU is one Blackwell package. Its package link
+        is 900 GB/s bidirectional, so the sheet's per-direction convention
+        stores 450 GB/s; the package's two internal dies are not separate SKU
+        rows. A host transfer reads that; a collective still reads
+        `scaleup_gbps` (900 GB/s/dir). The two questions never borrow each
+        other's bandwidth.
+        """
+        gpu = get_gpu("GB200")
+        self.assertIsNotNone(gpu)
+        self.assertEqual(gpu.c2c_gbps, 450)
+        self.assertEqual(host_link_gbps(gpu), 450)
+        self.assertEqual(peak_host_link_bw_bytes_per_sec(gpu), 450e9)
+        self.assertEqual(
+            Card.at(gpu).price(gpu_memory_fraction=0.9).peak_host_bw, 450e9)
+        self.assertEqual(peak_intra_bw_bytes_per_sec(gpu), 900e9)
+
+    def test_ascend_950dt_host_link_is_pcie_not_ub(self):
+        """The 950DT host link is ordinary PCIe 5.0 x16, not its UB fabric.
+
+        `c2c_gbps` is the host-link column a host transfer reads, so it repeats
+        the 64 GB/s/dir PCIe cell here. That keeps H2D/D2H from accidentally
+        reading the 1000 GB/s/dir HCCS/UB scale-up fabric.
+        """
+        gpu = get_gpu("Ascend-950DT")
+        self.assertIsNotNone(gpu)
+        self.assertEqual(gpu.pcie_gbps, 64)
+        self.assertEqual(gpu.c2c_gbps, 64)
+        self.assertEqual(host_link_gbps(gpu), 64)
+        self.assertEqual(peak_host_link_bw_bytes_per_sec(gpu), 64e9)
+        self.assertEqual(
+            Card.at(gpu).price(gpu_memory_fraction=0.9).peak_host_bw, 64e9)
+        self.assertEqual(peak_intra_bw_bytes_per_sec(gpu), 1000e9)
+
+    def test_ascend_950t_memory_variants(self):
+        """The 950T 96G/114G SKUs inherit the 950DT family, changing memory.
+
+        The capacity is the SKU's own fact; compute, fabrics and the PCIe host
+        link are family facts. The notes state the inheritance because no
+        public full sheet for the memory variants is available.
+        """
+        expected = {
+            "Ascend-950T-96G": 96,
+            "Ascend-950T-114G": 114,
+        }
+        for sku, mem_gib in expected.items():
+            gpu = get_gpu(sku)
+            with self.subTest(sku=sku):
+                self.assertIsNotNone(gpu)
+                self.assertEqual(gpu.mem_gib, mem_gib)
+                self.assertEqual(gpu.pcie_gbps, 64)
+                self.assertEqual(gpu.c2c_gbps, 64)
+                self.assertEqual(peak_host_link_bw_bytes_per_sec(gpu), 64e9)
+                self.assertEqual(gpu.scaleup_gbps, 1000)
+                self.assertIn("inherited from Ascend-950DT", gpu.notes)
+
+    def test_host_link_falls_back_to_pcie(self):
+        """A card with no distinct C2C cell still has its PCIe host port.
+
+        Host transfers are per-accelerator, not per-CPU-aggregate: a PCIe card
+        reads its own x16 port, so the helper is the one place H2D/D2H asks
+        for the link rather than each consumer choosing a fabric.
+        """
+        gpu = get_gpu("H100-PCIe")
+        self.assertIsNotNone(gpu)
+        self.assertIsNone(gpu.c2c_gbps)
+        self.assertEqual(host_link_gbps(gpu), 64)
+        self.assertEqual(peak_host_link_bw_bytes_per_sec(gpu), 64e9)
 
     def test_gpus_per_node_refuses_a_missing_column(self):
         """The CSV column is the declaration; there is no "typical HGX"
@@ -161,7 +235,8 @@ class TestGPUSpecsBandwidthLanes(unittest.TestCase):
             fp32_tflops=None, tf32_tflops=None, bf16_tflops=None,
             fp16_tflops=None, int8_tops=None, fp8_tflops=None,
             fp4_tflops=None, scaleup_gbps=None, scaleup_fabric="", nvls="no",
-            pcie_gbps=None, rdma_gbps=None, rdma_hop_latency_us=None,
+            pcie_gbps=None, c2c_gbps=None, rdma_gbps=None,
+            rdma_hop_latency_us=None,
             mem_gib=None, mem_type="", mem_bw_gbps=None, tdp_w=None,
             gpus_per_node=None,
         )
@@ -186,8 +261,8 @@ class TestPeakFlopsByName(unittest.TestCase):
             bf16_tflops=None, fp16_tflops=None,
             int8_tops=None, fp8_tflops=None, fp4_tflops=None,
             scaleup_gbps=None, scaleup_fabric="", nvls="no", pcie_gbps=None,
-            rdma_gbps=None, rdma_hop_latency_us=None, mem_gib=None,
-            mem_type="", mem_bw_gbps=None, tdp_w=None,
+            c2c_gbps=None, rdma_gbps=None, rdma_hop_latency_us=None,
+            mem_gib=None, mem_type="", mem_bw_gbps=None, tdp_w=None,
         )
         kwargs.update(peaks)
         return GPUSpec(**kwargs)
@@ -337,7 +412,8 @@ class TestGPUSpecsLoader(unittest.TestCase):
         skus = {g.sku for g in load_gpu_specs()}
         # Should include the SKUs the cost model is regularly tested
         # against — touchstones for "did the CSV silently shrink".
-        for sku in ("H100-SXM", "H200", "A100-80G-SXM", "B200", "GB200"):
+        for sku in ("H100-SXM", "H200", "A100-80G-SXM", "B200", "GB200",
+                    "Ascend-950T-96G", "Ascend-950T-114G"):
             self.assertIn(sku, skus)
 
 

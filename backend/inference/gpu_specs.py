@@ -64,6 +64,14 @@ class GPUSpec:
     #: PCIe card). What the NVLS all-reduce needs (`comm_cost`).
     nvls: str
     pcie_gbps: Optional[float]
+    #: The host link one visible ACCELERATOR PACKAGE has to its CPU,
+    #: per-direction — NVLink-C2C on a Grace/Blackwell superchip, or the PCIe
+    #: x16 host port on parts whose host and accelerator are separate chips.
+    #: This is not the scale-up link: GB200's GPU-to-GPU NVLink is
+    #: `scaleup_gbps`; each Grace-to-Blackwell package's C2C is here. Empty
+    #: means the card states no host link distinct from `pcie_gbps`, and a
+    #: host transfer falls back to that column (`host_link_gbps`).
+    c2c_gbps: Optional[float]
     rdma_gbps: Optional[float]
     #: What one link traversal across nodes (the RDMA fabric) waits on
     #: BEYOND one inside a node, µs — an excess, not an absolute: a
@@ -289,6 +297,8 @@ PEAK_COLUMNS: Mapping[str, str] = _peak_columns()
 #:   * `scaleup_gbps` / `pcie_gbps` — `peak_intra_bw_bytes_per_sec` and
 #:     `intra_bw_label` (which `scaleup_fabric` names); `scaleup_gbps` also
 #:     says the card has a scale-up domain (`has_scaleup_domain`);
+#:   * `c2c_gbps` — `peak_host_link_bw_bytes_per_sec`, the per-accelerator
+#:     H2D/D2H bound;
 #:   * `rdma_gbps`   — `peak_inter_bw_bytes_per_sec`, `inter_bw_label`;
 #:   * `rdma_hop_latency_us` — `inter_hop_latency_s`, what a cross-node
 #:     link traversal adds to the request's link latency;
@@ -300,7 +310,7 @@ PEAK_COLUMNS: Mapping[str, str] = _peak_columns()
 #: (`framework_bindings._check_card_fact_classification`).
 PRICE_COLUMNS: FrozenSet[str] = frozenset({
     "mem_gib", "mem_bw_gbps", "scaleup_gbps", "scaleup_fabric",
-    "pcie_gbps", "rdma_gbps", "rdma_hop_latency_us",
+    "pcie_gbps", "c2c_gbps", "rdma_gbps", "rdma_hop_latency_us",
     "nvls", "gpus_per_node", "ranks_per_scaleup_domain",
     *PEAK_COLUMNS.values()})
 
@@ -426,6 +436,36 @@ def peak_intra_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
         return None
     bw = gpu.scaleup_gbps if gpu.scaleup_gbps else gpu.pcie_gbps
     return gbps_to_bytes_per_sec(bw)
+
+
+def host_link_gbps(gpu: GPUSpec) -> Optional[float]:
+    """The host link one visible accelerator package has to its CPU, GB/s.
+
+    H2D and D2H are host transfers, not collectives: they never borrow the
+    scale-up fabric's bandwidth. A superchip whose CPU and accelerator are
+    coherently attached states that link in `c2c_gbps`. For GB200, the
+    CUDA-visible GPU is one Blackwell package: its package link is 900 GB/s
+    bidirectional, so the CSV stores 450 GB/s/dir. The package's two internal
+    dies are not separate rows, and the two packages in a superchip are not
+    modeled as statically sharing one aggregate C2C number. An accelerator
+    with a separate PCIe host port states it in `pcie_gbps`; leaving
+    `c2c_gbps` empty says the ordinary PCIe column is the host link. A future
+    H2D/D2H cost reads this, not `scaleup_gbps`.
+    """
+    if gpu is None:
+        return None
+    return gpu.c2c_gbps or gpu.pcie_gbps
+
+
+def peak_host_link_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
+    """Per-package H2D/D2H bandwidth (bytes/s), per-direction.
+
+    The bound for a one-direction host transfer. When the host link is
+    full-duplex (NVLink-C2C), overlapping H2D and D2H can use this rate in
+    each direction; a shared upstream bottleneck, if modeled, must be a
+    separate term rather than a convention hidden in this column.
+    """
+    return gbps_to_bytes_per_sec(host_link_gbps(gpu))
 
 
 def peak_inter_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
