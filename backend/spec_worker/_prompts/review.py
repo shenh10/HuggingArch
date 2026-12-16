@@ -108,7 +108,10 @@ finish, a checker compares every tag with this run's snapshot:
       exact lines before writing the tag; an approximate line number is an
       unverified citation even when the quoted code appears elsewhere in the
       file. Non-adjacent statements need separate `src:` tags, not one
-      invented contiguous range
+      invented contiguous range. When one tag elides code inside its quoted
+      excerpt, keep the ellipsis inside the quotes: `"x = 1 ... return x"`,
+      not `"x = 1" ... "return x"`; several quoted excerpts in one tag must
+      be joined only by `/`
   `cfg: text_config.sliding_window = 128`
       a config.json key path and the value it holds. A bare key also matches
       nested keys of the same name, so a key that occurs more than once

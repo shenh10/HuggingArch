@@ -322,6 +322,23 @@ def test_elided_quote_pieces_must_appear_in_source_order():
     assert reversed_.status != VERIFIED
 
 
+def test_quotes_elided_between_excerpts_are_read_in_order():
+    """Review agents naturally put the ellipsis between two quoted excerpts.
+
+    That spelling is unambiguous: the pieces are still ordered elisions of the
+    cited range. The checker reads it instead of turning a correct quote into
+    a contradiction, while preserving the order test below.
+    """
+    ordered = CLAMPED.check_tag(
+        "src", 'modeling_kestrel.py:3-4 "g = g.clamp(max=self.cap)"'
+                ' ... "u = u.clamp(min=-self.cap, max=self.cap)"')
+    reversed_ = CLAMPED.check_tag(
+        "src", 'modeling_kestrel.py:3-4 "u = u.clamp(min=-self.cap, max=self.cap)"'
+                ' ... "g = g.clamp(max=self.cap)"')
+    assert ordered.status == VERIFIED
+    assert reversed_.status == UNVERIFIED
+
+
 def test_a_layer_count_of_zero_is_true_when_the_checkpoint_has_none():
     # the Heron checkpoint ships no draft layers
     assert HERON.check_tag("count", "model.draft.layers = 0").status == VERIFIED

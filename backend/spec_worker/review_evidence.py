@@ -66,6 +66,12 @@ _SRC_TAG_RE = re.compile(rf"^(\S+?):{_LINES}\s*(.*?)\s*$", re.S)
 # (`"gate = ..." / "up = ..."`): pieces that must appear in this order.
 _QUOTE = r'"(?:[^"\\]|\\.)*"'
 _QUOTES_RE = re.compile(rf"{_QUOTE}(?:\s*/\s*{_QUOTE})*")
+# The same sequence with `...` / `…` between the quoted excerpts. Agents write
+# that spelling even though the prompt puts `...` inside one quote; it is
+# unambiguous, so the checker reads it rather than teaching every reviewer a
+# punctuation-only rule.
+_ELIDED_QUOTES_RE = re.compile(
+    rf"{_QUOTE}(?:\s*(?:\.\.\.|…)\s*{_QUOTE})*")
 # A backticked tag. A quote ends a `src:` tag only after its closing `"`:
 # quoted code may hold backticks of its own (a docstring's `pixel_values`).
 _TAG_RE = re.compile(
@@ -153,11 +159,11 @@ def _cited_name(path: str) -> str:
 
 def _quote(text: str) -> Optional[str]:
     """The code a `src:` tag quotes, from what follows its line numbers: one
-    `"..."`, or several joined by `/` (read as `...`-elided pieces, in
+    `"..."`, or several joined by `/` or `...` (read as elided pieces, in
     order); inside backticks a single quote may also hold bare `"`. None when
     nothing is quoted or the text is not a quote."""
     text = text.strip()
-    if _QUOTES_RE.fullmatch(text):
+    if _QUOTES_RE.fullmatch(text) or _ELIDED_QUOTES_RE.fullmatch(text):
         return " ... ".join(q[1:-1] for q in re.findall(_QUOTE, text))
     if len(text) >= 2 and text[0] == text[-1] == '"':
         return text[1:-1]

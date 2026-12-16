@@ -128,6 +128,42 @@ def _timed_out_body(budget_sec: int, partial: str) -> str:
     return body
 
 
+def _review_evidence_repair_prompt(reason: str, prep_result: dict) -> str:
+    """A follow-up turn for a report whose evidence did not check out.
+
+    The reviewer has already read the model; what failed is the mechanically
+    checkable form of its report. The repair asks for the same report with
+    only the rejected rows/tags corrected, in the same conversation when the
+    CLI supports sessions. It is read-only with respect to the spec: evidence
+    is the review's own obligation.
+    """
+    body = prep_result.get("_review_rejected_body") or ""
+    return f"""Your review was semantically complete, but the evidence checker rejected it:
+
+{reason}
+
+Repair the report only; do not edit the model or component files.
+
+Rules for the corrected report:
+  - Fix every blocker above. An `n/a` row still needs one verified tag; for a
+    config.json key the file omits, write `cfg: <path> = absent`, never the
+    configuration class's default as if config.json held it.
+  - Every `src:` tag names one contiguous line range and quotes the exact code
+    from those lines. Non-adjacent statements get separate `src:` tags.
+  - A Table F status is exactly one of `match`, `constant not expressible`, or
+    `n/a`; put any explanation outside the status cell or after `n/a (`.
+  - Keep the mapping and verdict unchanged unless a blocker names a real
+    semantic defect.
+
+Rejected report (for context; do not repeat its bad citations):
+
+{body}
+
+End with exactly one complete `===REVIEW REPORT START===` ... `===REVIEW REPORT END===`
+block, with `VERDICT:` as the last line inside it. Emit no text after the block.
+"""
+
+
 def _review_budget(source_files: list, bundle: NormalizedBundle) -> int:
     """`review_budget_sec` for this record: the staged forward source's size
     and the component files the record brings."""
@@ -262,6 +298,31 @@ def stream_review(model_id: str, prep_result: dict, *,
     final_success = None
     timed_out = False
     budget_sec = int(prep_result.get("review_budget_sec") or REVIEW_AGENT_SEC)
+
+    def _judge_review_evidence(_key, _log_file, _started_at, prep: dict):
+        """Judge only what the runner can judge before the final validate.
+
+        The report is in `buffer` because its text events have already been
+        yielded to this stream. A semantic PASS whose evidence failed returns
+        the blockers as a downgrade, which the runner sends back as one
+        same-session repair turn; every other verdict is left to the final
+        validate + evidence fold below.
+        """
+        agent_verdict, body = _extract("\n\n".join(buffer))
+        evidence = ReviewEvidence.audit(
+            body, prep.get("evidence_facts") or SnapshotFacts.empty())
+        prep["_review_agent_verdict"] = agent_verdict
+        prep["_review_body"] = body
+        prep["_review_evidence"] = evidence
+        if agent_verdict != "pass":
+            return None
+        blockers = evidence.pass_blockers()
+        if not blockers:
+            return None
+        prep["_review_rejected_body"] = body
+        return "the report's evidence did not check out:\n- " + "\n- ".join(
+            blocker.replace("\n", " ") for blocker in blockers)
+
     try:
         for frame in stream_agent_core(
             key=run_key,
@@ -274,12 +335,12 @@ def stream_review(model_id: str, prep_result: dict, *,
             owns=owns,
             locks_lock=_locks_lock,
             release_fn=release,
-            on_success=None,
+            on_success=_judge_review_evidence,
             env=agent_env,
             hard_cap_sec=budget_sec,
             timeout_hint=REVIEW_TIMEOUT_KNOB,
-            repair_prompt_fn=None,
-            max_repair_rounds=0,
+            repair_prompt_fn=_review_evidence_repair_prompt,
+            max_repair_rounds=1,
         ):
             if frame.startswith("data: "):
                 try:

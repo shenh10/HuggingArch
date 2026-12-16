@@ -13,6 +13,7 @@ import json
 import pytest
 
 from backend.spec_worker import reviewer
+from backend.spec_worker.review_evidence import SnapshotFacts
 
 
 def _frame(**evt) -> str:
@@ -98,3 +99,61 @@ def test_the_run_is_capped_at_the_budget_prep_sized(run):
 def test_a_prep_without_a_budget_runs_at_the_floor(run):
     _, caps = run([_frame(type="done", success=True)])
     assert caps == [reviewer.REVIEW_AGENT_SEC]
+
+
+def test_a_semantic_pass_with_bad_evidence_asks_for_one_report_repair(
+        monkeypatch, tmp_path):
+    """A bad citation is a report defect, not a reason to redo the review.
+
+    The runner already owns repair rounds. `stream_review` now uses that path:
+    a PASS blocked only by evidence returns the blockers as the downgrade,
+    gets one follow-up prompt, and keeps the final validate/evidence fold in
+    charge of the stored verdict.
+    """
+    persisted: dict = {}
+    seen: dict = {}
+
+    def _persist(**kw):
+        persisted.update(kw)
+
+    monkeypatch.setattr(reviewer, "_persist_review", _persist)
+    monkeypatch.setattr(reviewer, "_upload_run_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "bind_job_log", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "_stage_snapshot", lambda *a, **k: None)
+    monkeypatch.setattr(reviewer, "_LOG_DIR", str(tmp_path))
+    monkeypatch.setattr(reviewer, "validate_report",
+                        lambda *a, **k: {"valid": True})
+
+    report = (
+        "### Table F — forward → spec\n\n"
+        "| # | forward step | source | spec node(s) | tags | status |\n"
+        "|---|---|---|---|---|---|\n"
+        "| 1 | attention | `src: modeling_x.py:1 \"not in the source\"` | attn | | match |\n\n"
+        "VERDICT: PASS\n"
+    )
+
+    def _agent(**kw):
+        seen["max_repair_rounds"] = kw["max_repair_rounds"]
+        prep = kw["prep_result"]
+        yield _frame(type="log", author="agent", text=report)
+        reason = kw["on_success"]("review-key", None, 0.0, prep)
+        assert "the quoted code is not in `modeling_x.py`" in reason
+        repair = kw["repair_prompt_fn"](reason, prep)
+        assert "Fix every blocker above" in repair
+        assert "do not edit the model or component files" in repair
+        assert report in repair
+        yield _frame(type="log", text="Verdict gate rejected the output")
+        yield _frame(type="done", success=False, message=reason)
+
+    monkeypatch.setattr(reviewer, "stream_agent_core", _agent)
+    prep = {
+        "agent_cli": "claude", "agent_env": {}, "code_revision": "x" * 40,
+        "record_id": "r1", "reviewer_id": "u1", "target_root": str(tmp_path),
+        "evidence_facts": SnapshotFacts(None, None, {
+            "modeling_x.py": "hidden = self.norm(hidden)\nreturn hidden\n",
+        }),
+    }
+    list(reviewer.stream_review("org/m", prep))
+    assert seen == {"max_repair_rounds": 1}
+    assert persisted["verdict"] == "error"
+    assert "the quoted code is not in `modeling_x.py`" in persisted["report"]
