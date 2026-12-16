@@ -64,7 +64,7 @@ _API_VERSION = "2022-11-28"
 _DEFAULT_REPO = "shenh10/HuggingArch"
 # A PR write can upload several blobs and its body through a slow proxy;
 # 60 seconds has been observed to time out after admission succeeds.
-_WRITE_TIMEOUT = 180.0
+_WRITE_TIMEOUT = 600.0
 
 # Installation-token cache: App tokens last ~1h; refresh proactively.
 _inst_token: dict = {"token": None, "exp": 0.0}
