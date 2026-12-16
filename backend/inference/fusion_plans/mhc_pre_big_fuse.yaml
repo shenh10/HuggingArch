@@ -8,12 +8,12 @@
 #
 #   x_in = rmsnorm(Σ_c pre_c · residual_c)
 #
-# vLLM (audited at v0.32.0) runs all of it as one TileLang launch, the
+# vLLM (audited at v0.35.0) runs all of it as one TileLang launch, the
 # "big fuse": it reduces the GEMM's split-K partials, applies the rsqrt, the
 # sigmoids and the Sinkhorn normalisation, does the weighted reduce over the
 # copies and the sublayer RMSNorm, and writes `post`, `comb` and the normed
 # input (model_executor/kernels/mhc/tilelang.py — the last launch on every
-# path, two or three). sglang (audited at v0.5.22) runs the same boundary,
+# path, two or three). sglang (audited at v1.0.0) runs the same boundary,
 # `mhc_pre_big_fuse_with_norm_tilelang` (kernels/ops/layernorm/mhc.py).
 #
 # This is the plan that spans component boundaries (`crosses: component`):

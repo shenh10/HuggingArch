@@ -12,7 +12,7 @@
 # complete groups — one token a step — and is the `_decode` plan: a pattern
 # node matches one spec node, so the two spellings need two plans.
 #
-# vLLM (audited at v0.32.0) runs it as one Triton launch that also saves the
+# vLLM (audited at v0.35.0) runs it as one Triton launch that also saves the
 # open group's fp32 kv/score rows to the compressor state ring
 # (vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py:22,
 # `_fused_save_compress_norm_kernel` launched once at :94; `tl.sum(kv *
@@ -26,7 +26,7 @@
 # (`traffic._settle_cache_reads`).
 #
 # The rope + compressed-cache insert after it is a second launch
-# (`fused_compress_rope_store`). sglang (audited at v0.5.22), where `use_fused_compress` (sm100+ / gfx950, dsv41_sparse.py:101-134), runs
+# (`fused_compress_rope_store`). sglang (audited at v1.0.0), where `use_fused_compress` (sm100+ / gfx950, dsv41_sparse.py:101-134), runs
 # pool + norm + rope + store as one launch: `c2_prefill_norm_rope_store` in eager prefill (srt/layers/attention/deepseek_v4_backend.py:3086-3101 → :3239),
 # `c2_decode_norm_rope_store` in decode (:3121-3125 → :3231); elsewhere (sm<100, prefill graph :3013-3025, CP :3054) it pools with torch ops (:3273-3308, `dsv41_sparse.py:170-172` then `finish`'s norm :166-167),
 # sm<100 decode via `c2_decode_pool` (:3146-3169). The fused launch is

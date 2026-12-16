@@ -8,7 +8,7 @@
 #   w   = gather(s, idx)
 #   w   = w / sum(w) * routed_scaling_factor
 #
-#   vLLM (audited at v0.32.0): `FusedTopKBiasRouter` with `hash_indices_table`
+#   vLLM (audited at v0.35.0): `FusedTopKBiasRouter` with `hash_indices_table`
 #     (models/deepseek_v4/nvidia/model.py:879-888, :927-941; opt-in deep_gemm_mega_moe may route through bf16_mega_gate instead, :942-975) → `fused_topk_bias`
 #     (fused_topk_bias_router.py:287-307; `dsv4_topk` is skipped when a table is
 #     present, :179-181) → `ops.topk_hash_softplus_sqrt` (:92) →
@@ -16,7 +16,7 @@
 #     (csrc/moe/topk_softplus_sqrt_kernels.cu:78, dispatch
 #     :753: table lookup, sqrt-softplus, warp sum-renorm and scale in one
 #     kernel), else the general kernel with `use_hash` (:245) — one launch.
-#   sglang (audited at v0.5.22): `HashTopK.forward` (srt/layers/moe/
+#   sglang (audited at v1.0.0): `HashTopK.forward` (srt/layers/moe/
 #     hash_topk.py:234-241) → `hash_topk` (kernels/ops/moe/dsv4.py:114, the JIT
 #     module :144-152) under `SGLANG_OPT_USE_FUSED_HASH_TOPK` (default True,
 #     srt/environ.py:1336) — one launch; the eager fallback is the env off.

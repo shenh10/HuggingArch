@@ -10,7 +10,7 @@
 #   q_rot = hadamard_transform(q)          # into the cached key's basis
 #   quant = quantise_activation(q_rot)     # FP8, one pow2 scale per 128
 #
-# vLLM (audited at v0.32.0) runs both as one Triton launch,
+# vLLM (audited at v0.35.0) runs both as one Triton launch,
 # `fwht128_quant_fp8` (models/glm5next/nvidia/ops/kpool_compress.py:108,
 # `_fwht_quant_kernel` :62), called from the GLM-5.3 indexer's forward
 # (models/glm5next/common/attention.py:350) once per step for every token,

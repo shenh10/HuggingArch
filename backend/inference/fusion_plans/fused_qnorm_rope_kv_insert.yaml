@@ -12,7 +12,7 @@
 #   kv_rope_slice, kv_norope_slice = slice(kv), slice(kv)
 #   kv_concat = concat(kv_norope_slice, rope_emb(kv_rope_slice))  # the cached SWA row
 #
-# vLLM (audited at v0.32.0) runs the whole of it as one launch per layer
+# vLLM (audited at v0.35.0) runs the whole of it as one launch per layer
 # (vllm/models/deepseek_v4/attention.py:759 `_fused_qnorm_rope_kv_insert`,
 # called at :593, the op at :800):
 #   "Q side: q_head_norm (per-head RMSNorm, no weight) + GPT-J RoPE / KV side:

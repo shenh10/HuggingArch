@@ -5,11 +5,11 @@
 #
 #   mixes = mix_weight @ rms_unscaled(flatten(residual))     # [T, d_hc_mix]
 #
-# vLLM (audited at v0.32.0) runs it as one launch: DeepGEMM
+# vLLM (audited at v0.35.0) runs it as one launch: DeepGEMM
 # `tf32_hc_prenorm_gemm` where DeepGEMM is available, else the TileLang
 # fallback (model_executor/kernels/mhc/tilelang.py, the second launch of
 # `mhc_fused_post_pre_tilelang`'s large-token path and the first of a
-# standalone pre). sglang (audited at v0.5.22) runs the same boundary, the
+# standalone pre). sglang (audited at v1.0.0) runs the same boundary, the
 # DeepGEMM path or `gemm_sqrsum` (kernels/ops/layernorm/mhc.py).
 #
 # Two statements this plan does not make, both stated rather than claimed:

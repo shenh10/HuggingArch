@@ -8,7 +8,7 @@
 #   q_rope_slice, q_norope_slice = slice(q_n), slice(q_n)
 #   q_out        = concat(q_norope_slice, rope_emb(q_rope_slice))
 #
-# sglang v0.5.22 runs the query track as one launch that reads q once and
+# sglang v1.0.0 runs the query track as one launch that reads q once and
 # writes q_out once, `fused_q_norm_rope`
 # (python/sglang/kernels/ops/attention/dsv4/elementwise.py:171), from
 # `DeepseekV4Attention._compute_q_b` (python/sglang/srt/models/deepseek_v4.py:1417)

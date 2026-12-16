@@ -27,6 +27,8 @@ from backend.inference.fusion_plans import (
     reload_fusion_schemes,
 )
 from backend.arch.eval.domain import Answers
+from backend.inference.parallel_config import (
+    DsaIndexerCache, ParallelConfig)
 from backend.inference.framework_bindings import (
     FRAMEWORK_BINDINGS,
     AuditedAt,
@@ -39,6 +41,7 @@ from backend.inference.framework_bindings import (
     SourceLocation,
     _card_walk_columns,
     _check_dispatch_vocabulary,
+    _placements,
     get_binding,
     reload_framework_bindings,
 )
@@ -273,6 +276,53 @@ class TestShippedBindingsLoad(unittest.TestCase):
             self.assertEqual(len(binding.audited_at.commit), 40, name)
         self.assertEqual(get_binding("vllm").audited_at.label("vllm"),
                          f"vllm (audited at {get_binding('vllm').audited_at.tag})")
+
+    def test_dsa_dcp_placements_come_from_the_framework_binding(self):
+        """The binding chooses the walk-expressible side of DSA's DCP split.
+
+        The engine's chosen default is the sharded index cache: every DSA
+        model runs the candidate top-k merge. The binding still owns no
+        algorithm or price.
+        """
+        parallel = ParallelConfig(dcp=2)
+        self.assertEqual(
+            get_binding("vllm").parallel_with_placements(
+                parallel).dsa_indexer_cache,
+            DsaIndexerCache.SHARDED)
+        self.assertEqual(
+            get_binding("sglang").parallel_with_placements(
+                parallel).dsa_indexer_cache,
+            DsaIndexerCache.SHARDED)
+
+    def test_bad_placement_declarations_fail_at_load(self):
+        anchor = "a (pkg/a.py:10)"
+        cases = [
+            {
+                "key": "other_key",
+                "value": "sharded",
+                "source_anchor": anchor,
+            },
+            {
+                "key": "dsa_indexer_cache",
+                "value": "banana",
+                "source_anchor": anchor,
+            },
+            [
+                {
+                    "key": "dsa_indexer_cache",
+                    "value": "sharded",
+                    "source_anchor": anchor,
+                },
+                {
+                    "key": "dsa_indexer_cache",
+                    "value": "replicated",
+                    "source_anchor": anchor,
+                },
+            ],
+        ]
+        for case in cases:
+            with self.assertRaisesRegex(ValueError, "placement"):
+                _placements(case, "test.yaml")
 
     def test_a_card_off_the_audited_platform_runs_no_kernel_of_the_file(self):
         """Every binding states the platforms its audited release dispatches
@@ -872,14 +922,16 @@ class TestShippedBindingsLoad(unittest.TestCase):
         of that kernel's interface and not a price of its own.
         `architecture_served_as` likewise: the class this framework resolves
         a checkpoint's declared architecture to before any of its dispatches
-        reads the model class.
+        reads the model class. `placements` is the one walk-side exception:
+        the engine may choose between placements the graph can express. The
+        walk, not the binding, derives and prices the communication.
         """
         self.assertEqual(
             FrameworkBinding.KEYS,
             {"framework", "audited_at", "devices", "op_implementations",
              "kv_block_size", "ssm_chunk_size", "hc_sinkhorn_iters",
              "precision_launches", "edge_dtypes", "kernel_dispatches",
-             "architecture_served_as"})
+             "placements", "architecture_served_as"})
         for binding in FRAMEWORK_BINDINGS.values():
             self.assertFalse(hasattr(binding, "pipeline_wire"))
             self.assertFalse(hasattr(binding, "comm_cost"))
@@ -1850,6 +1902,8 @@ class TestAnchorsResolveAtTheAuditedCommit(unittest.TestCase):
                         for entry in binding.edge_dtypes]
             anchors += [("kernel_dispatches", dispatch.source_anchor)
                         for dispatch in binding.kernel_dispatches]
+            anchors += [("placements", placement.source_anchor)
+                        for placement in binding.placements]
             for op, anchor in anchors:
                 for loc in anchor.locations:
                     if loc.path not in lengths:

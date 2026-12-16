@@ -282,6 +282,14 @@ def _serialize_binding(binding: Any) -> Dict[str, Any]:
                      else impl.whens[0].as_dict() if len(impl.whens) == 1
                      else [when.as_dict() for when in impl.whens]),
         })
+    placements_out: List[Dict[str, Any]] = [
+        {
+            "key": entry.key,
+            "value": entry.value,
+            "source_anchor": binding.audited_at.cite(entry.source_anchor),
+        }
+        for entry in binding.placements
+    ]
     return {
         "framework": binding.framework,
         "audited_at": {"repo": binding.audited_at.repo,
@@ -291,6 +299,7 @@ def _serialize_binding(binding: Any) -> Dict[str, Any]:
         "binding_file": rel,
         "description": _leading_comment_block(plan_file),
         "ops": ops_out,
+        "placements": placements_out,
         # The paged-KV page this framework allocates the cache in by
         # default. Surfaced so a client can show the default beside the
         # `kv_block_size` request field instead of hard-coding 16.
@@ -306,7 +315,7 @@ async def fusion_registry():
       {
         "plans":    [ {fused_op, plan_file, description, naive_pattern}, ... ],
         "bindings": [ {framework, audited_at, label, binding_file, description,
-                       ops, kv_block_size}, ... ],
+                       ops, placements, kv_block_size}, ... ],
         "default_framework": "vllm",
         "served_kv_block_sizes": [16, 32, 64, 128, 256]
       }

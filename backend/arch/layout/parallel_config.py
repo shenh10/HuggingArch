@@ -40,6 +40,19 @@ class CpScheme(StrEnum):
     broadcast of a remote layer is not priced."""
 
 
+class DsaIndexerCache(StrEnum):
+    """Where the engine places DSA's index-key cache under DCP.
+
+    This is an engine-owned placement, not a collective algorithm. The chosen
+    default is the sharded index cache with a candidate top-k merge, applied
+    uniformly across DSA models.
+    """
+
+    SHARDED = "sharded"
+    REPLICATED = "replicated"
+    """The index-key cache stays whole on every DCP rank."""
+
+
 def stage_layer_ranges(n_layers: int, pp: int) -> List[range]:
     """The contiguous layer range each pipeline stage holds.
 
@@ -95,23 +108,31 @@ class ParallelConfig:
     # Prefill attention scheme when cp > 1. Decode is always DCP when
     # dcp > 1 — not a value of this knob.
     cp_scheme: CpScheme = CpScheme.PCP
+    # Framework-owned DSA DCP placement. The default is vLLM's (the engine's
+    # default framework); a framework binding overrides it before the walk.
+    dsa_indexer_cache: DsaIndexerCache = DsaIndexerCache.SHARDED
     # Degrees for rank groups that have no knob of their own above, keyed by
     # `World.label` like every other world-keyed table here. A world is
     # declared in `dims.yaml` (which axes live in it, which mesh it is a
     # subgroup of) and runs at 1 until a deployment names it here, so a new
     # kind of splitting becomes expressible without a new field and without
-    # moving any number that exists today. DSA's indexer is the standing
-    # example: vLLM and sglang both build it whole on every rank.
+    # moving any number that exists today.
     world_degrees: Mapping[str, int] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
-        if isinstance(self.cp_scheme, CpScheme):
-            return
+        # Each enum knob is normalized independently. A bad value stays
+        # raw so `validate()` can name it; one bad value must not leave the
+        # other knob unnormalized (a request always carries both as strings).
         try:
             self.cp_scheme = CpScheme(self.cp_scheme)
         except (ValueError, TypeError):
-            # Leave the raw value; validate() reports it. Construction
-            # stays the same shape as the other knobs.
+            # Leave the raw value; validate() reports it.
+            pass
+        try:
+            self.dsa_indexer_cache = DsaIndexerCache(
+                self.dsa_indexer_cache)
+        except (ValueError, TypeError):
+            # Leave the raw value; validate() reports it.
             pass
 
     def for_program(self, program) -> "ParallelConfig":
@@ -252,6 +273,11 @@ class ParallelConfig:
             errs.append(
                 f"cp_scheme must be one of {names}, got "
                 f"{self.cp_scheme!r}")
+        if not isinstance(self.dsa_indexer_cache, DsaIndexerCache):
+            names = ", ".join(repr(s.value) for s in DsaIndexerCache)
+            errs.append(
+                f"dsa_indexer_cache must be one of {names}, got "
+                f"{self.dsa_indexer_cache!r}")
         for world, degree in (self.world_degrees or {}).items():
             spec = dims.world_by_label().get(world)
             if spec is None:
@@ -386,6 +412,8 @@ class ParallelConfig:
             kwargs["sequence_parallel"] = bool(d["sequence_parallel"])
         if d.get("cp_scheme") is not None:
             kwargs["cp_scheme"] = d["cp_scheme"]
+        if d.get("dsa_indexer_cache") is not None:
+            kwargs["dsa_indexer_cache"] = d["dsa_indexer_cache"]
         if d.get("ep_load_factor") is not None:
             raise ValueError(
                 "ep_load_factor is the batch's routing skew, a workload "
@@ -407,6 +435,7 @@ class ParallelConfig:
             "dp_replicas": self.dp_replicas,
             "sequence_parallel": self.sequence_parallel,
             "cp_scheme": str(self.cp_scheme),
+            "dsa_indexer_cache": str(self.dsa_indexer_cache),
             "world_degrees": dict(self.world_degrees),
         }
 

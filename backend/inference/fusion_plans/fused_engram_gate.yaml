@@ -12,14 +12,14 @@
 #
 # Both frameworks run all of it as one Triton launch, one program per
 # (token, copy), reading x, kv and the two weights and writing the output:
-#   vLLM (audited at v0.32.0): `_fused_engram_post_wkv_kernel`
+#   vLLM (audited at v0.35.0): `_fused_engram_post_wkv_kernel`
 #     (vllm/models/deepseek_v41/common/engram.py:1186), launched from
 #     `Engram.forward` (:1676, launch :1711) on every engram layer with no
 #     phase or platform branch (there is no platform subclass; the
 #     embedding's lookup is batched in common/engram.py, `EngramBatch`
 #     :1391). The kernel's token mask (`token_mask`, dead
 #     positions pass through) is a serving detail, not a node.
-#   sglang (audited at v0.5.22): `fused_engram_gate`
+#   sglang (audited at v1.0.0): `fused_engram_gate`
 #     (kernels/ops/embeddings/engram_gate.py:41, kernel `_engram_gate_kernel`
 #     :10), from `engram_gate` (srt/layers/engram.py:942) called by
 #     `Engram.forward` (:1023), whenever the tensors are on CUDA or ROCm gfx950

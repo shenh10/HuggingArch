@@ -21,11 +21,14 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from backend.arch.ops import is_identity_source
 from backend.inference.framework_bindings import (
     AuditedAt,
+    SourceAnchor,
+    FrameworkPlacement,
     FrameworkBinding,
     FusionImplementation,
 )
-from backend.inference.parallel_config import ParallelConfig
+from backend.inference.parallel_config import DsaIndexerCache, ParallelConfig
 from backend.inference.pipeline import analyze
+from backend.inference.step_eval import evaluate_step
 
 
 
@@ -140,6 +143,48 @@ class TestIdentityEquivalence(unittest.TestCase):
 
     def test_identity_deepseek_v2_lite(self):
         self._check("deepseek-ai__DeepSeek-V2-Lite")
+
+
+class TestFrameworkPlacements(unittest.TestCase):
+    """A caller that already evaluated a step cannot hand the raw walk back.
+
+    Framework placements change the walk itself. `analyze` accepts a
+    pre-evaluated `step_eval` only when that step was evaluated under the
+    binding's placement; otherwise it fails closed rather than drawing one
+    walk and pricing another.
+    """
+
+    def test_a_raw_step_eval_under_a_placement_binding_is_refused(self):
+        resolved = _resolve("deepseek-ai__DeepSeek-V3.2")
+        parallel = ParallelConfig()
+        step = evaluate_step(
+            resolved, parallel, phase="decode", batch=1,
+            input_tokens=128, output_tokens=0,
+        )
+        binding = FrameworkBinding(
+            framework="testing",
+            audited_at=AuditedAt(tag="v0", commit="0" * 40),
+            placements=(
+                FrameworkPlacement(
+                    key="dsa_indexer_cache",
+                    value=DsaIndexerCache.REPLICATED.value,
+                    source_anchor=SourceAnchor.parse(
+                        "a (pkg/a.py:10)", "test"),
+                ),
+            ),
+        )
+        with self.assertRaisesRegex(ValueError, "step_eval.*placement"):
+            analyze(
+                resolved,
+                parallel=parallel,
+                framework_binding=binding,
+                step_eval=step,
+                batch_size=1,
+                avg_input_tokens=128,
+                avg_output_tokens=0,
+                breakdown=True,
+                gpu=None,
+            )
 
 
 class TestFlashAttentionSavingThroughPipeline(unittest.TestCase):
@@ -410,6 +455,9 @@ class TestPerOpTimingShape(unittest.TestCase):
             # placed) that `ring_factor` prices it by; None on every other
             # collective and every compute row.
             "comm_route_fanout",
+            # Which routed-MoE leg this exchange is (`dispatch` / `combine`);
+            # SBO hides only the combine leg, so the row must say which.
+            "comm_route_leg",
             "comm_reducer",
             # Each tensor's dtype beside its shape: one per `shape_in` input,
             # one per `shape_outs` port, and the streamed weights no input

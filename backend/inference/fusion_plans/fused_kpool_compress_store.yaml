@@ -17,7 +17,7 @@
 # in both frameworks (vLLM `_fused_indexer_k_norm`,
 # models/glm5next/common/attention.py:316).
 #
-# vLLM (audited at v0.32.0), `SparseAttnIndexerKpool`
+# vLLM (audited at v0.35.0), `SparseAttnIndexerKpool`
 # (models/glm5next/nvidia/sparse_indexer.py):
 #   prefill — `_kpool_compress_insert` (:54, call :221) →
 #     `kpool_compress_and_write_cache` (models/glm5next/nvidia/ops/
@@ -28,7 +28,7 @@
 #     (kpool_compress.py:626, call :533, one `_kpool_decode_update_batched_kernel`
 #     launch): stashes the token in the tail ring and, on the token that
 #     completes a pool, pools, quantises and writes it.
-# sglang (audited at v0.5.22), `IndexerKPool._compress_write`
+# sglang (audited at v1.0.0), `IndexerKPool._compress_write`
 # (srt/layers/attention/dsa/dsa_indexer_kpool.py:591):
 #   decode — `kpool_decode_update_index_cache` (:357 → srt/mem_cache/
 #     memory_pool.py:5359 → kpool_fp8_index.py:795, one

@@ -20,7 +20,7 @@
 # Kimi-K2/K3, Nemotron-3, GLM-4.5/5, Hy4), those group steps are pruned and
 # the router lands on this ungrouped kernel directly.
 #
-#   vLLM (audited at v0.32.0): `FusedTopKBiasRouter` (fused_moe/router/
+#   vLLM (audited at v0.35.0): `FusedTopKBiasRouter` (fused_moe/router/
 #     router_factory.py:229; a grouped request with one group and the
 #     bias present falls through to it, :176-215 — Hy3's `num_expert_group=1`,
 #     hy_v3.py:193-197) → `fused_topk_bias` (fused_topk_bias_router.py:146) →
@@ -28,7 +28,7 @@
 #     routed_scaling_factor)` (:229 → :56). One CUDA launch (csrc/
 #     moe/topk_softmax_kernels.cu, `moeTopK`: bias added in-register, the
 #     unbiased score gathered, renormalised and scaled in the same kernel).
-#   sglang (audited at v0.5.22): `select_experts` (srt/layers/moe/topk.py:2545)
+#   sglang (audited at v1.0.0): `select_experts` (srt/layers/moe/topk.py:2545)
 #     → ungrouped sigmoid: `biased_topk_jit_kernel_impl` (:2714, :1471) → the Triton
 #     router `moe_fused_gate` (kernels/ops/moe/moe_fused_gate.py:337; scoring
 #     :188-191, topk :261-278, renorm :294-299, scale :300); Hy3's one-group

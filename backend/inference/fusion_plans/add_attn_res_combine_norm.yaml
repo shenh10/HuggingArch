@@ -12,7 +12,7 @@
 # add), so it stays an exposed port: the kernel stores it back in place and
 # writes the normed row beside it.
 #
-# vLLM (audited at v0.32.0), Kimi-K3: `_post_attn_norm` hands the attention
+# vLLM (audited at v0.35.0), Kimi-K3: `_post_attn_norm` hands the attention
 # output to `attn_res` as the prefix's `delta` (models/kimi_k3/nvidia/
 # model.py:1050-1068), and the one launch adds it into the prefix and stores
 # the sum (`HAS_DELTA`, ops/attn_res.py:72-85), combines (:96-150) and

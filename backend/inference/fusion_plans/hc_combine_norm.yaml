@@ -11,7 +11,7 @@
 # `group_size: d_model`, owning its own gain).
 # Exposes the combined stream (`residual_add`) and the normed one.
 #
-# vLLM (v0.32.0): `hc_combine_norm` (models/qwen4_exp/nvidia/ops/hc.py:480,
+# vLLM (v0.35.0): `hc_combine_norm` (models/qwen4_exp/nvidia/ops/hc.py:480,
 #   kernel `_hc_combine_norm_kernel` :273; injection gate :322-324, residual
 #   add :327, norm :332-345), from hyperconnection.py:190
 #   (`combine_and_mix`), called for the MLP read after attention inside a
@@ -20,7 +20,7 @@
 #   cross-layer one is matched across the layer seam, the previous layer's
 #   members bound through the formal it hands on (`eval.fusion.Seams`).
 #   Qwen4Exp only.
-# sglang (v0.5.22): `hc_combine_apply_norm`
+# sglang (v1.0.0): `hc_combine_apply_norm`
 #   (kernels/ops/elementwise/hc_combine_decode.py:41, kernel
 #   `hc_combine_norm_decode_kernel`, jit/csrc/elementwise/
 #   hc_combine_decode.cuh:60), from GatedResidual.combine_and_normalize

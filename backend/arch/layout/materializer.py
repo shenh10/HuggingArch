@@ -35,9 +35,10 @@ from .materialize_comm import (
 )
 from .materialize_flow import _output_axes
 from .materialize_graph import validate_event_graph
-from .value import SUM
+from .value import DSA_TOPK, SUM
 from .materialize_rows import (
     dcp_trio,
+    dsa_topk_merge_row,
     endpoint_rows,
     exchange_row,
     gather_row,
@@ -756,6 +757,12 @@ class _Session:
                                  producer_port=port)
         if "all_gather_lse" in names:
             return dcp_trio(self, record)
+        if (len(record.collectives) == 1
+                and record.collectives[0][1] == "all_gather"
+                and record.arrived.value is not None
+                and record.arrived.value.reducer == DSA_TOPK):
+            world, _name = record.collectives[0]
+            return [dsa_topk_merge_row(self, record, world)]
         if len(record.collectives) != 1:
             raise ValueError(
                 f"{self._node(record.node).display_path}: multi-collective "

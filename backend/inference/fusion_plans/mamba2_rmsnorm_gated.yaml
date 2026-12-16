@@ -6,7 +6,7 @@
 # `norm`): gate_silu, gated, groups (view_split to n_ssm_groups), group_norm
 # (rmsnorm_unscaled), merged (view_merge), scaled (* weight).
 #
-# sglang (audited at v0.5.22): `Mixer2RMSNormGated.forward_cuda`
+# sglang (audited at v1.0.0): `Mixer2RMSNormGated.forward_cuda`
 #   (srt/layers/attention/mamba/mixer2_rms_norm_gated.py:120) runs one FLA
 #   Triton launch, `rms_norm_gated(..., group_size, norm_before_gate=False)`
 #   (kernels/ops/attention/fla/layernorm_gated.py:355, `_layer_norm_fwd` :390),
@@ -15,7 +15,7 @@
 #   `world_local: {world: tp_attention, dim: n_ssm_groups, divides: true}`). Called from
 #   srt/layers/attention/mamba/mamba.py:775, the MambaMixer2 Nemotron-H builds
 #   (srt/models/nemotron_h.py:484).
-# vLLM (audited at v0.32.0) runs the same kernel only when n_groups == 1
+# vLLM (audited at v0.35.0) runs the same kernel only when n_groups == 1
 #   (model_executor/layers/mamba/mamba_mixer2.py:181-182); a grouped norm goes
 #   to `forward_native`, separate torch ops that only Inductor's generic
 #   pointwise fusion may merge. vLLM does not bind this plan.

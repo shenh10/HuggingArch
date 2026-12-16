@@ -12,7 +12,7 @@
 # DECODE ONLY. Both frameworks run a decode step as one recurrent kernel
 # that reads the post-conv q|k|v, raw dt_raw and beta_raw, a_log and
 # dt_bias and the recurrent state, and writes o and the state:
-#   vLLM (audited at v0.32.0): `fused_recurrent_gated_delta_rule_packed_decode`
+#   vLLM (audited at v0.35.0): `fused_recurrent_gated_delta_rule_packed_decode`
 #     (third_party/flash_linear_attention/ops/fused_recurrent.py:343, kernel
 #     :256; loads :313-315, l2norm :317-319, gate + beta :322-329), called from
 #     model_executor/layers/mamba/gdn/qwen_gdn_linear_attn.py:1766
@@ -21,7 +21,7 @@
 #     envs.py:1230). A speculative / mixed batch runs
 #     `fused_sigmoid_gating_delta_rule_update(use_qk_l2norm_in_kernel=True)`
 #     (:1543, :1570, :1629), the same boundary.
-#   sglang (audited at v0.5.22): `fused_recurrent_gated_delta_rule_packed_decode`
+#   sglang (audited at v1.0.0): `fused_recurrent_gated_delta_rule_packed_decode`
 #     (kernels/ops/attention/fla/fused_recurrent.py:269, kernel :187), from
 #     srt/layers/attention/linear/gdn_backend.py:868 via
 #     kernels/gdn_triton.py:121 (`supports_packed_decode` = not CPU/NPU, :43);

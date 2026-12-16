@@ -11,7 +11,7 @@
 # The quantisation and the store are not nodes (the format is the precision
 # profile's; the cache write is the `index_key` entry on the concat).
 #
-# sglang (audited at v0.5.22): `fused_k_indexer_norm_rope_store`
+# sglang (audited at v1.0.0): `fused_k_indexer_norm_rope_store`
 #   (kernels/ops/attention/dsa/indexer_k.py:65: "LayerNorm + RoPE on leading
 #   dims + fp8 act-quant + paged index-k cache write, in one launch"), from
 #   `Indexer._fused_k_prepare_and_store` (srt/layers/attention/dsa/
@@ -21,7 +21,7 @@
 #   follows (:1031). Reached under the same `use_dsa_indexer_fusion` as the
 #   query kernel (`fused_indexer_q_rope_first_quant`, which states the
 #   condition), prefill and decode alike (:1073, :1119, :1740).
-# vLLM (audited at v0.32.0): not bound here — vLLM folds this chain into
+# vLLM (audited at v0.35.0): not bound here — vLLM folds this chain into
 #   `fused_dsa_qkv_norm_rope_indexer` with the two a-norms.
 
 fused_op: fused_indexer_k_norm_rope_store

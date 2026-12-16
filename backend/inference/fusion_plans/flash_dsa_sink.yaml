@@ -7,11 +7,11 @@
 #
 # One plan of its own rather than an optional input of `flash_dsa`, because
 # the two frameworks do not run it alike:
-#   vLLM (audited at v0.32.0): `HYV4FlashMLASparseImpl` passes `attn_sink`
+#   vLLM (audited at v0.35.0): `HYV4FlashMLASparseImpl` passes `attn_sink`
 #     into both kernels of the sparse backend — `flash_mla_with_kvcache`
 #     (FP8 KV, models/hy_v4/nvidia/flashmla_sparse.py:175-208) and
 #     `flash_mla_sparse_fwd` (BF16 KV, :217-275) — in prefill and decode.
-#   sglang (audited at v0.5.22): passes the sink to the sparse kernel in
+#   sglang (audited at v1.0.0): passes the sink to the sparse kernel in
 #     both phases (forward_mla.py:709-712 → dsa_backend.py:2115-2133,
 #     :2488-2501 → `_forward_flashmla_sparse` :2741, `flash_mla_sparse_fwd`
 #     :2799). A learnable sink forces BF16 KV and flashmla_sparse for prefill

@@ -12,10 +12,10 @@
 #     `sparse_attn_indexer.py`, sglang `dsa_indexer.py`; the bindings cite
 #     the lines).
 #   * unweighted — Qwen QSA: Σ_h ReLU(q_h·k), no head weights. The same MQA
-#     logits shape with w ≡ 1: sglang v0.5.22
+#     logits shape with w ≡ 1: sglang v1.0.0
 #     `srt/layers/attention/qsa/mqa.py:140-197` (TileLang prefill kernel:
 #     max(score, 0) at :189, `T.reduce_sum` over heads at :190, one fp32
-#     [rows, keys] store at :192) and `:225-303` (decode); vLLM v0.32.0
+#     [rows, keys] store at :192) and `:225-303` (decode); vLLM v0.35.0
 #     `models/qwen4_exp/nvidia/ops/qsa_indexer.py:111-220`
 #     (`_qsa_mqa_paged_prefill_kernel`, `tl.sum(tl.maximum(scores, 0.0),
 #     axis=2)` at :208) and `:19-108` (decode).

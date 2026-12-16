@@ -18,12 +18,13 @@ from backend.arch.eval.evaluator import Evaluator, Walk
 from backend.arch.eval.layer import Layer
 from backend.arch.eval.op_ref import OpRef
 from backend.arch.eval.scope import Carried
-from backend.arch.eval.transition import InputRequirements
+from backend.arch.eval.transition import InputRequirements, RedistributeSite
 from backend.arch.eval.values import Cost, Shape
 from tests.snapshots import shared_loader
 from backend.arch.axis_propagation import compute_shape_out
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.layout.groups import ProcessGroupFamily
+from backend.arch.layout import DSA_TOPK, ONLINE_ATTENTION
 from backend.arch.layout.layout import replicated, sharded
 from backend.arch.layout.materializer import materialize_comm_events
 from backend.arch.layout.physical import (
@@ -38,7 +39,9 @@ from backend.arch.layout.physical_cost import (
     physical_flops,
 )
 from backend.arch.layout.propagation import EdgeState, LayoutPropagation
-from backend.inference.parallel_config import ParallelConfig
+from backend.arch.layout.attention import AttentionForm, dsa_topk_mask
+from backend.inference.framework_bindings import get_binding
+from backend.inference.parallel_config import DsaIndexerCache, ParallelConfig
 from backend.inference.step_eval import evaluate_step
 
 
@@ -847,11 +850,18 @@ def test_dcp_dense_mla_kernel_and_collective_chains_are_closed():
     assert output.collective_in_shape == _ints(apply_shape.out)
 
 
-def test_dcp_dsa_without_sparse_position_ownership_fails_closed():
-    with pytest.raises(
-        NotImplementedError, match="no typed cache-owner workload contract"
-    ):
-        _ = evaluate_step(
+def test_dcp_dsa_cuts_the_selected_context_and_merges_online_attention():
+    """DSA's top-k does not make the cache a replicated side pool under DCP.
+
+    Both serving stacks hand the main kernel a rank-local view of a global
+    top-k row: vLLM merges local candidates into global ids and localizes
+    them in the backend; sglang remaps global ids through
+    ``remap_dcp_sparse_indices`` / ``localize_dcp_page_table``. The selected
+    positions therefore follow the cache shard, while the query heads are
+    gathered exactly as dense DCP gathers them.
+    """
+    def step(dcp: int):
+        return evaluate_step(
             _resolved("deepseek-ai__DeepSeek-V3.2.json"),
             ParallelConfig(
                 tp_attention=8,
@@ -859,12 +869,167 @@ def test_dcp_dsa_without_sparse_position_ownership_fails_closed():
                 tp_moe_expert=8,
                 ep_moe=2,
                 cp=2,
-                dcp=2,
+                dcp=dcp,
+                dsa_indexer_cache=DsaIndexerCache.SHARDED,
             ),
             phase="decode",
             batch=1,
             input_tokens=4096, output_tokens=0,
         ).analysis
+
+    one, split = step(1), step(2)
+    indexer = next(node for node in split.program.nodes()
+                   if node.op == "indexer_logits")
+    topk = next(node for node in split.program.nodes()
+                if node.op == "dsa_topk_mask")
+    score = next(node for node in split.program.nodes()
+                 if node.op == "dsa_attention_score")
+    softmax = next(node for node in split.program.nodes()
+                   if node.op == "dsa_softmax")
+    apply = next(node for node in split.program.nodes()
+                 if node.op == "dsa_attention_apply")
+    one_shapes = physical_kernel_shapes(one)
+    split_shapes = physical_kernel_shapes(split)
+    one_flops = physical_flops(one, one_shapes)
+    split_flops = physical_flops(split, split_shapes)
+
+    one_score = _ints(one_shapes.values[score.uid].out)
+    split_score = _ints(split_shapes.values[score.uid].out)
+    assert split_score[1] == 2 * one_score[1]
+    assert split_score[3] == one_score[3] // 2
+    # Gathered heads times local selected keys leaves one rank's sparse score
+    # work unchanged. The same law covers softmax and online attention apply.
+    for uid in (score.uid, softmax.uid, apply.uid):
+        assert split_flops.values[uid] == pytest.approx(
+            one_flops.values[uid], rel=1e-9)
+    # vLLM shards the indexer key cache with the main cache. A rank scans
+    # its local shard, then exchanges only local top-k candidates.
+    one_indexer = _ints(one_shapes.values[indexer.uid].out)
+    split_indexer = _ints(split_shapes.values[indexer.uid].out)
+    assert split_indexer[2] == one_indexer[2] // 2
+    assert split_flops.values[indexer.uid] == pytest.approx(
+        one_flops.values[indexer.uid] / 2, rel=1e-9)
+
+    split_state = split.states.values[apply.uid]
+    assert split_state.value is not None
+    assert split_state.value.reducer == ONLINE_ATTENTION
+    topk_record = next(
+        record for record in split.redistributes
+        if record.producer == topk.uid
+        and record.arrived.value is not None
+        and record.arrived.value.reducer == DSA_TOPK)
+    assert topk_record.site == RedistributeSite.EDGE
+    assert topk_record.required.value is None
+    assert topk_record.collectives == (("dcp", "all_gather"),)
+    events = materialize_comm_events(split)
+    merge = next(
+        event for event in events
+        if "dsa_dcp_topk_merge" in dict(event.meta))
+    assert merge.source.node_uid == topk.uid
+    assert len(merge.rewrites) == 1
+    assert merge.rewrites[0].node_uid == score.uid
+    assert merge.rewrites[0].input_index == 2
+    assert merge.payload_dtype_bytes == 8.0
+    topk_shape = _ints(split_shapes.values[topk.uid].out)
+    assert _ints(merge.payload_shape) == (
+        *topk_shape[:2], topk_shape[2] * 2, 2)
+    assert any(
+        event.world == "dcp" and event.op == "all_gather"
+        and event.report_anchor_uid == score.uid
+        for event in events)
+    assert any(
+        event.world == "dcp" and event.op == "all_gather"
+        and event.count_uid == topk.uid
+        and "dsa_dcp_topk_merge" in dict(event.meta)
+        for event in events)
+    assert any(
+        event.world == "dcp" and event.op == "all_gather"
+        and event.count_uid == apply.uid
+        and "lse_combine" in dict(event.meta)
+        for event in events)
+    assert any(
+        event.world == "dcp" and event.op == "reduce_scatter"
+        and event.count_uid == apply.uid
+        for event in events)
+
+
+def test_dsa_dcp_placement_follows_the_sglang_binding():
+    """The framework binding chooses the index-cache placement the walk runs.
+
+    The engine's chosen default is the sharded index cache. SGLang follows
+    the same candidate top-k merge as vLLM, regardless of model architecture.
+    """
+    parallel = get_binding("sglang").parallel_with_placements(
+        ParallelConfig(
+            tp_attention=8,
+            tp_dense_ffn=8,
+            tp_moe_expert=8,
+            ep_moe=2,
+            cp=2,
+            dcp=2,
+        ))
+    assert parallel.dsa_indexer_cache == DsaIndexerCache.SHARDED
+    base = ParallelConfig(
+        tp_attention=8,
+        tp_dense_ffn=8,
+        tp_moe_expert=8,
+        ep_moe=2,
+        cp=2,
+        dcp=1,
+    )
+    whole = evaluate_step(
+        _resolved("deepseek-ai__DeepSeek-V3.2.json"), base,
+        phase="decode", batch=1,
+        input_tokens=4096, output_tokens=0,
+    ).analysis
+    split = evaluate_step(
+        _resolved("deepseek-ai__DeepSeek-V3.2.json"), parallel,
+        phase="decode", batch=1,
+        input_tokens=4096, output_tokens=0,
+    ).analysis
+    indexer = next(node for node in split.program.nodes()
+                   if node.op == "indexer_logits")
+    topk = next(node for node in split.program.nodes()
+                if node.op == "dsa_topk_mask")
+    score = next(node for node in split.program.nodes()
+                 if node.op == "dsa_attention_score")
+    whole_shapes = physical_kernel_shapes(whole)
+    split_shapes = physical_kernel_shapes(split)
+    assert _ints(split_shapes.values[indexer.uid].out)[2] == _ints(
+        whole_shapes.values[indexer.uid].out)[2] // 2
+    assert split.states.values[topk.uid].value is not None
+    assert split.states.values[topk.uid].value.reducer == DSA_TOPK
+    split_score = _ints(split_shapes.values[score.uid].out)
+    whole_score = _ints(whole_shapes.values[score.uid].out)
+    assert split_score[1] == 2 * whole_score[1]
+    assert split_score[3] == whole_score[3] // 2
+    assert any(
+        "dsa_dcp_topk_merge" in dict(event.meta)
+        for event in materialize_comm_events(split))
+
+
+def test_sharded_dsa_placement_refuses_an_unexpected_topk_axis():
+    """A framework-owned placement is a contract, not a hint.
+
+    If the walk says the index cache is sharded but the top-k input's `s_kv`
+    axis is not that cache shard, the law refuses rather than silently
+    falling back to the replicated placement.
+    """
+    cache = ProcessGroupFamily("dcp", ((0, 1),))
+    state = EdgeState(
+        (replicated(cache.ranks()),
+         replicated(cache.ranks()),
+         replicated(cache.ranks())))
+    rule = SimpleNamespace(
+        sole=lambda node, states: (0, state),
+        attention=SimpleNamespace(
+            form=AttentionForm.CACHE_SHARD, cache=cache),
+        parallel=SimpleNamespace(
+            dsa_indexer_cache=DsaIndexerCache.SHARDED),
+    )
+    node = SimpleNamespace(display_path="probe.dsa_topk")
+    with pytest.raises(ValueError, match="requires the top-k input's s_kv"):
+        dsa_topk_mask(rule, node, [state], [(), (), ()])
 
 
 def test_dcp_sink_without_a_physical_side_flow_fails_closed():

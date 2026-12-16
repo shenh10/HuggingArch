@@ -30,7 +30,7 @@ from .materialize_comm import (
     RewriteTarget,
     flow_port,
 )
-from .value import ONLINE_ATTENTION, PLAIN_VALUE_REDUCERS
+from .value import DSA_TOPK, ONLINE_ATTENTION, PLAIN_VALUE_REDUCERS
 
 _LSE_BYTES = 4.0
 
@@ -320,6 +320,84 @@ def gather_row(mat: Any, record: Redistribute, world: str, *,
         family=derived_family,
         dedup_key=dedup_key,
         count=mat._value_count(record),
+        **_chained(source_event),
+    )
+
+
+def dsa_topk_merge_row(mat: Any, record: Redistribute, world: str, *,
+                       source_event: Optional[str] = None
+                       ) -> PhysicalCollective:
+    """Settle DSA's per-rank top-k candidates into one complete index row.
+
+    The visible edge is the index tensor; the collective buffer is the
+    framework's packed auxiliary payload, one `(fp32 score, int32 global id)`
+    pair per local candidate. Keeping that payload on the value side lets the
+    transfer table lower the merge without inventing a graph node or a second
+    shape system for the exchange.
+    """
+    value = record.arrived.value
+    if value is None or value.reducer != DSA_TOPK:
+        raise ValueError(
+            f"{mat._node(record.node).display_path}: DSA top-k merge "
+            f"arrived without a candidate Partial ({value!r})")
+    if record.required.value is not None:
+        raise ValueError(
+            f"{mat._node(record.node).display_path}: DSA top-k merge must "
+            "settle to a complete index row")
+    if tuple(record.collectives) != ((world, "all_gather"),):
+        raise ValueError(
+            f"{mat._node(record.node).display_path}: DSA top-k merge "
+            f"requires one all_gather, got {record.collectives!r}")
+    if record.site != RedistributeSite.EDGE:
+        raise ValueError(
+            f"{mat._node(record.node).display_path}: DSA top-k merge must "
+            f"settle on an edge, got {record.site!r}")
+
+    producer = record.producer if record.producer >= 0 else record.node
+    producer_node = mat._node(producer)
+    if producer_node.op != "dsa_topk_mask":
+        raise ValueError(
+            f"{producer_node.display_path}: DSA top-k merge producer is not "
+            f"`dsa_topk_mask` ({producer_node.op!r})")
+    port = flow_port(record.producer_port)
+    flow_in, flow_out = _flows(mat, record, producer, port)
+    if flow_in != flow_out:
+        raise ValueError(
+            f"{producer_node.display_path}: DSA top-k merge preserves the "
+            f"visible index row, got {flow_in!r} -> {flow_out!r}")
+    if not flow_in:
+        raise ValueError(
+            f"{producer_node.display_path}: DSA top-k merge has no index "
+            "extent to exchange")
+    local = [*flow_in, 2]
+    gathered = [*flow_in[:-1], flow_in[-1] * value.group.group_size, 2]
+    return mat._event(
+        record=record,
+        anchor_uid=producer,
+        op="all_gather",
+        group_size=value.group.group_size,
+        count_uid=producer,
+        world=world,
+        flow_in_shape=flow_in,
+        collective_in_shape=local,
+        collective_out_shape=gathered,
+        flow_out_shape=flow_out,
+        payload_shape=gathered,
+        payload_role=PayloadRole.AUXILIARY_STATISTIC,
+        payload_dtype_bytes=8.0,
+        meta=(("dsa_dcp_topk_merge", value.group.group_size),),
+        attribution_uid=producer,
+        dedup_key=(
+            producer,
+            port,
+            record.arrived,
+            record.required,
+            tuple(record.collectives),
+            world,
+            "dsa_dcp_topk_merge",
+        ),
+        count=mat._value_count(record),
+        family=value.group,
         **_chained(source_event),
     )
 

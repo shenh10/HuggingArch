@@ -12,11 +12,11 @@
 # Naive subgraph (`hc_combine`, the only child of the `hc_post` component):
 # two broadcasts, the multiply, the cross-mix and the add.
 #
-# vLLM (audited at v0.32.0) runs it as one TileLang launch,
+# vLLM (audited at v0.35.0) runs it as one TileLang launch,
 # `mhc_post_tilelang` (model_executor/kernels/mhc/tilelang.py, the
 # `mhc_fused_post_pre_tilelang` wrapper's first launch on its large-token
 # path, and the launch the model issues on its own at the stack exit and
-# before a pipeline cut). sglang (audited at v0.5.22) runs the same boundary,
+# before a pipeline cut). sglang (audited at v1.0.0) runs the same boundary,
 # `mhc_post_tilelang` (kernels/ops/layernorm/mhc.py).
 #
 # One of two or three launches: the kernel writes the new multi-copy residual

@@ -12,7 +12,7 @@
 # `concat_and_cache_mla` writing the cache), which is what a graph without
 # this plan bills.
 #
-# vLLM (audited at v0.32.0), Kimi-K3, decode: `_attention` absorbs q_nope
+# vLLM (audited at v0.35.0), Kimi-K3, decode: `_attention` absorbs q_nope
 # with one BMM, then `_decode_concat_cache` (models/kimi_k3/nvidia/mla.py
 # :696-707, :729-787) calls `fused_mla_decode_q_concat_kv_cache_insert`
 # (models/kimi_k3/nvidia/ops/fused_mla_key_concat_kv_cache.py:215), whose

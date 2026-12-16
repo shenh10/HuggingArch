@@ -11,7 +11,7 @@
 #   k_out = rope(k_pe)                                  # its own tensor, rotated whole
 #
 # One rotary launch over a view of q's tail and k_pe; q is never re-joined:
-#   vLLM (audited at v0.32.0): `MultiHeadLatentAttentionWrapper.forward`
+#   vLLM (audited at v0.35.0): `MultiHeadLatentAttentionWrapper.forward`
 #     (model_executor/layers/mla.py:227-230):
 #     `q[..., nope:], k_pe = self.rotary_emb(positions, q[..., nope:], k_pe)`
 #     — `forward_cuda` rotates the strided view in place
@@ -21,7 +21,7 @@
 #     Kimi-K2 (`DeepseekV2MLAAttention`, models/deepseek_v2.py:1000, wrapper
 #     built at :1215), LongCat (longcat_flash.py:269 → the same class) and
 #     Ling's MLA (bailing_moe_linear.py:208) all take this wrapper.
-#   sglang (audited at v0.5.22): `forward_normal_prepare`
+#   sglang (audited at v1.0.0): `forward_normal_prepare`
 #     (srt/models/deepseek_common/attention_forward_methods/forward_mha.py:223,
 #     :248-250): `_, q_pe = q.split(...)`, `q_pe, k_pe = self.rotary_emb(...)`
 #     in place (srt/layers/rotary_embedding/base.py:405), then

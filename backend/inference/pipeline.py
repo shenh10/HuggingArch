@@ -251,6 +251,17 @@ def analyze(
     1 for no speculative verify. The rows count the step's own tokens
     (`step_rows`).
     """
+    # Placements are framework facts that change the walk itself, so they are
+    # applied before a step is evaluated. A caller that already holds a step
+    # evaluated it under the binding that owns these placements.
+    if framework_binding is not None:
+        parallel = framework_binding.parallel_with_placements(parallel)
+        if step_eval is not None and step_eval.parallel != parallel:
+            raise ValueError(
+                "the supplied step_eval was evaluated under "
+                f"{step_eval.parallel!r}, not the framework placement "
+                f"{parallel!r}; apply the binding's placements before "
+                "evaluating the step")
     if step_eval is None:
         if avg_input_tokens is None or avg_output_tokens is None:
             raise TypeError(

@@ -120,6 +120,10 @@ export function linkableDeployment(
   if (!parallel) return false;
   return Object.entries(parallel).every(([k, v]) => {
     if (LINKABLE_AXES.includes(k)) return true;
+    // The engine's DSA index-cache default is the link's identity: the URL
+    // does not carry the placement, so a non-default value would open a
+    // different deployment under the clicked point's name.
+    if (k === "dsa_indexer_cache") return v === "sharded";
     // Nothing to say: an unset degree, an off flag, an empty table.
     if (v == null || v === 1 || v === 0 || v === false || v === "") return true;
     return typeof v === "object" && Object.keys(v as object).length === 0;

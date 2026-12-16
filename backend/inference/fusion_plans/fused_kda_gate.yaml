@@ -17,7 +17,7 @@
 # The q/k l2norms are not part of it: they stay two launches before the
 # chunk kernel in the framework below.
 #
-# PREFILL, sglang (audited at v0.5.22), CUDA: `kda_gate_chunk_cumsum`
+# PREFILL, sglang (audited at v1.0.0), CUDA: `kda_gate_chunk_cumsum`
 #   (kernels/ops/attention/fla/kda.py:1059, kernel
 #   `kda_gate_chunk_cumsum_vector_kernel` :947: bounded gate :1023-1029, beta
 #   sigmoid :1045-1054), called from `chunk_kda_fwd` (:1178) when `A_log` is
@@ -36,7 +36,7 @@
 #   already chunk-cumsummed, the form the chunk kernels read — and beta at
 #   fp32 (:1112), declared per port below.
 #
-# vLLM (audited at v0.32.0) is not bound. Its default KDA prefill on SM90 and
+# vLLM (audited at v0.35.0) is not bound. Its default KDA prefill on SM90 and
 # newer is FlashKDA for both classes (models/glm5next/common/kda.py:137-160;
 # models/kimi_k3/nvidia/kda.py:463-502): `torch.ops._flashkda_C.fwd`, built
 # from an external repository (cmake/external_projects/flashkda.cmake,

@@ -7,11 +7,11 @@
 #
 # A plan of its own, not a third `op_choices` member of `fused_qk_rope`,
 # because the frameworks run a different kernel for it:
-#   - vLLM (audited at v0.32.0) builds `MRotaryEmbedding` whenever the rope
+#   - vLLM (audited at v0.35.0) builds `MRotaryEmbedding` whenever the rope
 #     parameters carry `mrope_section` (layers/rotary_embedding/__init__.py:113-123);
 #     `forward_cuda` gathers cos/sin by the [3, T] positions and calls
 #     `triton_mrope(q, k, ...)` once (mrope.py:439-470, the call at :458).
-#   - sglang (audited at v0.5.22) runs `triton_mrope_fused` on q and k once
+#   - sglang (audited at v1.0.0) runs `triton_mrope_fused` on q and k once
 #     from `MRotaryEmbedding.forward_triton`
 #     (srt/layers/rotary_embedding/mrope.py:270-291), and the Qwen3-MoE
 #     attention that Qwen3-VL-MoE uses keeps it out of the fused qk-norm+rope

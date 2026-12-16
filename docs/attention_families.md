@@ -94,6 +94,11 @@ storage diverging from read:
 - **Read is capped** — a query attends to `Min(s_kv, n_topk_keys)` positions,
   not `s_kv`.
 
+Under decode context parallelism the read cap is applied after the engine's
+chosen placement. The default is the sharded index cache: every DSA model
+settles a `dsa_topk` candidate Partial with one candidate all-gather, and the
+main attention is the same partial online-attention merge as dense MLA DCP.
+
 So decode cost is regime-dependent versus dense: at long context the read cap
 dominates, at short context the sparsity does not yet bite. DSA composes onto a
 latent backbone (V3.2: MLA + indexer) or a dense one (GQA + indexer). GLM-5.2

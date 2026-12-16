@@ -43,11 +43,11 @@
 # second, and `ihc_pre_mix` the first — see that plan for the default-install
 # argument, the hpc single-kernel variant it rules out, and what the split-K
 # partials between the two cost.
-#   vLLM (audited at v0.32.0): `_ihc_pre_stage2`
+#   vLLM (audited at v0.35.0): `_ihc_pre_stage2`
 #     (models/hy_v4/nvidia/triton_ihc.py:78, launched :254) inside
 #     `triton_ihc_pre` (:199), from `HYV4HCPreLayer.forward`
 #     (models/hy_v4/nvidia/hc.py:115).
-#   sglang (audited at v0.5.22): `_hy4_ihc_pre_stage2`
+#   sglang (audited at v1.0.0): `_hy4_ihc_pre_stage2`
 #     (kernels/ops/layernorm/hy4_ihc.py:103, launched :273) inside
 #     `fused_hy4_ihc_pre` (:204), from `HYV4HCPreLayer.forward`
 #     (srt/models/hunyuan_v4.py:117).

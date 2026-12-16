@@ -5,14 +5,14 @@
 #
 #   y = scale_out(tanh(scale_in(logits)))
 #
-#   sglang (audited at v0.5.22): `LogitsProcessor` applies
+#   sglang (audited at v1.0.0): `LogitsProcessor` applies
 #     `fused_softcap(logits, final_logit_softcapping)` whenever the model sets
 #     it; on CUDA with fp16/bf16 logits (logits_processor.py:948-952) the soft-cap
 #     and the logits' fp32 upcast are one launch, `softcap_to_float32_logits`
 #     (kernels/ops/activation/softcap.py:145, kernel :72-102, CAST_TO_FP32; from
 #     `_copy_logits_to_buffer`, :1171); fp32 logits take the in-place
 #     `softcap_inplace_logits` (:141, logits_processor.py:960-962). The same in prefill and decode.
-#   vLLM (audited at v0.32.0): three eager ops in `LogitsProcessor.forward`
+#   vLLM (audited at v0.35.0): three eager ops in `LogitsProcessor.forward`
 #     (model_executor/layers/logits_processor.py:113-116: divide, tanh,
 #     multiply), on the full-vocabulary logits, for every gemma class
 #     (gemma2.py:343, gemma3.py:402, gemma4.py:1458, gemma4_mtp.py:492,

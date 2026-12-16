@@ -16,7 +16,7 @@
 # channel ranges, the same bytes as three. This is a launch count, not a
 # byte change.
 #
-# vLLM (audited at v0.32.0), Kimi-K3, decode: `KimiK3DeltaAttention` packs
+# vLLM (audited at v0.35.0), Kimi-K3, decode: `KimiK3DeltaAttention` packs
 # the three filters into one `conv1d` parameter of 3·projection_size rows
 # ("One packed parameter and cache let decode run a single conv update",
 # models/kimi_k3/nvidia/kda.py:668-675) and, on the plain decode path,
@@ -31,7 +31,7 @@
 # (models/glm5next/common/kda.py:563) and convolves the packed row in one
 # call in every phase (:607-649).
 #
-# sglang (audited at v0.5.22), both KDA models, both phases: the model keeps one
+# sglang (audited at v1.0.0), both KDA models, both phases: the model keeps one
 # packed `qkv_conv1d` (srt/models/kimi_k3.py:1773; GLM-5.3's
 # srt/models/glm5_next.py:544-554) and the KDA backend
 # convolves the packed row in one call — `causal_conv1d_update` at decode

@@ -7,7 +7,7 @@
 # gate of these models (an `ffn_*` role), so the bindings ask `roles:
 # [attention]`.
 #
-# sglang (v0.5.22): HY V4 calls `sigmoid_gate_mul` (kernels/ops/moe/
+# sglang (v1.0.0): HY V4 calls `sigmoid_gate_mul` (kernels/ops/moe/
 #   triton_sigmoid_gate_mul.py:38, kernel :22) from srt/models/hunyuan_v4.py:505
 #   (`_apply_attention_output_gate_fallback`) when the gate backend resolves to
 #   "triton" — off SM100 or without the optional `hpc` package
@@ -19,7 +19,7 @@
 #   :317-330) and qwen4_exp.py:1876-1879. Prefill and decode alike. Qwen3-Next
 #   runs torch sigmoid and mul (qwen3_next.py:806-815); qwen2_moe.py and
 #   qwen3_next.py call `sigmoid_gate_mul` on HIP only.
-# vLLM (v0.32.0): Qwen4Exp QSA decode — the split-K merge kernel gates the
+# vLLM (v0.35.0): Qwen4Exp QSA decode — the split-K merge kernel gates the
 #   merged output (models/qwen4_exp/nvidia/ops/qsa.py:237, gate :280-286; see
 #   `flash_dsa_gated` for why decode splits). HY V4 runs
 #   `attn_out * torch.sigmoid(gate_score)` as two eager ops
@@ -27,9 +27,9 @@
 #   VLLM_ENABLE_HPC_OPS=1; whether Inductor fuses them is the open
 #   generic-pointwise question (F10), so vLLM does not bind it there.
 # Kimi-K3's gated MLA (`mla_output_gate_attention`, g_act / o_gated):
-#   vLLM (v0.32.0) runs `_gate_sigmoid_mul`, a function compiled on its own
+#   vLLM (v0.35.0) runs `_gate_sigmoid_mul`, a function compiled on its own
 #   with Inductor (models/kimi_k3/nvidia/mla.py:117-120, called :623) —
-#   one generated launch; sglang (v0.5.22) the JIT `kimi_k3_mla_output_gate`
+#   one generated launch; sglang (v1.0.0) the JIT `kimi_k3_mla_output_gate`
 #   (kernels/ops/attention/mla_output_gate.py:48, from srt/models/kimi_k3.py
 #   :2290-2293). See the bindings for the phases billed.
 

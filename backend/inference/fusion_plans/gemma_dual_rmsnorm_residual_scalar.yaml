@@ -7,14 +7,14 @@
 #   h = rmsnorm(rmsnorm(mlp_out) + rmsnorm(moe_out))
 #   y = (h + residual) * layer_scalar
 #
-#   sglang (audited at v0.5.22): `Gemma4DecoderLayer._next_stream`
+#   sglang (audited at v1.0.0): `Gemma4DecoderLayer._next_stream`
 #     (srt/models/gemma4_causal.py:752-791) calls
 #     `gemma_dual_rmsnorm_residual_scalar` (kernels/ops/layernorm/gemma4_fused_ops.py:322)
 #     for a MoE layer with no per-layer input (PLE), on CUDA/XPU, for 2-D
 #     hidden states, and returns. The dense layer's tail is the 3-node
 #     `gemma_rmsnorm_residual_scalar`; this plan is larger and tried first.
 #     The same in prefill and decode.
-#   vLLM (audited at v0.32.0): separate ops — not bound.
+#   vLLM (audited at v0.35.0): separate ops — not bound.
 #
 # No corpus model has the MoE block yet; the plan is checked on a synthetic
 # graph (test_eval_fusion `test_gemma4_moe_tail_is_the_dual_kernel`).

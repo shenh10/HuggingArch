@@ -86,7 +86,11 @@ communication is over-billed by one all-gather. The same shape of gap applies
 wherever a framework's placement depends on its version or the GPU generation.
 
 **Fix.** Let the framework binding choose among placements that the spec
-declares. No such mechanism exists yet, and it must not be added per model.
+declares. The first such mechanism now exists for DSA DCP (`placements:
+dsa_indexer_cache`): the engine's chosen default is the sharded index cache
+and candidate merge, applied uniformly across DSA models. This is a deliberate
+modeling default, not a per-architecture audit of every framework path.
+Weight placement remains spec-level and is still the standing case above.
 
 ### 1.4 Uncached `step_kv` and sequence-parallel KV markers on a cut sequence axis are refused, not priced
 

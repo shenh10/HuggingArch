@@ -17,7 +17,8 @@ from .groups import ProcessGroupFamily, joint_components, orthogonal
 SUM = "sum"
 MAX = "max"
 ONLINE_ATTENTION = "online_attention"
-PENDING_MERGE_KINDS = (SUM, MAX, ONLINE_ATTENTION)
+DSA_TOPK = "dsa_topk"
+PENDING_MERGE_KINDS = (SUM, MAX, ONLINE_ATTENTION, DSA_TOPK)
 
 #: Payload names per pending-merge kind — communication is priced on the
 #: schema, not on the visible output shape. The (running max, normalizer)
@@ -29,6 +30,7 @@ PAYLOAD_SCHEMAS = {
     SUM: ("value",),
     MAX: ("value",),
     ONLINE_ATTENTION: ("running_max", "normalizer", "weighted_value"),
+    DSA_TOPK: ("score", "index"),
 }
 
 #: The reducers whose payload IS the output buffer, so one reducing

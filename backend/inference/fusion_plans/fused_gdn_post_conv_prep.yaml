@@ -17,7 +17,7 @@
 # apart. The v chain needs none: it is the third slice of the same `qkv`,
 # the only one without an l2norm after it.
 #
-# PREFILL, vLLM (audited at v0.32.0), CUDA: `fused_post_conv_prep`
+# PREFILL, vLLM (audited at v0.35.0), CUDA: `fused_post_conv_prep`
 #   (third_party/flash_linear_attention/ops/fused_gdn_prefill_post_conv.py:152,
 #   one launch of `_fused_post_conv_kernel` :20 over a grid of q/k heads and
 #   v heads :214-246; output allocation :199-203), called from
@@ -30,7 +30,7 @@
 #   fused path (`_forward_core_fused_norm`, :1945) reaches the same
 #   `_forward_core` whenever prefill tokens are present (:1962-1980).
 #
-# sglang (audited at v0.5.22) runs only the gate chain as one launch on a
+# sglang (audited at v1.0.0) runs only the gate chain as one launch on a
 # prompt (`fused_gdn_gating.yaml`); its l2norms stay inside
 # `chunk_gated_delta_rule`. Decode in both frameworks is
 # `fused_recurrent_gated_delta_rule`, which reads the conv output itself.

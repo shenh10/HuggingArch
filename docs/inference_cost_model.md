@@ -454,8 +454,8 @@ recorded in `docs/known_limitations.md` §3.2.
 
 ### A launch across the seam between two layers
 
-vLLM (v0.32.0, `models/llama.py:313-330`, `models/deepseek_v2.py:1367-1371`)
-and sglang (v0.5.22, `layer_boundary/residual/add_norm.py:259-270`) never
+vLLM (v0.35.0, `models/llama.py:313-330`, `models/deepseek_v2.py:1367-1371`)
+and sglang (v1.0.0, `layer_boundary/residual/add_norm.py:259-270`) never
 finish a layer with its residual add. A layer returns `(hidden, residual)`,
 and the next layer's input norm adds them in the same launch
 (`fused_add_rmsnorm`, with its quantised output when a quantised GEMM reads

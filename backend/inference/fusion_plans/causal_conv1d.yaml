@@ -10,14 +10,14 @@
 # writes the activated output, the state update included: the
 # `causal_conv1d_fn` (prefill, varlen) / `causal_conv1d_update` (decode)
 # pair called with `activation="silu"`.
-#   vLLM (audited at v0.32.0): model_executor/layers/mamba/ops/causal_conv1d.py
+#   vLLM (audited at v0.35.0): model_executor/layers/mamba/ops/causal_conv1d.py
 #     :481 / :1096, from qwen_gdn_linear_attn.py:1451 / :1756,
 #     kimi_k3/nvidia/kda.py:1171 / :1325, glm5next/common/kda.py:625 / :642,
 #     mamba_mixer2.py:822 / :939. Qwen PLE's dilated conv runs in
 #     `ple_conv` (qwen4_exp/common/ops/ple.py:575), which applies the SiLU in
 #     the same launch too (:440) — and also, outside sequence parallelism, the residual add after it, which
 #     this pattern leaves outside.
-#   sglang (audited at v0.5.22): srt/layers/attention/linear/gdn_backend.py
+#   sglang (audited at v1.0.0): srt/layers/attention/linear/gdn_backend.py
 #     :930 / :856, kda_backend.py:1011 / :935 (the same kernels). Its Qwen PLE
 #     conv is `F.conv1d` then `F.silu`, two launches
 #     (srt/models/qwen4_exp.py:1136, :1151): the causal-conv kernel takes no

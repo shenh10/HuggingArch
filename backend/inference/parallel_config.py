@@ -6,8 +6,9 @@ its output.
 """
 from backend.arch.layout.parallel_config import (
     CpScheme,
+    DsaIndexerCache,
     ParallelConfig,
     ParallelStep,
 )
 
-__all__ = ["CpScheme", "ParallelConfig", "ParallelStep"]
+__all__ = ["CpScheme", "DsaIndexerCache", "ParallelConfig", "ParallelStep"]

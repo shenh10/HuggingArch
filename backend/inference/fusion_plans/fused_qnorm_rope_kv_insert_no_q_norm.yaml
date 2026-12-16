@@ -24,7 +24,7 @@
 # member was bound is not one of them. Two spans, two cells, two names —
 # as `gelu_and_mul` sits beside `silu_and_mul`.
 #
-# vLLM (audited at v0.32.0) runs it as one launch per layer, prefill and
+# vLLM (audited at v0.35.0) runs it as one launch per layer, prefill and
 # decode alike, BELOW compute capability 10.0: `DeepseekV4Attention._fused_qnorm_rope_kv_insert`
 # (vllm/models/deepseek_v41/attention.py:1011, called from
 # `project_query_and_cache_kv` :856-860) dispatches, by the SWA cache's dtype,
@@ -43,7 +43,7 @@
 # :345, :449). There this plan's boundary does not exist, and the vLLM
 # binding leaves it unbound (`below_compute_capability: "10.0"`).
 #
-# sglang (audited at v0.5.22) is two launches here on CUDA, as for V4: the query's
+# sglang (audited at v1.0.0) is two launches here on CUDA, as for V4: the query's
 # rope (`fused_q_norm_rope(..., eps=None)` into q_out, else `fused_rope_inplace`,
 # srt/models/deepseek_v4.py:1389-1409) and the latent's norm + rope + store
 # (`fused_norm_rope`, :1420-1462); it does not bind this. (ROCm gfx950 ropes q inside that store, amd/deepseek_v4_hip.py:79-118, deepseek_v4.py:2122-2129.)

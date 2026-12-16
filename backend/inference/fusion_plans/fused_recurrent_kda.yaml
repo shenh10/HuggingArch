@@ -23,7 +23,7 @@
 #
 # GLM-5.3-Flash (`Glm5Next*`) and Kimi-K3 (`KimiK3*`, where its whole-mixer
 # decode kernel `fused_kda_decode` does not run):
-#   vLLM (v0.32.0):
+#   vLLM (v0.35.0):
 #     GLM decode: wrapper `fused_recurrent_kda`
 #       (models/glm5next/nvidia/ops/third_party/kda/kernels.py:148, through
 #       `fused_recurrent_kda_fwd` :36) over the kernel
@@ -39,7 +39,7 @@
 #       kernel :487: l2norm :550-551, dt_bias + bounded gate :556-560, beta
 #       sigmoid :571), from models/kimi_k3/nvidia/kda.py:1338-1356.
 #     Prefill (SM90+): FlashKDA `torch.ops._flashkda_C.fwd` for both classes.
-#   sglang (v0.5.22): `fused_sigmoid_gating_delta_rule_update(is_kda=True,
+#   sglang (v1.0.0): `fused_sigmoid_gating_delta_rule_update(is_kda=True,
 #     lower_bound, use_qk_l2norm_in_kernel=True)`
 #     (kernels/ops/attention/fla/fused_sigmoid_gating_recurrent.py, gate
 #     :331-355 (bounded :332-334), beta :361) via srt/layers/attention/linear/kernels/

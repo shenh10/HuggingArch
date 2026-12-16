@@ -55,14 +55,17 @@ a tie. A binding's `when:` is a mapping over the closed
 keys above that the deployment and the graph decide; it says whether the
 framework runs its kernel for that step.
 
-A binding says nothing about communication: no pipeline wire, no payload a
-cut hands on, no pipeline support, and no collective algorithm. Framework
-source is a reference for an implementation, a fusion pattern and a
-measured kernel's identity — nothing else — so a pipeline crossing is
-priced the same under every framework, from the graph's dataflow, and a
-standalone collective as its envelope over the algorithms the card's fabric
-runs (`comm_cost.Envelope`). A communication fusion (an all-reduce folded
-into a norm or a GEMM) is a launch, and is bound like any other.
+A binding owns no communication algorithm or price: no pipeline wire, no
+payload a cut hands on, no pipeline support, and no collective algorithm.
+It may declare a *placement* the walk can express (`placements`), such as
+which side of DSA's DCP index-cache split the engine chooses; the walk derives
+the communication from that placement. Framework source is a reference for an
+implementation, a fusion pattern, a placement and a measured kernel's
+identity — nothing else — so a pipeline crossing is priced the same under
+every framework, from the graph's dataflow, and a standalone collective as
+its envelope over the algorithms the card's fabric runs
+(`comm_cost.Envelope`). A communication fusion (an all-reduce folded into a
+norm or a GEMM) is a launch, and is bound like any other.
 """
 from __future__ import annotations
 
@@ -86,6 +89,8 @@ from backend.arch.dims import PHASES, capabilities_of, world_by_label
 from backend.arch.dtypes import UnknownDtype, canonical
 from backend.arch.eval.domain import CardVocabulary
 from backend.arch.eval.fusion import CROSSES, GraphCondition
+from backend.arch.layout.parallel_config import (
+    DsaIndexerCache, ParallelConfig)
 from backend.arch.quant_schemes import QUANT_SCHEMES
 from backend.inference.fusion_plans import FUSION_SCHEMES
 from backend.inference import gpu_specs
@@ -94,6 +99,12 @@ from backend.inference.op_signatures import op_bindings
 
 
 _logger = logging.getLogger(__name__)
+
+
+#: Placement keys a binding may own. A new key must also be read by
+# `FrameworkBinding.parallel_with_placements`, or it would be a declaration the
+# walk cannot answer.
+PLACEMENT_KEYS = frozenset({"dsa_indexer_cache"})
 
 
 def match_order(op_name: str) -> Tuple[int, int, str]:
@@ -1120,6 +1131,24 @@ class FusionImplementation:
 
 
 @dataclass(frozen=True)
+class FrameworkPlacement:
+    """One framework-owned choice between placements the walk can express.
+
+    This is deliberately not a collective algorithm or a comm-cost fact. It
+    answers which side of a typed layout transition the framework owns; the
+    layout walk still derives the resulting communication from `EdgeState`.
+    DSA's index-K cache under DCP is the first case: the engine's chosen
+    default is the sharded candidate-merge path.
+    """
+
+    key: str
+    value: str
+    source_anchor: SourceAnchor
+
+    KEYS = frozenset({"key", "value", "source_anchor"})
+
+
+@dataclass(frozen=True)
 class KernelDispatch:
     """One serving framework's audited choice of a provider implementation.
 
@@ -1396,6 +1425,10 @@ class FrameworkBinding:
     #: order. Conditions here select AFTER precision/key derivation; they never
     #: restate weight dtype, quant scheme, activation format, or MMA dtype.
     kernel_dispatches: Tuple[KernelDispatch, ...] = ()
+    #: Framework-owned layout placements, in file order. Unlike a kernel
+    #: dispatch, these are answered BEFORE the walk: they choose a placement
+    # the graph can express, and the walk derives any communication from it.
+    placements: Tuple[FrameworkPlacement, ...] = ()
     #: The devices this framework runs on at all (`gpu_specs.csv`
     #: `device`): `cuda` for vLLM, sglang and DeepInfer, `npu` for
     #: vLLM-Ascend. It is the framework's fact, so the framework's file
@@ -1427,7 +1460,35 @@ class FrameworkBinding:
                       "kv_block_size", "ssm_chunk_size",
                       "hc_sinkhorn_iters",
                       "precision_launches", "edge_dtypes",
-                      "kernel_dispatches", "architecture_served_as"})
+                      "kernel_dispatches", "placements",
+                      "architecture_served_as"})
+
+    def placement(self, key: str) -> Optional[FrameworkPlacement]:
+        """The framework's one declaration for `key`, if it has one."""
+        found = [entry for entry in self.placements if entry.key == key]
+        if len(found) > 1:
+            raise ValueError(
+                f"{self.framework} declares {len(found)} {key!r} placements; "
+                "one framework owns one placement")
+        return found[0] if found else None
+
+    def parallel_with_placements(self, parallel: ParallelConfig
+                                 ) -> ParallelConfig:
+        """`parallel` with this framework's DSA DCP placement applied.
+
+        The caller applies this before walking; the binding never reaches into
+        the walk or prices a collective itself.
+        """
+        entry = self.placement("dsa_indexer_cache")
+        if entry is None:
+            return parallel
+        try:
+            value = DsaIndexerCache(entry.value)
+        except ValueError as e:
+            raise ValueError(
+                f"{self.framework} declares unsupported "
+                f"dsa_indexer_cache placement {entry.value!r}") from e
+        return replace(parallel, dsa_indexer_cache=value)
 
     def edge_dtypes_for(self, program: Any, analysis: Any, answers: Any
                         ) -> Tuple[Tuple[Tuple[str, ...], str], ...]:
@@ -1815,8 +1876,62 @@ _KERNEL_DISPATCH_WHEN = (frozenset(DispatchCondition.CARD_KEYS)
                          | frozenset(GraphCondition.PROGRAM_FIELDS))
 
 
+def _placements(raw: Any, fname: str) -> Tuple[FrameworkPlacement, ...]:
+    """Load a binding's framework-owned layout placements.
+
+    A placement is a list, not a mapping, so one key can later carry more than
+    one audited alternative if the engine needs it. Today each key has exactly
+    one declaration.
+    """
+    if raw is None:
+        return ()
+    if not isinstance(raw, list) or not raw:
+        raise ValueError(
+            f"framework_bindings/{fname}: `placements` is a non-empty list "
+            f"of `{{key, value, source_anchor}}`; got "
+            f"{raw!r}")
+    out: list = []
+    seen: set = set()
+    for index, entry in enumerate(raw):
+        where = f"framework_bindings/{fname}: placements[{index}]"
+        if (not isinstance(entry, dict)
+                or not {"key", "value", "source_anchor"} <= set(entry)
+                or set(entry) - FrameworkPlacement.KEYS):
+            raise ValueError(
+                f"{where}: a placement is `key`, `value`, and "
+                "`source_anchor`; got {entry!r}")
+        key = entry.get("key")
+        if not isinstance(key, str) or key not in PLACEMENT_KEYS:
+            raise ValueError(
+                f"{where}: unknown placement key; the walk answers "
+                f"{sorted(PLACEMENT_KEYS)}")
+        value = entry.get("value")
+        if not isinstance(value, str) or not value:
+            raise ValueError(
+                f"{where}: `value` is a non-empty string; got {value!r}")
+        try:
+            DsaIndexerCache(value)
+        except ValueError as e:
+            raise ValueError(
+                f"{where}: unknown {key!r} placement {value!r}; known "
+                f"values are "
+                f"{[item.value for item in DsaIndexerCache]}") from e
+        if key in seen:
+            raise ValueError(
+                f"{where}: duplicate placement key {key!r}; one framework "
+                "owns one placement")
+        seen.add(key)
+        out.append(FrameworkPlacement(
+            key=key,
+            value=value,
+            source_anchor=SourceAnchor.parse(
+                entry["source_anchor"], where),
+        ))
+    return tuple(out)
+
+
 def _kernel_dispatches(raw: Any, fname: str,
-                       known_fused_ops: set) -> Tuple[KernelDispatch, ...]:
+                        known_fused_ops: set) -> Tuple[KernelDispatch, ...]:
     """Load a binding's audited provider dispatches, checked at load time."""
     if raw is None:
         return ()
@@ -2359,6 +2474,7 @@ def _load_framework_bindings_dir(
         edge_dtypes = _edge_dtypes(data.get("edge_dtypes") or {}, fname)
         kernel_dispatches = _kernel_dispatches(
             data.get("kernel_dispatches"), fname, known_fused_ops)
+        placements = _placements(data.get("placements"), fname)
         binding = FrameworkBinding(
             framework=framework,
             architecture_served_as=tuple(sorted(served_as.items())),
@@ -2370,6 +2486,7 @@ def _load_framework_bindings_dir(
             precision_launches=precision_launches,
             edge_dtypes=edge_dtypes,
             kernel_dispatches=kernel_dispatches,
+            placements=placements,
             devices=devices,
         )
         # The one place a condition's architecture lists are read through

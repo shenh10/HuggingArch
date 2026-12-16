@@ -8,7 +8,8 @@ from .layout import (AxisLayout, Replicated, Block, Segmented, Product,
                      slice_axis, TensorLayout, tensor_layout,
                      is_uniform_surjection)
 from .value import (Complete, Partial, UnknownValue, ValueProvenance, COMPLETE,
-                    SUM, MAX, ONLINE_ATTENTION, PENDING_MERGE_KINDS, PAYLOAD_SCHEMAS,
+                    SUM, MAX, ONLINE_ATTENTION, DSA_TOPK,
+                    PENDING_MERGE_KINDS, PAYLOAD_SCHEMAS,
                     join_orthogonal_partials)
 from .comm_volume import RouteFanout
 from .workload import ExpectedRoutedLoad
@@ -32,6 +33,7 @@ __all__ = [
                      "CATEGORIES",
                      "COMPLETE",
                      "CONSTANT",
+                     "DSA_TOPK",
                      "GEOMETRY_COUPLES",
                      "GEOMETRY_OPS",
                      "GEOMETRY_POSITIONS",

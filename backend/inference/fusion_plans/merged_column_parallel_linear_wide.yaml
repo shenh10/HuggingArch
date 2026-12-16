@@ -14,7 +14,7 @@
 # one module, so this plan is bound per architecture, where the model's
 # source shows the merge.
 #
-# vLLM (audited at v0.32.0), both KDA classes, both phases: GLM-5.3's
+# vLLM (audited at v0.35.0), both KDA classes, both phases: GLM-5.3's
 # `in_proj_qkvbfg_a` over q | k | v | b | f_a | g_a ("6→1 launches",
 # models/glm5next/common/kda.py:236-254, run once :460) and Kimi-K3's
 # `in_proj_qkvgfab` over q | k | v | g | f_a | b

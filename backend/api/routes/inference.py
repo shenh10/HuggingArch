@@ -1105,9 +1105,10 @@ def _compute_graph(
     # profile and the server options set here, the card (its device,
     # compute capability, peaks) as `analyze`'s `gpu=` below.
     try:
+        program = Program.of(resolved)
         binding = binding.deployed(deployment_from_query(
             framework_options,
-            ResolvedPrecision(precision, Program.of(resolved)).model_dtype))
+            ResolvedPrecision(precision, program).model_dtype))
     except ValueError as e:
         raise HTTPException(status_code=422, detail=str(e)) from e
 
@@ -1123,7 +1124,8 @@ def _compute_graph(
         "dp_replicas": dp_replicas,
         "sequence_parallel": sequence_parallel,
         "cp_scheme": cp_scheme,
-    }).for_program(Program.of(resolved))
+    }).for_program(program)
+    parallel = binding.parallel_with_placements(parallel)
     parallel_errs = parallel.validate()
     if parallel_errs:
         raise HTTPException(status_code=400, detail="; ".join(parallel_errs))
@@ -1148,7 +1150,6 @@ def _compute_graph(
         # autoregressive decode, which runs no draft forward — the estimate
         # refuses the same request, and a graph drawn for it would be a
         # picture of a forward no step runs.
-        program = Program.of(resolved)
         reason = SpeculativeDraft.refusal(
             program, draft_tokens=speculative_draft_tokens)
         if reason is not None:

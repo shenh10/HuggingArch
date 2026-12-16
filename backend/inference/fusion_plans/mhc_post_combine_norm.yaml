@@ -13,7 +13,7 @@
 #   residual' = post ⊙ sublayer + comb ⊗ residual        # [T, hc, d]
 #   y         = rmsnorm(Σ_c pre_c · residual'_c)         # [T, d]
 #
-# sglang (audited at v0.5.22) fuses the pair on Blackwell:
+# sglang (audited at v1.0.0) fuses the pair on Blackwell:
 # `mhc_post_combine_norm_prefill` (kernels/ops/layernorm/
 # mhc_post_combine_norm_prefill.py:33, the JIT kernel
 # `MhcPostCombineNormPrefill<128>::run`), taken by `_post_fusion`

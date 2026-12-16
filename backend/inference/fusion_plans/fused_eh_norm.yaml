@@ -7,7 +7,7 @@
 #
 # The concat's operand order tells the two norms apart.
 #
-# vLLM (audited at v0.32.0): `fused_eh_norm`, one Triton launch writing the
+# vLLM (audited at v0.35.0): `fused_eh_norm`, one Triton launch writing the
 # [N, 2H] row (models/deepseek_v32/common/kernels.py:1150, kernel :1116),
 # from the DeepSeek-V3.2 / GLM-5 MTP when its embedding is vocabulary-parallel
 # (models/deepseek_v32/nvidia/mtp.py:127, the gather a launch before it, :233),
@@ -29,7 +29,7 @@
 # plain (norm) weights cannot be priced without changing that law.
 # Descoped by the user's decision on 2026-10-19: the gap stays as stated.
 #
-# sglang (audited at v0.5.22): `fused_eh_norm`
+# sglang (audited at v1.0.0): `fused_eh_norm`
 # (kernels/ops/layernorm/fused_eh_norm.py:33, one JIT launch), from
 # `DeepseekModelNextN.forward` (srt/models/deepseek_nextn.py:203) on CUDA,
 # fp16 / bf16, hidden size a multiple of 256 in (256, 8192] (:18 — every

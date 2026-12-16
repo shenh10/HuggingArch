@@ -18,7 +18,7 @@
 # keep it off the indexer key (`rope_emb`) and off the main query (nope
 # first).
 #
-# sglang (audited at v0.5.22): `fused_q_indexer_rope_first_quant`
+# sglang (audited at v1.0.0): `fused_q_indexer_rope_first_quant`
 #   (kernels/ops/attention/dsv4/elementwise.py:249, "Indexer Q: RoPE on the
 #   leading dims + fp8 act-quant"), from `Indexer._fused_q_prepare_and_store`
 #   (srt/layers/attention/dsa/dsa_indexer.py:1047, launch :1084 / :1111),
@@ -31,7 +31,7 @@
 #   binding asks `n_indexer_rope_interleave` (GLM-5.x: 1; DeepSeek-V3.2: 0, so
 #   sglang runs the rotation and the quant apart there). Attention CP is not
 #   assumed.
-# vLLM (audited at v0.32.0): not bound — its DSA query preparation is a
+# vLLM (audited at v0.35.0): not bound — its DSA query preparation is a
 #   larger launch (`fused_q`, which also ropes the main q_pe), the plan
 #   `fused_dsa_q_rope_quant`.
 

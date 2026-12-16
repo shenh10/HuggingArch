@@ -18,7 +18,7 @@
 #     Qwen3-VL-MoE / GLM-4.5 attention, between the QKV projection and the
 #     rotation.
 #
-# vLLM (audited at v0.32.0) runs both as one Triton launch that reads each
+# vLLM (audited at v0.35.0) runs both as one Triton launch that reads each
 # input once and writes each output once
 # (vllm/models/common/ops/fused_qk_rmsnorm.py:195, `FusedQKVRMSNormKernel`),
 # on every token in prefill and decode alike, from these call sites:
@@ -39,7 +39,7 @@
 # shapes are the same); the binding asks the model class, vLLM's own
 # dispatch key.
 #
-# sglang (audited at v0.5.22) runs the per-head pair as one in-place JIT
+# sglang (audited at v1.0.0) runs the per-head pair as one in-place JIT
 # launch, `fused_inplace_qknorm` (kernels/ops/layernorm/norm.py:114), from the
 # shared `apply_qk_norm` (srt/models/utils.py:514-530) that the Qwen3,
 # Qwen3-MoE (and so Qwen3-VL-MoE) and GLM-4-MoE attentions call, prefill and

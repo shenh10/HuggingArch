@@ -45,7 +45,7 @@
 # scores every cached position so the storage stays s_kv-full.
 #
 # Production binding (verified against local source checkouts —
-# vLLM v0.32.0 and sglang v0.5.22):
+# vLLM v0.35.0 and sglang v1.0.0):
 #   • vLLM: `FlashMLASparseImpl.forward*` at
 #     `vllm/v1/attention/backends/mla/flashmla_sparse.py` dispatches
 #     `flash_mla_sparse_fwd` (line 1384, BF16 KV) and

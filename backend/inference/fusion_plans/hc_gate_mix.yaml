@@ -7,11 +7,11 @@
 # (sigmoid), *_gated (mul with hc_norm), *_gated_view (view_split),
 # *_lane_sum (sum_reduce over copies), *_lane (scale_const, / hc).
 #
-# vLLM (v0.32.0): `hc_gate_mix` (models/qwen4_exp/nvidia/ops/hc.py:465,
+# vLLM (v0.35.0): `hc_gate_mix` (models/qwen4_exp/nvidia/ops/hc.py:465,
 #   kernel `_hc_gate_mix_kernel` :126; sigmoid * x accumulated over streams
 #   :152-155, `/= HC` :156), from hyperconnection.py:173 / :201, both
 #   phases; Qwen4Exp only.
-# sglang (v0.5.22): NOT bound — the gated mean is fused into the read's
+# sglang (v1.0.0): NOT bound — the gated mean is fused into the read's
 #   mix launches there (`fused_hc_mix`, kernels/ops/gemm/hc_mix.py:182;
 #   the SM100 split-K `hc_mix`, kernels/ops/elementwise/hc_mix.py:72;
 #   else torch.compile), so no launch exists at this boundary (the audit

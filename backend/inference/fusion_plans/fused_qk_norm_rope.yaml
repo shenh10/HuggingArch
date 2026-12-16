@@ -14,7 +14,7 @@
 # the attention's query operand, k_rope to the key's.
 #
 # sglang ships ONE CUDA kernel for the whole chain when
-# `enable_fused_qk_norm_rope=True`. vLLM (audited at v0.32.0) has the kernel
+# `enable_fused_qk_norm_rope=True`. vLLM (audited at v0.35.0) has the kernel
 # too (`torch.ops._C.fused_qk_norm_rope`, csrc/fused_qknorm_rope_kernel.cu)
 # and an Inductor pass that rewrites exactly this chain
 # (vllm/compilation/passes/fusion/qk_norm_rope_fusion.py:196), but the pass is

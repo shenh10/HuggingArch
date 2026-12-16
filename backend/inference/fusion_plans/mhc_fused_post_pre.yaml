@@ -9,10 +9,10 @@
 #   residual_add = post ⊙ sublayer_out + comb ⊗ residual
 #   mixes        = mix_weight @ rms_unscaled(flatten(residual_add))
 #
-# vLLM (audited at v0.32.0): `mhc_fused_tilelang`, the first of the two
+# vLLM (audited at v0.35.0): `mhc_fused_tilelang`, the first of the two
 # launches `mhc_fused_post_pre_tilelang` makes on its small-token path
 # (model_executor/kernels/mhc/tilelang.py, config
-# `mhc_fused_post_pre_split_config`). sglang (audited at v0.5.22):
+# `mhc_fused_post_pre_split_config`). sglang (audited at v1.0.0):
 # `mhc_fused_post_pre_fma_tilelang`, the first of two in
 # `mhc_fused_post_pre` (kernels/ops/layernorm/mhc.py).
 #

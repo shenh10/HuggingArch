@@ -247,10 +247,19 @@ checks it on DeepSeek-V3, V3.2 and V4-Pro at `cp = 8`.
   follows the Ulysses or pcp pattern (layersplit uses pcp geometry and
   folds stored layers).
 
+  **DSA's indexer placement follows the chosen default.** A sparse row's
+  top-k is global, but the keys it names are owned rank-by-rank. The engine
+  models every DSA model with the sharded index cache: each rank scans its
+  local shard, emits a `dsa_topk` candidate Partial, and settles it with one
+  candidate all-gather before the score's complete-index requirement. The
+  walk then projects the main score/softmax to the cache shard, gathers query
+  heads as dense DCP does, and finishes with the online-attention LSE/output
+  exchange.
+
   **Prefill CP is priced as the balanced split.** vLLM (DualChunkSwap,
-  `vllm/v1/worker/gpu/pcp_manager.py:226,248-266`, v0.32.0) and sglang
+  `vllm/v1/worker/gpu/pcp_manager.py:226,248-266`, v0.35.0) and sglang
   (`--cp-strategy zigzag`, `python/sglang/srt/layers/cp/zigzag.py:17-29`,
-  v0.5.22) cut each prompt into `2·cp` chunks and give rank `r` chunks `r`
+  v1.0.0) cut each prompt into `2·cp` chunks and give rank `r` chunks `r`
   and `2·cp − 1 − r`, so every rank owns the same share of the causal
   matrix. The engine prices exactly that: a rank's FLOPs are `1/cp` of the
   pairs (`physical.pairs_share`), and a law in the query count is

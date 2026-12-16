@@ -13,7 +13,9 @@ if TYPE_CHECKING:
     from backend.arch.spec_tree.nodes import SpecIRNode
     from .propagation import LayoutPropagation
 
-from backend.arch.eval.dim import names_of, require_equal, value_of
+from backend.arch.eval.dim import (
+    names_of, require_equal, require_multiple, value_of,
+)
 from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.eval.transition import InputRequirements, KernelGeometry
 
@@ -27,9 +29,11 @@ from .layout import (
     Segmented,
     axis_fully_replicated,
     paired_heads,
+    sharded,
 )
+from .parallel_config import DsaIndexerCache
 from .transfer_table import CONTRACT, transfer
-from .value import ONLINE_ATTENTION
+from .value import DSA_TOPK, ONLINE_ATTENTION, Partial
 
 
 class AttentionForm(str, Enum):
@@ -863,10 +867,39 @@ def indexer_logits(rule: LayoutPropagation, node: Any, states: List[Optional[Edg
     weights_need = rule.whole_axis(
         node, weights, 2, uses["n_indexer_heads"],
         "n_indexer_heads contraction")
-    key_need = rule.attention.gather_resident_axis(
-        node, rule.whole_axis(
-            node, key, 2, uses["d_indexer_head"],
-            "d_indexer_head contraction"), 1, "the indexer key")
+    dense_key = rule.whole_axis(
+        node, key, 2, uses["d_indexer_head"],
+        "d_indexer_head contraction")
+    if (rule.attention.form == AttentionForm.CACHE_SHARD
+            and rule.parallel.dsa_indexer_cache == DsaIndexerCache.SHARDED):
+        # The indexer key is rank-3: its context is axis 1, not the rank-4
+        # attention kernel's axis 2, so the cache cut is placed here rather
+        # than through `cache_read_state`.
+        context = dense_key.layout[1]
+        if not axis_fully_replicated(context):
+            raise ValueError(
+                f"{node.display_path}: the decode indexer key arrived cut "
+                f"({context!r}); the new-token write is per-rank whole")
+        cache = rule.attention.cache
+        if cache is None:
+            raise ValueError(
+                f"{node.display_path}: DCP resolved no cache family")
+        require_multiple(
+            in_shapes[1][1], cache.group_size,
+            lambda extent: ValueError(
+                f"{node.display_path}: indexer cache length {extent} does "
+                f"not divide the dcp degree {cache.group_size}"))
+        layout = list(dense_key.layout)
+        layout[1] = sharded(cache)
+        key_need = EdgeState(
+            tuple(layout), dense_key.value, dense_key.workload,
+            dense_key.provenance)
+    else:
+        layout = list(dense_key.layout)
+        layout[1] = rule.replicated()
+        key_need = EdgeState(
+            tuple(layout), dense_key.value, dense_key.workload,
+            dense_key.provenance)
     return [query_need, key_need, weights_need], EdgeState(
         (weights_need.layout[0], weights_need.layout[1],
          key_need.layout[1]),
@@ -880,30 +913,51 @@ def dsa_topk_mask(rule: LayoutPropagation, node: Any, states: List[Optional[Edge
     if len(state.layout) != 3:
         raise ValueError(
             f"{node.display_path}: dsa_topk_mask expects rank-3 logits")
-    need = rule.whole_axis(
-        node, state, 2, AXIS_USE["dsa_topk_mask"]["s_kv"],
-        "s_kv top-k selection")
+    axis = state.layout[2]
+    cache = rule.attention.cache
+    if (rule.attention.form == AttentionForm.CACHE_SHARD
+            and rule.parallel.dsa_indexer_cache == DsaIndexerCache.SHARDED
+            and cache is not None and cache.group_size > 1):
+        if not isinstance(axis, Block) or not same(axis.group, cache):
+            raise ValueError(
+                f"{node.display_path}: DSA's sharded index cache requires "
+                f"the top-k input's s_kv axis to be the cache shard "
+                f"({cache!r}); got {axis!r}")
+        # DCP's top-k is top-k-of-local-top-k. Each rank selects from its
+        # cache shard and emits a mergeable candidate set; the score's
+        # complete-index requirement settles that value with one candidate
+        # all-gather.
+        need = state
+        out_value = Partial(DSA_TOPK, cache)
+    else:
+        need = rule.whole_axis(
+            node, state, 2, AXIS_USE["dsa_topk_mask"]["s_kv"],
+            "s_kv top-k selection")
+        out_value = None
     required = list(states)
     required[index] = need
     return required, EdgeState(
-        (*need.layout[:-1], rule.replicated()), None, need.workload)
+        (*need.layout[:-1], rule.replicated()), out_value, need.workload)
 
 def dsa_attention_score(rule: LayoutPropagation, node: Any, states: List[Optional[EdgeState]],
         in_shapes: Sequence[Any],
         ) -> Tuple[List[EdgeState], EdgeState]:
     """Sparse attention score with an optional top-k index operand.
 
-    What is DSA's, once the index operand is `attention_score`'s: the context
-    axis comes out whole. A sparse row's `Min(s_kv, k)` positions are chosen
-    from anywhere in the history, so no rank owns a contiguous slice of them —
-    the reason the same op cannot be handed a cache-sharded read.
+    What is DSA's, once the index operand is `attention_score`'s: the selected
+    context axis comes out whole on a replicated cache, but is cut by the
+    cache owner under DCP. A rank holds `1/dcp` of the positions, so a global
+    top-k row contributes its expected `k/dcp` local positions. The frameworks
+    make that exact ownership conversion before the main kernel: vLLM's
+    `_merge_dcp_topk_global` returns global ids and its attention backend
+    localizes them per rank; sglang's `remap_dcp_sparse_indices` /
+    `localize_dcp_page_table` do the same on the index list. The local scores
+    and softmax are then partial online-attention state exactly like dense
+    DCP, so the apply exit carries the LSE/output merge.
     """
-    if rule.attention.form == AttentionForm.CACHE_SHARD:
-        raise NotImplementedError(
-            f"{node.display_path}: DCP sparse top-k attention has no "
-            "typed cache-owner workload contract"
-        )
     inputs, scores = attention_score(rule, node, states, in_shapes)
+    if rule.attention.form == AttentionForm.CACHE_SHARD:
+        return inputs, scores
     return inputs, EdgeState(
         (*scores.layout[:-1], rule.replicated()), scores.value,
         scores.workload, scores.provenance)

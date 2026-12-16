@@ -9,7 +9,7 @@
 #   index_q = concat(rope(slice(index_q)), slice(index_q))  # rope first
 #   index_q = quantise_activation(index_q)                # the graft's cast
 #
-# vLLM (audited at v0.32.0): `fused_q`
+# vLLM (audited at v0.35.0): `fused_q`
 # (vllm/models/deepseek_v32/common/kernels.py:953, one `_fused_q_kernel`
 # launch :1063 over (tokens, 3, heads) programs, kernel :732; the CuTe-DSL
 # form :1039 is the same boundary), called by

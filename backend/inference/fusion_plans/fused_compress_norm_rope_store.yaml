@@ -9,7 +9,7 @@
 #   concat   = concat(slice(n), rope_emb(slice(n)))
 #   compress = token_pool_compressor(concat)          # the cached entry
 #
-# vLLM (audited at v0.32.0), no-overlap compressor (compress_ratio 128) on
+# vLLM (audited at v0.35.0), no-overlap compressor (compress_ratio 128) on
 # CUDA: the pool is one launch (`SparseAttnCompressC128Block8Kernel`,
 # vllm/models/deepseek_v4/nvidia/ops/sparse_attn_compress_cutedsl.py:1084)
 # and norm + RoPE + quant + cache insert the next

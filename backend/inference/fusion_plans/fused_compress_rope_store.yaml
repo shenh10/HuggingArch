@@ -11,7 +11,7 @@
 # norm is the compressor's (`fused_save_compress_norm`), a different
 # component and a different launch.
 #
-# vLLM (audited at v0.32.0): `rope_quant_insert`
+# vLLM (audited at v0.35.0): `rope_quant_insert`
 # (vllm/models/deepseek_v41/common/ops/fused_compress_quant_cache.py:224), one
 # launch of `_rope_quant_insert{,_mxfp8,_nvfp4}_kernel` (:263) for the paged
 # fp8_ds_mla caches or `_rope_plain_insert_kernel` (:285) for the plain rows,

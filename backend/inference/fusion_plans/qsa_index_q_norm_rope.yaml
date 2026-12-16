@@ -7,7 +7,7 @@
 #   q = rmsnorm_one_plus(q)              # indexer.q_layernorm
 #   q = concat(mrope(q[..., :d_rope]), q[..., d_rope:])
 #
-#   vLLM (audited at v0.32.0): with `use_fused_qsa_prepare`
+#   vLLM (audited at v0.35.0): with `use_fused_qsa_prepare`
 #     (models/qwen4_exp/nvidia/qsa.py:496-498: the main fused qk-norm/rope/gate
 #     is on and `_supports_fused_pre_indexer`, indexer_qsa.py:64-86) ONE
 #     `qsa_prepare` launch (ops/qsa_prepare.py:504, kernel :112; from
@@ -24,7 +24,7 @@
 #     power-of-two compress ratio > 1 (indexer_qsa.py:72-85): assumed of the
 #     default (Qwen4Exp) config, not asked; index head 128 and rotary 64 are
 #     asked through `dims`.
-#   sglang (audited at v0.5.22): `QSAIndexer.project_qk`
+#   sglang (audited at v1.0.0): `QSAIndexer.project_qk`
 #     (srt/layers/attention/qsa/qsa_indexer.py:160-205) runs
 #     `qsa_index_q_norm_rope_store` (kernels/ops/attention/qsa_indexer.py:69),
 #     q norm + rope plus the raw-key ring write, when `_use_fused_prep` holds

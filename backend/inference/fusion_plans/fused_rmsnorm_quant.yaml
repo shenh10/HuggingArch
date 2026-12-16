@@ -26,7 +26,7 @@
 # one launch with q's cast in it. This plan sees only the norms no other
 # launch writes.
 #
-# vLLM (audited at v0.32.0): `RMSNormQuantFusionPass`
+# vLLM (audited at v0.35.0): `RMSNormQuantFusionPass`
 # (compilation/passes/fusion/rms_quant_fusion.py:772) registers the bare-norm
 # patterns beside the fused-add ones — static FP8 (:802), dynamic per-token
 # FP8 (:810) and per-group FP8 for groups of 128 and 64 (`RMSNormGroupQuantPattern`
@@ -51,7 +51,7 @@
 #       (static, per-token, per-group 128 / 64); there is none for NVFP4 or
 #       MXFP4. The plan takes the cast whatever activation format it
 #       writes.
-# sglang (audited at v0.5.22) does not fuse a block-FP8 (per-group) quant
+# sglang (audited at v1.0.0) does not fuse a block-FP8 (per-group) quant
 # into a bare norm: its only norm + quant fold is a static per-tensor FP8
 # scale (`RMSNorm.fuse_input_quant`, srt/layers/layernorm.py:505-509, taken in
 # `forward_cuda` :551-560), and the per-token / per-group quant is a launch

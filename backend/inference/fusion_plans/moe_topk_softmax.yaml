@@ -10,12 +10,12 @@
 #   w   = gather(p, idx)
 #   w   = w / sum(w)          # `norm_topk_prob`; absent where the model has none
 #
-#   vLLM (audited at v0.32.0): `FusedTopKRouter` (fused_moe/router/
+#   vLLM (audited at v0.35.0): `FusedTopKRouter` (fused_moe/router/
 #     router_factory.py:258; fused_topk_router.py:75-117) → `ops.topk_softmax`
 #     (:31), one CUDA launch (csrc/moe/topk_softmax_kernels.cu,
 #     `moeTopK`). It takes no routed scaling factor: a model's routed scale
 #     (`scale_const` after this chain, DeepSeek-V2-Lite) is not inside it.
-#   sglang (audited at v0.5.22): `TopK` with the default softmax scoring
+#   sglang (audited at v1.0.0): `TopK` with the default softmax scoring
 #     (qwen2_moe.py:308, qwen3_moe.py:259) → `select_experts`
 #     (srt/layers/moe/topk.py:2545) → `fused_topk` (:1061) → on CUDA the Triton
 #     router `moe_fused_gate(gating, None, topk, scoring_func="softmax",

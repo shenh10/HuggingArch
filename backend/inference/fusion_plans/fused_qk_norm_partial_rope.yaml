@@ -14,13 +14,13 @@
 # head (no slice / concat); this is the partial-rotation form. Both
 # frameworks run it as one in-place launch over the fused qkv tensor, so the
 # normalised activations, the rope halves and the re-join never reach HBM:
-#   - vLLM v0.32.0 `fused_minimax_m3_qknorm_rope_kv_insert`
+#   - vLLM v0.35.0 `fused_minimax_m3_qknorm_rope_kv_insert`
 #     (csrc/fused_minimax_m3_qknorm_rope_kv_insert_kernel.cu,
 #     wrapper vllm/_custom_ops.py:2566), called unconditionally by
 #     `MiniMaxM3Attention.forward` (vllm/models/minimax_m3/nvidia/model.py:374)
 #     and `MiniMaxM3SparseAttention.forward` (:625), which also inserts k / v
 #     into the paged cache in the same launch.
-#   - sglang v0.5.22 `minimax_qknorm_rope`
+#   - sglang v1.0.0 `minimax_qknorm_rope`
 #     (python/sglang/kernels/ops/attention/minimax_qknorm_rope.py:152), or
 #     `minimax_qknorm_rope_grouped` (:96) when the sparse layer folds its
 #     index branch into the same launch

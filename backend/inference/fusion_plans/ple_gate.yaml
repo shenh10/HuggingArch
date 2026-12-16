@@ -13,11 +13,11 @@
 # (`rmsnorm_one_plus`). Outputs: the gated value (the short conv's residual)
 # and the conv input.
 #
-# vLLM (v0.32.0), both phases: `ple_gate` (models/qwen4_exp/common/ops/
+# vLLM (v0.35.0), both phases: `ple_gate` (models/qwen4_exp/common/ops/
 #   ple.py:304, kernel `_ple_gate_kernel` :186; norms :219-220, gate
 #   :221-229, gated value :231, conv-input norm :234-235), from
 #   models/qwen4_exp/nvidia/ple_layer.py:423 (ROCm: amd/ple_layer.py:696, same kernel).
-# sglang (v0.5.22) runs the norms, the gate and the value product as
+# sglang (v1.0.0) runs the norms, the gate and the value product as
 #   separate ops (srt/models/qwen4_exp.py:1349-1386; fused gate kernels only
 #   on target-verify / the decode fast path, partial spans), so it binds
 #   nothing here.

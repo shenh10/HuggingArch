@@ -26,7 +26,7 @@
 # reference has is absorbed into this same launch rather than billed as a
 # launch vLLM does not make (framework_bindings/vllm.yaml).
 #
-# vLLM (audited at v0.32.0) runs all of it as one launch on the tokens that
+# vLLM (audited at v0.35.0) runs all of it as one launch on the tokens that
 # complete a window (vllm/models/deepseek_v4/compressor.py:200
 # `DeepseekCompressor.forward`, launched at :475): the CuteDSL
 # `SparseAttnCompressNormRopeStore{,Full}C4Kernel` for head_dim 512

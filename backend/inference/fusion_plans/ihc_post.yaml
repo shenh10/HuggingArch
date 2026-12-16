@@ -10,10 +10,10 @@
 # One Triton launch in both frameworks (no `hpc` package installed — the
 # optional external `hpc.fuse_ihc_post` has the same boundary; its internals
 # are not in tree):
-#   vLLM (v0.32.0): models/hy_v4/nvidia/triton_ihc.py:277 `triton_ihc_post`,
+#   vLLM (v0.35.0): models/hy_v4/nvidia/triton_ihc.py:277 `triton_ihc_post`,
 #     kernel `_ihc_post_kernel` :155, from hc.py:194-195 (CUDA, fp16/bf16,
 #     not batch-invariant: `triton_ihc_supported` :19-27).
-#   sglang (v0.5.22): kernels/ops/layernorm/hy4_ihc.py:303
+#   sglang (v1.0.0): kernels/ops/layernorm/hy4_ihc.py:303
 #     `fused_hy4_ihc_post`, kernel `_hy4_ihc_post_kernel` :169, from
 #     srt/models/hunyuan_v4.py `HYV4HCLayer.post`. (sglang's `post_pre`, which
 #     also runs the next pre, is hpc-only.)

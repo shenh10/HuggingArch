@@ -22,9 +22,9 @@
 # The router GEMM (`gate = linear(x)`) is NOT in the pattern: neither
 # framework's kernel runs it. vLLM's `fused_grouped_topk(hidden_states,
 # gating_output, ...)` passes the raw logits to `ops.grouped_topk`
-# (v0.32.0 fused_moe/router/grouped_topk_router.py:29, call :44), and
+# (v0.35.0 fused_moe/router/grouped_topk_router.py:29, call :44), and
 # sglang's `biased_grouped_topk_gpu(hidden_states, gating_output, ...)`
-# (v0.5.22 python/sglang/srt/layers/moe/topk.py:1777) takes them too. The
+# (v1.0.0 python/sglang/srt/layers/moe/topk.py:1777) takes them too. The
 # logits the router linear wrote are read by the fused node, and the linear
 # stays its own row.
 #
@@ -55,7 +55,7 @@
 # fusion is in HBM round-trip savings, which traffic rebasing accounts
 # for via the leaves' summed access_bytes.
 #
-# sglang kernel ref (v0.5.22): the AOT `sgl-kernel/csrc/moe/moe_fused_gate.cu`
+# sglang kernel ref (v1.0.0): the AOT `sgl-kernel/csrc/moe/moe_fused_gate.cu`
 # (and `kimi_k2_moe_fused_gate`) were retired upstream (1da7d3a50b,
 # python/sglang/srt/layers/moe/topk.py:2938-2941). On CUDA
 # `biased_grouped_topk_gpu` (topk.py:1777) runs flashinfer's

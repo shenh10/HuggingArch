@@ -8,7 +8,7 @@
 #   kv_pe, kv_nope = slice(kv_n), slice(kv_n)
 #   kv_out         = concat(kv_nope, rope_emb(kv_pe))
 #
-# sglang v0.5.22 normalises and rotates each in one launch that reads the row
+# sglang v1.0.0 normalises and rotates each in one launch that reads the row
 # once and writes it once:
 #   - the SWA latent KV: `fused_k_norm_rope_flashmla`
 #     (python/sglang/kernels/ops/attention/dsv4/elementwise.py:307), which also
@@ -29,7 +29,7 @@
 #     overlap compressor kernel also takes the pool
 #     (`fused_overlap_compress_norm_rope_store`).
 #   - the DeepSeek-V4.1 indexer key (csa2_index_keys `k_norm` .. `k_roped`)
-#     is not bound here: vLLM v0.32.0 also quantises and stores the row in
+#     is not bound here: vLLM v0.35.0 also quantises and stores the row in
 #     the same launch (`indexer_k_norm_rope_store`), which is the larger
 #     `fused_compress_norm_rope_store` pattern with the `k_cache` store. sglang
 #     fuses the same chain (`index_k_norm_rope_pack_store`,

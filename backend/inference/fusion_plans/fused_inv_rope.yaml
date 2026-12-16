@@ -8,11 +8,11 @@
 #   out_rope_slice, out_norope_slice = slice(attn_out), slice(attn_out)
 #   out_concat = concat(out_norope_slice, rope_emb_inverse(out_rope_slice))
 #
-# vLLM (audited at v0.32.0) runs it as one kernel, `fused_inv_rope_fp8_quant`
+# vLLM (audited at v0.35.0) runs it as one kernel, `fused_inv_rope_fp8_quant`
 # (vllm/models/deepseek_v4/common/ops/fused_inv_rope_fp8_quant.py:352, called
 # from `deep_gemm_fp8_o_proj`, vllm/models/deepseek_v4/nvidia/ops/o_proj.py:66):
 # it reads o, un-rotates the rope dims and writes the block-scaled FP8 o the
-# wo_a einsum reads — one read and one write of o. (sglang v0.5.22 un-rotates
+# wo_a einsum reads — one read and one write of o. (sglang v1.0.0 un-rotates
 # in place with `fused_rope_inplace(..., inverse=True)` and quantizes in a
 # separate call, srt/models/deepseek_v4.py:2534-2540 and :2588; its fused
 # alternatives fold the rope into the wo_a GEMM, :2504-2512 and :2544-2552, or (ROCm gfx950 aiter_sparse) into attention, :2429-2440.

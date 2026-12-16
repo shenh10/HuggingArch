@@ -228,6 +228,34 @@ class TestFusionRegistryEndpoint(unittest.TestCase):
             self.assertTrue(url.startswith(
                 f"https://github.com/vllm-project/vllm/blob/{commit}/"), url)
 
+    def test_binding_payload_lists_walk_placements(self):
+        # A placement is a framework-owned layout fact, not a fused op; the
+        # catalog carries it beside the binding that owns it, with the audit
+        # permalink showing where the framework chooses it.
+        data = self.client.get("/fusion/registry").json()
+        by_fw = {b["framework"]: b for b in data["bindings"]}
+        self.assertEqual(
+            [(p["key"], p["value"])
+             for p in by_fw["vllm"]["placements"]],
+            [("dsa_indexer_cache", "sharded")],
+        )
+        self.assertEqual(
+            [(p["key"], p["value"])
+             for p in by_fw["sglang"]["placements"]],
+            [("dsa_indexer_cache", "sharded")],
+        )
+        for fw in ("vllm", "sglang"):
+            binding = by_fw[fw]
+            for placement in binding["placements"]:
+                links = [segment["url"]
+                         for segment in placement["source_anchor"]["segments"]
+                         if "url" in segment]
+                self.assertTrue(links, placement)
+                for url in links:
+                    self.assertTrue(url.startswith(
+                        f"https://github.com/{binding['audited_at']['repo']}/"
+                        f"blob/{binding['audited_at']['commit']}/"), url)
+
 
 class TestFusionFiredEndpoint(unittest.TestCase):
     """Fired endpoint: runs the framework rewrite against a real spec and reports

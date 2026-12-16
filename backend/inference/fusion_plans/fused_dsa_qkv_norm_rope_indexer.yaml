@@ -13,7 +13,7 @@
 #   index_key = concat(rope_emb(slice(index_key)),
 #                      slice(index_key))                 # indexer.key_concat
 #
-# vLLM (audited at v0.32.0): `fused_norm_rope`
+# vLLM (audited at v0.35.0): `fused_norm_rope`
 # (vllm/models/deepseek_v32/common/kernels.py:509, one
 # `_fused_norm_rope_kernel` launch :654 over (tokens, 4) programs), called
 # by `DeepseekV32Attention.forward` (models/deepseek_v32/attention.py:378)
@@ -32,7 +32,7 @@
 # the indexer query and scales the indexer head weights: the plan
 # `fused_dsa_q_rope_quant`.
 #
-# sglang (audited at v0.5.22) runs the two a-norms as separate launches
+# sglang (audited at v1.0.0) runs the two a-norms as separate launches
 # (srt/models/deepseek_common/attention_forward_methods/forward_mla.py:359-365)
 # and rotates q_pe and k_pe together; it does not bind this.
 

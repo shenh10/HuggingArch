@@ -9,7 +9,7 @@
 # In the k_eq_v full-attention layers V is K's projection, so k_norm and
 # v_norm read the same tensor; the kernel reads it as two slices.
 #
-#   sglang (audited at v0.5.22): `Gemma4Attention.forward`
+#   sglang (audited at v1.0.0): `Gemma4Attention.forward`
 #     (srt/models/gemma4_causal.py:450-496) calls `gemma_qkv_rmsnorm`
 #     (kernels/ops/layernorm/gemma4_fused_ops.py:246, Triton kernel :161), in
 #     place on the qkv slices, when `can_fuse_qkv_norm` holds (:458-463):
@@ -19,7 +19,7 @@
 #     `architectures` (Gemma4TextModel's users: Gemma4ForCausalLM,
 #     gemma4_mm's Gemma4ForConditionalGeneration, gemma4_unified's
 #     Gemma4UnifiedForConditionalGeneration). The same in prefill and decode.
-#   vLLM (audited at v0.32.0): three RMSNorm launches (gemma4.py:542, :546,
+#   vLLM (audited at v0.35.0): three RMSNorm launches (gemma4.py:542, :546,
 #     :551) — not bound.
 #
 # The norms are told apart by the operand they become (`feeds`).

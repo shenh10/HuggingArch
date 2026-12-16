@@ -22,12 +22,12 @@
 #
 # Both frameworks run it as one Triton launch (`layer_norm_fwd` with `z`,
 # `norm_before_gate`, `activation`): o and z in, y out.
-#   vLLM (audited at v0.32.0): model_executor/layers/layernorm.py:289 →
+#   vLLM (audited at v0.35.0): model_executor/layers/layernorm.py:289 →
 #     third_party/flash_linear_attention/ops/layernorm_guard.py:562, kernel :75; built at qwen_gdn_linear_attn.py:572,
 #     kimi_k3/nvidia/kda.py:788 (`FusedRMSNormGated(activation="sigmoid")`),
 #     glm5next/common/kda.py:313, bailing_linear_attn.py:343
 #     (`BailingGroupRMSNormGate`).
-#   sglang (audited at v0.5.22): srt/models/qwen3_5.py:503 →
+#   sglang (audited at v1.0.0): srt/models/qwen3_5.py:503 →
 #     kernels/ops/attention/fla/layernorm_gated.py:488, kernel :75; kimi_k3.py:1752, glm5_next.py:568,
 #     bailing_moe_linear.py:370.
 #

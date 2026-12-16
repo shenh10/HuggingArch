@@ -180,6 +180,8 @@ describe("inferenceHref", () => {
     // At its identity there is nothing to say, so nothing is lost.
     expect(linkableDeployment({ ...parallelOf({}), dcp: 1, world_degrees: {} })).toBe(true);
     expect(linkableDeployment({ ...parallelOf({}), dcp: 2 })).toBe(false);
+    expect(linkableDeployment({ ...parallelOf({}), dsa_indexer_cache: "sharded" })).toBe(true);
+    expect(linkableDeployment({ ...parallelOf({}), dsa_indexer_cache: "replicated" })).toBe(false);
     expect(linkableDeployment({ ...parallelOf({}), sequence_parallel: true })).toBe(false);
     expect(linkableDeployment({ ...parallelOf({}), world_degrees: { indexer: 4 } })).toBe(false);
     expect(linkableDeployment(null)).toBe(false);

@@ -9,7 +9,7 @@
 # projections that read it — and kv in its own dtype
 # (vllm/models/deepseek_v41/common/ops/query_quant.py:37, wrapper :90).
 #
-# vLLM (audited at v0.32.0) takes it in `_split_qkv_and_norm`
+# vLLM (audited at v0.35.0) takes it in `_split_qkv_and_norm`
 # (models/deepseek_v41/attention.py:773, branch :782) — from `forward` (:675)
 # in prefill and decode alike — when `q_lora_rank % 32 == 0` AND
 # `_can_fuse_query_quant` (:763-771 → query_quant.py:135-151): CUDA, and every

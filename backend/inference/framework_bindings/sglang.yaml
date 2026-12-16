@@ -3,8 +3,10 @@
 # measured kernel's key depends on that sglang, not the model, makes
 # (`kv_block_size`, and where it reads `ssm_chunk_size`); the output widths
 # the kernels it dispatches to REQUIRE of a declared role (`edge_dtypes`).
-# Nothing else lives here. Which kernel a fused op launches and which
-# release measured it are the measured corpus's identity, not this file's.
+# Layout placements are the one walk-side exception: the engine may choose
+# between placements the graph can express. Which kernel a fused op launches
+# and which release measured it are the measured corpus's identity, not this
+# file's.
 #
 # There is one binding per framework and it describes the latest release it
 # was checked against, named by `audited_at`. Every fact and every file:line
@@ -26,8 +28,8 @@
 framework: sglang
 audited_at:
   repo: sgl-project/sglang
-  tag: v0.5.22
-  commit: baa9befa381511cd4d56f83980951e5a45fffc6d
+  tag: v1.0.0
+  commit: 168f85b3a1d85935da845cef2dd7fdd777329db1
 
 # The platforms the audited release dispatches these kernels on: sglang's
 # kernels and the Triton recurrences it imports were read on CUDA (much of
@@ -38,6 +40,14 @@ audited_at:
 # platform and so state no `device:` themselves. An undescribed GPU is not
 # such a card and is unaffected.
 devices: [cuda]
+
+# Layout placements the framework owns. The engine's chosen default is the
+# sharded DSA index-cache path: every DSA model is modeled with the candidate
+# top-k merge, regardless of architecture.
+placements:
+  - key: dsa_indexer_cache
+    value: sharded
+    source_anchor: "SGLang's sharded DSA index-K path exists and is selected by dsa_shards_index_k (python/sglang/srt/layers/dcp/layout.py:24-36); this binding deliberately uses that path as the engine-wide default"
 
 # The class sglang SERVES a checkpoint's declared architecture with, where
 # the two differ. sglang's V4.1 config normalizer rewrites `architectures:
@@ -262,12 +272,12 @@ op_implementations:
     when:
       world_local: { world: tp_attention, dim: n_ssm_groups, divides: true }
   # Gated DeltaNet prefill gates: g and beta in one Triton launch, written
-  # fp32 (kernels/ops/attention/fla/fused_gdn_gating.py:44, :57-58), from
-  # srt/layers/attention/linear/gdn_backend.py:1166 via _prefill_gates :947;
+  # fp32 (kernels/ops/attention/linear/fused_gdn_gating.py:52-58), from
+  # srt/layers/attention/linear/gdn_backend.py:1324;
   # the q/k l2norms stay inside chunk_gated_delta_rule (fla/chunk.py:107-131).
   # CUDA: the CPU kernel stores beta at b's dtype.
   fused_gdn_gating:
-    source_anchor: "sglang.kernels.ops.attention.fla.fused_gdn_gating.fused_gdn_gating (python/sglang/kernels/ops/attention/fla/fused_gdn_gating.py:44), from python/sglang/srt/layers/attention/linear/gdn_backend.py:1166 via _prefill_gates python/sglang/srt/layers/attention/linear/gdn_backend.py:947"
+    source_anchor: "sglang.kernels.ops.attention.linear.fused_gdn_gating.fused_gdn_gating (python/sglang/kernels/ops/attention/linear/fused_gdn_gating.py:52), from python/sglang/srt/layers/attention/linear/gdn_backend.py:1324"
     when:
       phase: [prefill]
       device: [cuda]
@@ -297,13 +307,10 @@ op_implementations:
   # lower_bound * sigmoid((f + dt_bias) * exp(A_log)) and beta = sigmoid(b)
   # in one Triton launch, both written fp32 and the gate already
   # chunk-cumsummed — the form the chunk kernels read
-  # (kernels/ops/attention/fla/kda.py:1059, kernel
-  # kda_gate_chunk_cumsum_vector_kernel :947; fp32 :1066, :1112), called
-  # from `chunk_kda_fwd` (:1178) when `A_log` is given, in place of the
-  # plain chunk-local cumsum (:1191-1201). Reached from `forward_extend`
-  # (kda_backend.py:1126, `beta_is_raw=True`) via
-  # `KDAKernelDispatcher.extend` (:414-428) and `TritonKDAKernel.extend`
-  # (linear/kernels/kda_triton.py:237); the prefill-graph path hands the
+  # (kernels/ops/attention/fla/kda.py:956), called from
+  # `chunk_kda_fwd` when `A_log` is given. Reached from
+  # `KDAKernelDispatcher.extend` and `TritonKDAKernel.extend`
+  # (linear/kernels/kda_triton.py:263); the prefill-graph path hands the
   # same arguments (kda_prefill_graph.py:353-365), and both models hand the
   # raw gate (srt/models/kimi_k3.py:2119-2123). Triton is the default
   # prefill backend (`--linear-attn-backend` default "triton",
@@ -328,7 +335,7 @@ op_implementations:
   # below; this gate-only launch is what the Triton chunk path runs
   # elsewhere.
   fused_kda_gate:
-    source_anchor: "sglang.kernels.ops.attention.fla.kda.kda_gate_chunk_cumsum (python/sglang/kernels/ops/attention/fla/kda.py:1059), from python/sglang/srt/layers/attention/linear/kda_backend.py:1126 via chunk_kda python/sglang/kernels/ops/attention/fla/kda.py:1274"
+    source_anchor: "sglang.kernels.ops.attention.fla.kda.kda_gate_chunk_cumsum (python/sglang/kernels/ops/attention/fla/kda.py:956), from python/sglang/srt/layers/attention/linear/kernels/kda_triton.py:263 via chunk_kda python/sglang/kernels/ops/attention/fla/kda.py:1171"
     when:
       phase: [prefill]
       device: [cuda]
@@ -524,24 +531,21 @@ op_implementations:
       below_compute_capability: "11.0"
       activation_dtype: [bf16]
       dims: { B: [1], n_verify: [1], n_hidden_copies: [4], d_model: [2560] }
-  # Attention output gate x * sigmoid(gate), one launch on CUDA. HY V4: the
-  # Triton `sigmoid_gate_mul` (kernels/ops/moe/triton_sigmoid_gate_mul.py:38,
-  # from srt/models/hunyuan_v4.py:505; the optional hpc gated GEMM replaces
-  # it on SM100, not assumed installed). Qwen3.5 / Qwen4Exp gated attention:
-  # `fused_sigmoid_mul` (kernels/ops/elementwise/elementwise.py:419, kernel
-  # :380) on the attention output, srt/models/qwen3_5.py:1579-1582 (the
-  # `quant=True` form is ROCm aiter only, :317-330) and qwen4_exp.py:1876-1879
-  # (CUDA tensors; QSA layers too). Prefill and decode alike. Asking the
+  # Attention output gate x * sigmoid(gate), one launch on CUDA. HY V4,
+  # Qwen3.5 and Qwen4Exp all take `fused_sigmoid_mul`
+  # (kernels/ops/elementwise/elementwise.py:59) on the attention output
+  # (hunyuan_v4.py:505, qwen3_5.py:1632, qwen4_exp.py:2222; the optional hpc
+  # gated GEMM replaces it on SM100, not assumed installed). Prefill and
+  # decode alike. Asking the
   # multiply's own role keeps the shared-expert gate (`ffn_moe`, the same
   # sigmoid · mul) out;
   # Qwen3-Next runs torch ops there (qwen3_next.py:806-815) and is not listed.
   # Kimi-K3's gated MLA: the JIT `kimi_k3_mla_output_gate`
-  # (kernels/ops/attention/mla_output_gate.py:48) from the wrapped o_proj
-  # (srt/models/kimi_k3.py:2290-2293) whenever `covered()` holds — CUDA BF16
-  # contiguous tensors of one shape (mla_output_gate.py:34-45) — in both
-  # phases; otherwise torch sigmoid and mul (:2295).
+  # (kernels/ops/elementwise/mla_output_gate.py:52) from the wrapped o_proj
+  # (srt/models/kimi_k3.py:2792-2797) whenever `covered()` holds — CUDA BF16
+  # contiguous tensors of one shape — in both phases; otherwise torch ops.
   sigmoid_gate_mul:
-    source_anchor: "sglang.kernels.ops.moe.triton_sigmoid_gate_mul.sigmoid_gate_mul (python/sglang/kernels/ops/moe/triton_sigmoid_gate_mul.py:38), from python/sglang/srt/models/hunyuan_v4.py:505; sglang.kernels.ops.elementwise.elementwise.fused_sigmoid_mul (python/sglang/kernels/ops/elementwise/elementwise.py:419), from python/sglang/srt/models/qwen3_5.py:1582 / python/sglang/srt/models/qwen4_exp.py:1879; sglang.kernels.ops.attention.mla_output_gate.kimi_k3_mla_output_gate (python/sglang/kernels/ops/attention/mla_output_gate.py:48), from python/sglang/srt/models/kimi_k3.py:2293"
+    source_anchor: "sglang.kernels.ops.elementwise.elementwise.fused_sigmoid_mul (python/sglang/kernels/ops/elementwise/elementwise.py:59), from python/sglang/srt/models/hunyuan_v4.py:505 / python/sglang/srt/models/qwen3_5.py:1632 / python/sglang/srt/models/qwen4_exp.py:2222; sglang.kernels.ops.elementwise.mla_output_gate.kimi_k3_mla_output_gate (python/sglang/kernels/ops/elementwise/mla_output_gate.py:52), from python/sglang/srt/models/kimi_k3.py:2792-2797"
     when:
       architectures: [HYV4ForCausalLM, Qwen3_5ForCausalLM, Qwen3_5MoeForCausalLM, Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration, Qwen4ExpForConditionalGeneration, KimiK3ForConditionalGeneration]
       device: [cuda]
@@ -679,7 +683,7 @@ op_implementations:
   # `flash_mla_sparse_fwd` at :2799 for BF16 KV, `flash_mla_with_kvcache` at
   # :3283 for FP8 KV).
   flash_dsa:
-    source_anchor: "sglang.srt.layers.attention.dsa_backend.DeepseekSparseAttnBackend (python/sglang/srt/layers/attention/dsa_backend.py:484)"
+    source_anchor: "sglang.srt.layers.attention.dsa_backend.DeepseekSparseAttnBackend (python/sglang/srt/layers/attention/dsa_backend.py:732, _forward_flashmla_sparse python/sglang/srt/layers/attention/dsa_backend.py:3402-3490)"
   # Hy4's sparse MLA with its per-head learnable sink: the same sparse kernel
   # handed the sink in both phases (forward_mla.py:709-712 ->
   # dsa_backend.py:2115-2133, :2488-2501 -> `_forward_flashmla_sparse` :2741,
@@ -703,7 +707,7 @@ op_implementations:
   # `_indexer_logits_kernel` (stepfun-ai/Step-5-Preview snapshot,
   # inference/kernel.py:427-499, wrapper :518).
   indexer_logits:
-    source_anchor: "sglang.srt.layers.attention.dsa.dsa_indexer.Indexer._get_topk_paged (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1195, fp8_paged_mqa_logits via resolve_fp8_paged_mqa_logits_fn at python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1325); QSA: sglang.srt.layers.attention.qsa.mqa.qsa_mqa_prefill / qsa_mqa_decode (python/sglang/srt/layers/attention/qsa/mqa.py:453, python/sglang/srt/layers/attention/qsa/mqa.py:465)"
+    source_anchor: "sglang.srt.layers.attention.dsa.dsa_indexer.Indexer._get_topk_paged (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1458-1475, fp8_paged_mqa_logits via resolve_fp8_paged_mqa_logits_fn at python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1393); QSA: sglang.srt.layers.attention.qsa.mqa.qsa_mqa_prefill / qsa_mqa_decode (python/sglang/srt/layers/attention/qsa/mqa.py:453, python/sglang/srt/layers/attention/qsa/mqa.py:465)"
   # MiniMax-M3 MSA indexer: per-head q·k max-pooled over each key block in
   # one launch, writing [num_heads, total_q, max_seqblock_k] fp32 block
   # scores; the top-k is a second launch. Prefill
@@ -717,7 +721,7 @@ op_implementations:
   # (srt/layers/attention/minimax_sparse_ops/minimax_sparse.py:132, :374).
   indexer_block_score:
     source_anchor: "sglang.kernels.ops.attention.minimax_sparse.prefill.flash_with_topk_idx.flash_prefill_with_topk_index (python/sglang/kernels/ops/attention/minimax_sparse/prefill/flash_with_topk_idx.py:584) / decode.flash_with_topk_idx.flash_decode_with_topk_idx (python/sglang/kernels/ops/attention/minimax_sparse/decode/flash_with_topk_idx.py:826)"
-  # Output-gated Qwen attention prologue, sglang v0.5.22: per-head Gemma
+  # Output-gated Qwen attention prologue, sglang v1.0.0: per-head Gemma
   # RMSNorm on Q and K + partial NeoX RoPE (1-D or mrope) + gate deinterleave in
   # one Triton launch, `fused_qk_gemma_rmsnorm_rope_gate`
   # (kernels/ops/attention/fused_qk_rmsnorm_rope_gate.py:149),
@@ -742,7 +746,7 @@ op_implementations:
                       Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
                       Qwen4ExpForConditionalGeneration]
       device: [cuda]
-  # MiniMax-M3 attention prologue, sglang v0.5.22: per-head Gemma QK-RMSNorm +
+  # MiniMax-M3 attention prologue, sglang v1.0.0: per-head Gemma QK-RMSNorm +
   # partial NeoX RoPE in place over the fused qkv tensor, one launch:
   # `minimax_qknorm_rope` (kernels/ops/attention/
   # minimax_qknorm_rope.py:152), or `minimax_qknorm_rope_grouped` (:96) when a
@@ -760,14 +764,14 @@ op_implementations:
       architectures: [MiniMaxM3SparseForCausalLM, MiniMaxM3SparseForConditionalGeneration]
       head_dim: [64]
       device: [cuda]
-  # DeepSeek-V4 attention preparation, sglang v0.5.22: the query track and the
+  # DeepSeek-V4 attention preparation, sglang v1.0.0: the query track and the
   # latent-KV track are two launches, not vLLM's one
   # (`fused_qnorm_rope_kv_insert`), and the compressor norms + rotates its
   # pooled entry in a launch of its own after the pool. Query:
-  # `fused_q_norm_rope` (kernels/ops/attention/dsv4/elementwise.py:171, from
-  # srt/models/deepseek_v4.py:1417 when `q_head_norm`, the V4 default).
-  # Latent KV: `fused_k_norm_rope_flashmla` (elementwise.py:307, which also
-  # stores the paged cache; srt/mem_cache/deepseek_v4_memory_pool.py:2065;
+  # `fused_q_norm_rope` (kernels/ops/attention/dsv4/norm_rope.py:193, from
+  # srt/models/deepseek_v4.py:1834-1859 when `q_head_norm`, the V4 default).
+  # Latent KV: `fused_k_norm_rope_flashmla` (norm_rope.py:304, which also
+  # stores the paged cache; srt/mem_cache/deepseek_v4_memory_pool.py:2412;
   # the trtllm uniform-FP8 pool's `fused_k_norm_rope_uniform_fp8`,
   # dsv4/kv_norm_rope_store.py:57, called at :2055, has the same boundary).
   # Compressor: `compress_fused_norm_rope_inplace` (kernels/ops/attention/dsv4/
@@ -807,12 +811,12 @@ op_implementations:
   # runs inside the one compressor launch (`fused_save_compress_norm`
   # and its decode spelling, below).
   fused_qnorm_rope:
-    source_anchor: "sglang.kernels.ops.attention.dsv4.elementwise.fused_q_norm_rope (python/sglang/kernels/ops/attention/dsv4/elementwise.py:171)"
+    source_anchor: "sglang.kernels.ops.attention.dsv4.norm_rope.fused_q_norm_rope (python/sglang/kernels/ops/attention/dsv4/norm_rope.py:193)"
     when:
       architectures: [DeepseekV4ForCausalLM]
       device: [cuda]
   fused_norm_rope:
-    source_anchor: "sglang.kernels.ops.attention.dsv4.elementwise.fused_k_norm_rope_flashmla (python/sglang/kernels/ops/attention/dsv4/elementwise.py:307)"
+    source_anchor: "sglang.kernels.ops.attention.dsv4.norm_rope.fused_k_norm_rope_flashmla (python/sglang/kernels/ops/attention/dsv4/norm_rope.py:304)"
     when:
       architectures: [DeepseekV4ForCausalLM]
       device: [cuda]
@@ -1004,7 +1008,7 @@ op_implementations:
   # runs separately on CUDA (compressor.py:141-158), so the graph keeps that
   # Hadamard node outside `fused_norm_rope`.
   fused_indexer_q_rope_quant:
-    source_anchor: "sglang.srt.layers.attention.dsv4.indexer.C4Indexer.compute_q (python/sglang/srt/layers/attention/dsv4/indexer.py:1177) -> kernels.ops.attention.dsv4.elementwise.fused_q_indexer_rope_hadamard_quant (python/sglang/kernels/ops/attention/dsv4/elementwise.py:201)"
+    source_anchor: "sglang.srt.layers.attention.dsv4.indexer.C4Indexer.compute_q (python/sglang/srt/layers/attention/dsv4/indexer.py:1242) -> kernels.ops.attention.dsv4.norm_rope.fused_q_indexer_rope_hadamard_quant (python/sglang/kernels/ops/attention/dsv4/norm_rope.py:223)"
     when:
       dims: { compress_ratio: [4, 128] }
       device: [cuda]
@@ -1028,12 +1032,12 @@ op_implementations:
   # takes the unfused path, :1994-2000) and the disabling env var are not
   # assumed.
   fused_indexer_q_rope_first_quant:
-    source_anchor: "sglang.kernels.ops.attention.dsv4.elementwise.fused_q_indexer_rope_first_quant (python/sglang/kernels/ops/attention/dsv4/elementwise.py:249), from Indexer._fused_q_prepare_and_store (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1047)"
+    source_anchor: "sglang.kernels.ops.attention.dsa.indexer_q.fused_q_indexer_rope_first_quant (python/sglang/kernels/ops/attention/dsa/indexer_q.py:36), from Indexer._fused_q_quant (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1335-1350)"
     when:
       dims: { n_indexer_rope_interleave: [1] }
       device: [cuda]
   fused_indexer_k_norm_rope_store:
-    source_anchor: "sglang.kernels.ops.attention.dsa.indexer_k.fused_k_indexer_norm_rope_store (python/sglang/kernels/ops/attention/dsa/indexer_k.py:65), from Indexer._fused_k_prepare_and_store (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:995)"
+    source_anchor: "sglang.kernels.ops.attention.dsa.indexer_k.fused_k_indexer_norm_rope_store (python/sglang/kernels/ops/attention/dsa/indexer_k.py:65), from Indexer._fused_k_prepare_and_store (python/sglang/srt/layers/attention/dsa/dsa_indexer.py:1192-1238)"
     when:
       dims: { n_indexer_rope_interleave: [1] }
       device: [cuda]

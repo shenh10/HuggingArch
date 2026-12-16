@@ -11,7 +11,7 @@
 # they tie the gate to the attention output: a bare sigmoid · mul is also the
 # shared-expert and hyper-connection gates of the same model.
 #
-#   vLLM (audited at v0.32.0): `Qwen4ExpQSAFlashAttentionImpl.forward_qsa`
+#   vLLM (audited at v0.35.0): `Qwen4ExpQSAFlashAttentionImpl.forward_qsa`
 #     (models/qwen4_exp/nvidia/qsa.py:264, call :318) runs
 #     `qsa_sparse_paged_attention` (ops/qsa.py:594) for every QSA forward.
 #     `_select_config` (:546-591) keys on rows x local KV heads: above 2048
@@ -24,7 +24,7 @@
 #     short prefill splits too (one launch under-billed); the split partials'
 #     fp32 round trip is not modelled. QSA layers always carry the gate and
 #     run BF16 only (qsa.py:354-355).
-#   sglang (audited at v0.5.22): the attention returns ungated and
+#   sglang (audited at v1.0.0): the attention returns ungated and
 #     `fused_sigmoid_mul` runs after it (srt/models/qwen4_exp.py:1876-1879) —
 #     `sigmoid_gate_mul`; not bound here.
 

@@ -16,7 +16,7 @@
 # `head_size`-strided head in place, never touching the tail. So the two
 # concats the spec spells are not HBM copies at serving time; the one launch
 # reads and writes the heads where they lie.
-#   vLLM (audited at v0.32.0): `q, k = self.rotary_emb(positions, q, k)` —
+#   vLLM (audited at v0.35.0): `q, k = self.rotary_emb(positions, q, k)` —
 #     mimo_v2.py:348, glm4_moe.py:315, minimax_m2.py:243, step3p5.py:272,
 #     qwen3_next.py:455, layers/mamba/linear/bailing_linear_attn.py:592 (Ling
 #     GLA) — into
@@ -27,7 +27,7 @@
 #     vLLM compiles `forward_native` instead (:203), Inductor emits the
 #     rotate and its `torch.cat` as one kernel over the whole heads — the same
 #     boundary.
-#   sglang (audited at v0.5.22): the same call sites (mimo_v2.py:716/:744,
+#   sglang (audited at v1.0.0): the same call sites (mimo_v2.py:716/:744,
 #     glm4_moe.py:327, minimax_m2.py:759, step3p5.py:375, qwen3_next.py:759,
 #     bailing_moe_linear.py:592/:719) into `RotaryEmbedding.forward_cuda`
 #     (srt/layers/rotary_embedding/base.py:390-412), which views

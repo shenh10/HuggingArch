@@ -25,7 +25,7 @@
 # a pattern node matches one spec node, so the two writings need two plans
 # on the one kernel, as `fused_qk_rmsnorm_rope_gate` does.
 #
-# vLLM (audited at v0.32.0) runs all of it as one launch,
+# vLLM (audited at v0.35.0) runs all of it as one launch,
 # `fused_indexer_q_rope_quant` (vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:549;
 # CuteDSL `_INDEXER_Q_{FP8,MXFP4}_KERNEL` where available, else the Triton
 # kernel), called once per indexer layer for prefill and decode alike from
@@ -46,7 +46,7 @@
 # `head_scale` as arguments and writes `weights_out`: left outside, the
 # estimate would bill a separate [B, S, H] round-trip that no launch makes.
 #
-# sglang (audited at v0.5.22), DeepSeek-V4 (`C4Indexer`): the same boundary —
+# sglang (audited at v1.0.0), DeepSeek-V4 (`C4Indexer`): the same boundary —
 # `compute_q` (srt/layers/attention/dsv4/indexer.py:1177) hands the raw
 # `weights_proj` output (`compute_weights(x, skip_scale=True)`, :1201) and
 # `weight_scale = softmax_scale * n_heads**-0.5` (:1173) to

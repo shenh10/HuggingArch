@@ -13,13 +13,13 @@
 # The prefill form slices the step to whole blocks before the view; that
 # slice is a view and stays outside.
 #
-#   vLLM (audited at v0.32.0): inside the one `qsa_prepare` launch
+#   vLLM (audited at v0.35.0): inside the one `qsa_prepare` launch
 #     (models/qwen4_exp/nvidia/ops/qsa_prepare.py:504; one work item per
 #     completed block, :296-...) with the query prep — see
 #     `qsa_index_q_norm_rope` for the dispatch condition and why the query
 #     side is a separate node here. A block is pooled only when it completes,
 #     which is what the decode key-pool form prices.
-#   sglang (audited at v0.5.22), PREFILL only: `update_key_state_and_compress`
+#   sglang (audited at v1.0.0), PREFILL only: `update_key_state_and_compress`
 #     (srt/layers/attention/qsa/qsa_indexer.py:288-367) →
 #     `_fused_compress_store` (:230-264) → `qsa_index_k_compress_store`
 #     (kernels/ops/attention/qsa_indexer.py:143), "mean -> gemma norm ->

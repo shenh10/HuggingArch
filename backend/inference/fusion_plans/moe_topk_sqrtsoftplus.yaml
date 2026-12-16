@@ -8,7 +8,7 @@
 #   w   = gather(s, idx)
 #   w   = w / sum(w) * routed_scaling_factor
 #
-#   vLLM (audited at v0.32.0): `FusedTopKBiasRouter` (scoring "sqrtsoftplus",
+#   vLLM (audited at v0.35.0): `FusedTopKBiasRouter` (scoring "sqrtsoftplus",
 #     models/deepseek_v4/nvidia/model.py:879-888) → `fused_topk_bias`
 #     (fused_moe/router/fused_topk_bias_router.py:179-199) → `dsv4_topk`, the
 #     Triton `_dsv4_topk_kernel` (dsv4_topk.py:41-113: softplus, sqrt, bias,
@@ -18,7 +18,7 @@
 #     table (:92; csrc/moe/topk_softplus_sqrt_kernels.cu:245,
 #     the same steps in one CUDA kernel). Either way one launch with this
 #     boundary, so the binding asks nothing about expert count or k.
-#   sglang (audited at v0.5.22): `select_experts` → `biased_topk_jit_kernel_impl`
+#   sglang (audited at v1.0.0): `select_experts` → `biased_topk_jit_kernel_impl`
 #     (srt/layers/moe/topk.py:2714, :1471) → `moe_fused_gate(...,
 #     scoring_func="sqrtsoftplus")` (kernels/ops/moe/moe_fused_gate.py:192-204).
 #     The routed scale is applied in that launch or folded into the MoE output

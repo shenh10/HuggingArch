@@ -50,7 +50,7 @@ from .gpu_specs import (
 )
 from .defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
 from .card import Card, CardPrice
-from .framework_bindings import ServingDeployment
+from .framework_bindings import ServingDeployment, get_binding
 from .frontier import POINT_DIMS
 from .point_cloud import estimate_cloud
 from .kv_topology import _counted
@@ -1759,6 +1759,10 @@ def _capacity_input(*, config: dict, gpu_sku: str,
 
     parallel = (knobs.parallel or ParallelConfig()).for_program(
         Program.of(resolved))
+    binding = get_binding(knobs.framework)
+    if binding is not None:
+        binding.check_card(card.environment)
+        parallel = binding.parallel_with_placements(parallel)
     errs = parallel.validate()
     if errs:
         raise ValueError("; ".join(errs))

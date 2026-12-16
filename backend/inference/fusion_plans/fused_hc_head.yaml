@@ -10,14 +10,14 @@
 # Both frameworks run all of it, the small mix_weight GEMM included, as one launch
 # per token block that reads the residual and writes y, never materialising
 # the mixes or the gate:
-#   vLLM (audited at v0.32.0): `hc_head_fused_kernel_tilelang`
+#   vLLM (audited at v0.35.0): `hc_head_fused_kernel_tilelang`
 #     (vllm/model_executor/kernels/mhc/tilelang.py:1041) → TileLang
 #     `hc_head_fuse_tilelang` (kernels/mhc/tilelang_kernels.py:1021, one
 #     `T.Kernel` :1053; the norm's rsqrt is applied to the dot products,
 #     the same function), from `DeepseekV4Model.forward`
 #     (models/deepseek_v4/nvidia/model.py:1516) and the MTP head
 #     (models/deepseek_v4/nvidia/mtp.py:290), with no branch.
-#   sglang (audited at v0.5.22) runs the same boundary as one Triton launch,
+#   sglang (audited at v1.0.0) runs the same boundary as one Triton launch,
 #     `fused_hc_head` (kernels/ops/layernorm/mhc_head.py:90, launch :136),
 #     from `DeepseekV4Model.hc_head` (srt/models/deepseek_v4.py:4053, call
 #     :4072). Its MTP draft model's head is plain torch instead — norm,

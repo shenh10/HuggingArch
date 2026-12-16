@@ -16,7 +16,7 @@ from .layout import (
     AxisLayout, Block, Product, Replicated, Segmented, UniformFiberError,
     axis_fully_replicated, physical_local_extent, sharded,
 )
-from .value import ONLINE_ATTENTION, PLAIN_VALUE_REDUCERS
+from .value import DSA_TOPK, ONLINE_ATTENTION, PLAIN_VALUE_REDUCERS
 
 
 def lower_diff(rule: Any, arrived: EdgeState, required: EdgeState, *,
@@ -133,6 +133,11 @@ def finalize_value(
         if arrived.value.reducer == ONLINE_ATTENTION:
             group = arrived.value.group.id
             return [(group, "all_gather_lse"), (group, "all_reduce")]
+        if arrived.value.reducer == DSA_TOPK:
+            # Each rank holds local top-k candidates. The materializer
+            # recognizes this reducer and prices the packed (score, id)
+            # buffer rather than the visible index tensor.
+            return [(arrived.value.group.id, "all_gather")]
         raise ValueError(
             f"no lowering for reducer {arrived.value.reducer!r}")
     if arrived.value != required.value:

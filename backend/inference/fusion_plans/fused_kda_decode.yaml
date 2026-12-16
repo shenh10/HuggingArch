@@ -20,7 +20,7 @@
 #
 # DECODE, a step that does not speculate (`dims: {n_verify: [1]}`),
 # Kimi-K3 (`KimiK3ForConditionalGeneration`):
-#   vLLM (v0.32.0): `ops.fused_kda_decode` (models/kimi_k3/nvidia/kda.py
+#   vLLM (v0.35.0): `ops.fused_kda_decode` (models/kimi_k3/nvidia/kda.py
 #     :1012-1028; csrc/kimi_k3/fused_kda_decode_kernel.cu), taken in a
 #     decode-only batch with no speculative tokens (:985-990) when
 #     `resolve_kda_decode_backend` picks "native" (:286-312, the default
@@ -33,7 +33,7 @@
 #     gated norm), which is what a speculative step is billed as — see the
 #     binding comment for why the SM10x speculative FlashInfer path is
 #     billed on that default path instead.
-#   sglang (v0.5.22): the JIT `kda_fused_decode`
+#   sglang (v1.0.0): the JIT `kda_fused_decode`
 #     (kernels/ops/attention/kda_fused_decode.py:112; `covered()` :54-109,
 #     heads and shapes :63-86, dtypes and strides :87-108), from
 #     srt/layers/attention/linear/kda_backend.py:864-897 on the plain decode

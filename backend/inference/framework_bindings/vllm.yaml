@@ -5,7 +5,9 @@
 # quantised matmul (`precision_launches`); the output widths the kernels it
 # dispatches to REQUIRE of a declared role (`edge_dtypes`). Nothing else
 # lives here: framework source is a reference for an implementation, a
-# fusion pattern and a measured kernel's identity.
+# fusion pattern and a measured kernel's identity. Layout placements are
+# the one walk-side exception: the engine may choose between placements
+# the graph can express.
 # Which release measured a dispatch, and at what latency, is the corpus row's
 # provenance (`framework_version`, date, contributor). Which provider
 # implementation vLLM dispatches to is declared below in `kernel_dispatches`,
@@ -37,8 +39,8 @@
 framework: vllm
 audited_at:
   repo: vllm-project/vllm
-  tag: v0.32.0
-  commit: 5df63a7203cdb9328d824a27b682e77c7b9928be
+  tag: v0.35.0
+  commit: 4cc0dd4cb95e7cbe783e2532778520cfda95b914
 
 # The platforms the audited release dispatches these kernels on. vLLM
 # upstream's fused kernels and the Triton recurrences it imports were read
@@ -50,6 +52,15 @@ audited_at:
 # platform vLLM serves through another backend (vllm-ascend) is a binding
 # of its own, audited on its own source.
 devices: [cuda]
+
+# Layout placements the framework owns. These are not comm algorithms or
+# prices: they choose a placement the walk can express, and the walk derives
+# the collective from it. vLLM shards DSA's index-K cache with the main DCP
+# cache; each rank scans its shard and merges local top-k candidates.
+placements:
+  - key: dsa_indexer_cache
+    value: sharded
+    source_anchor: "vLLM's DCP top-k merge consumes each rank's local top-k into global ids (vllm/model_executor/layers/sparse_attn_indexer.py:145-239), and the indexer metadata builds per-rank local KV lengths (vllm/v1/attention/backends/mla/indexer.py:2036-2059)"
 
 # Each entry: a fused-op concept (`fusion_plans/`) vLLM runs as one launch,
 # where its source says so, and `when:` it does (absent: whenever the pattern
@@ -263,72 +274,72 @@ kernel_dispatches:
   - op: linear
     library: torch
     impl_id: torch_cublas_linear
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            server_flag: {name: linear_backend, default: auto},
            unquantized_bf16_launch: true, device: [cuda]}
-    source_anchor: "An unquantized dense projection runs UnquantizedLinearMethod.apply (vllm/model_executor/layers/linear.py:229-239), whose CUDA dispatch reads the platform and --linear-backend only and returns torch.nn.functional.linear at the audited default auto (vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90); the projections are Llama's dense ones, Qwen2Attention's o_proj with Qwen2MLP's down_proj and Qwen2ForCausalLM's ParallelLMHead (vllm/model_executor/models/qwen2.py:166-172, vllm/model_executor/models/qwen2.py:98-104, vllm/model_executor/models/qwen2.py:479-487), and Qwen3Attention's o_proj with Qwen3MLP's imported down_proj and untied lm_head (vllm/model_executor/models/qwen3.py:115-121, vllm/model_executor/models/qwen3.py:219-225, vllm/model_executor/models/qwen3.py:306-314)"
+    source_anchor: "An unquantized dense projection runs UnquantizedLinearMethod.apply (vllm/model_executor/layers/linear.py:229-239), whose CUDA dispatch reads the platform and --linear-backend only and returns torch.nn.functional.linear at the audited default auto (vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90); the projections are Llama's dense ones, and Qwen3Attention's o_proj with Qwen3MLP's imported down_proj and untied lm_head (vllm/model_executor/models/qwen3.py:115-121, vllm/model_executor/models/qwen3.py:219-225, vllm/model_executor/models/qwen3.py:306-314)"
   - op: qkv_parallel_linear
     library: torch
     impl_id: torch_cublas_linear
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            server_flag: {name: linear_backend, default: auto},
            unquantized_bf16_launch: true, device: [cuda]}
-    source_anchor: "Each class builds one packed QKVParallelLinear and calls it before splitting q/k/v: LlamaAttention (vllm/model_executor/models/llama.py:160-173, vllm/model_executor/models/llama.py:229-233), Qwen2Attention (vllm/model_executor/models/qwen2.py:157-165, vllm/model_executor/models/qwen2.py:208-214) and Qwen3Attention, which QK-norms after the split (vllm/model_executor/models/qwen3.py:106-114, vllm/model_executor/models/qwen3.py:156-171); UnquantizedLinearMethod.apply selects torch.nn.functional.linear on auto CUDA (vllm/model_executor/layers/linear.py:229-239, vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90)"
+    source_anchor: "Each class builds one packed QKVParallelLinear and calls it before splitting q/k/v: LlamaAttention (vllm/model_executor/models/llama.py:160-173, vllm/model_executor/models/llama.py:229-233) and Qwen3Attention, which QK-norms after the split (vllm/model_executor/models/qwen3.py:106-114, vllm/model_executor/models/qwen3.py:156-171); UnquantizedLinearMethod.apply selects torch.nn.functional.linear on auto CUDA (vllm/model_executor/layers/linear.py:229-239, vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90)"
   - op: merged_column_parallel_linear
     library: torch
     impl_id: torch_cublas_linear
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            server_flag: {name: linear_backend, default: auto},
            unquantized_bf16_launch: true, device: [cuda]}
-    source_anchor: "Each MLP merges gate and up into one MergedColumnParallelLinear ahead of SiLU-and-mul: LlamaMLP (vllm/model_executor/models/llama.py:95-121), Qwen2MLP (vllm/model_executor/models/qwen2.py:91-114) and Qwen3MLP, which is Qwen2MLP (vllm/model_executor/models/qwen3.py:58, vllm/model_executor/models/qwen3.py:219-225); UnquantizedLinearMethod.apply selects torch.nn.functional.linear on auto CUDA (vllm/model_executor/layers/linear.py:229-239, vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90)"
+    source_anchor: "Each MLP merges gate and up into one MergedColumnParallelLinear ahead of SiLU-and-mul: LlamaMLP (vllm/model_executor/models/llama.py:95-121) and Qwen3MLP, which is Qwen2MLP (vllm/model_executor/models/qwen3.py:58, vllm/model_executor/models/qwen3.py:219-225); UnquantizedLinearMethod.apply selects torch.nn.functional.linear on auto CUDA (vllm/model_executor/layers/linear.py:229-239, vllm/model_executor/layers/utils.py:620-632, vllm/model_executor/layers/utils.py:83-90)"
   - op: embedding
     library: torch
     impl_id: torch_embedding
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            unquantized_bf16_launch: true, device: [cuda], tensor_parallel: [1]}
-    source_anchor: "Each model builds VocabParallelEmbedding for embed_tokens: LlamaModel (vllm/model_executor/models/llama.py:377-386), Qwen2Model (vllm/model_executor/models/qwen2.py:371-375, vllm/model_executor/models/qwen2.py:399-400) and Qwen3Model, which inherits that construction (vllm/model_executor/models/qwen3.py:269-277); at TP=1 its UnquantizedEmbeddingMethod.embedding is torch.nn.functional.embedding's index-select floor (vllm/model_executor/layers/vocab_parallel_embedding.py:522-550, vllm/model_executor/layers/vocab_parallel_embedding.py:73-86)"
+    source_anchor: "Each model builds VocabParallelEmbedding for embed_tokens: LlamaModel (vllm/model_executor/models/llama.py:377-386) and Qwen3Model, which inherits that construction (vllm/model_executor/models/qwen3.py:269-277); at TP=1 its UnquantizedEmbeddingMethod.embedding is torch.nn.functional.embedding's index-select floor (vllm/model_executor/layers/vocab_parallel_embedding.py:522-550, vllm/model_executor/layers/vocab_parallel_embedding.py:73-86)"
   - op: add
     library: torch
     impl_id: torch_add
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            device: [cuda]}
-    source_anchor: "Each decoder carries its residual activation between sublayers and across layer calls: Llama (vllm/model_executor/models/llama.py:313-330), Qwen2 (vllm/model_executor/models/qwen2.py:427-433, vllm/model_executor/models/qwen2.py:297-310) and Qwen3 (vllm/model_executor/models/qwen3.py:231-250, vllm/model_executor/models/qwen2.py:427-445); an unabsorbed block-boundary add is eager torch tensor addition, while an add feeding the next RMSNorm is the separate fused_add_rmsnorm dispatch below (vllm/model_executor/layers/layernorm.py:74-96)"
+    source_anchor: "Each decoder carries its residual activation between sublayers and across layer calls: Llama (vllm/model_executor/models/llama.py:313-330) and Qwen3 (vllm/model_executor/models/qwen3.py:231-250); an unabsorbed block-boundary add is eager torch tensor addition, while an add feeding the next RMSNorm is the separate fused_add_rmsnorm dispatch below (vllm/model_executor/layers/layernorm.py:74-96)"
   - op: rmsnorm
     library: vllm
     impl_id: vllm_rms_norm
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            device: [cuda]}
-    source_anchor: "RMSNorm's forward_cuda/native selects its op on whether a residual was passed and on nothing else — no dtype, no world, no capability (vllm/model_executor/layers/layernorm.py:74-96); without one it lowers to ir.ops.rms_norm. The norms are Llama's decoder and final ones (vllm/model_executor/models/llama.py:308-311, vllm/model_executor/models/llama.py:394-397), Qwen2's (vllm/model_executor/models/qwen2.py:286-289, vllm/model_executor/models/qwen2.py:394-397) and Qwen3's, which adds unconditional per-head q/k norms applied separately (vllm/model_executor/models/qwen3.py:153-170, vllm/model_executor/models/qwen3.py:226-229)"
+    source_anchor: "RMSNorm's forward_cuda/native selects its op on whether a residual was passed and on nothing else — no dtype, no world, no capability (vllm/model_executor/layers/layernorm.py:74-96); without one it lowers to ir.ops.rms_norm. The norms are Llama's decoder and final ones (vllm/model_executor/models/llama.py:308-311, vllm/model_executor/models/llama.py:394-397) and Qwen3's, which adds unconditional per-head q/k norms applied separately (vllm/model_executor/models/qwen3.py:153-170, vllm/model_executor/models/qwen3.py:226-229)"
   - op: fused_add_rmsnorm
     library: vllm
     impl_id: vllm_fused_add_rms_norm
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            device: [cuda]}
-    source_anchor: "With residual non-None the same RMSNorm lowers to ir.ops.fused_add_rms_norm (vllm/model_executor/layers/layernorm.py:74-96); every completed decoder layer passes one into its post-attention norm and the model's final norm receives the carried residual — Llama (vllm/model_executor/models/llama.py:313-330), Qwen2 (vllm/model_executor/models/qwen2.py:297-310, vllm/model_executor/models/qwen2.py:445) and Qwen3 (vllm/model_executor/models/qwen3.py:237-250)"
+    source_anchor: "With residual non-None the same RMSNorm lowers to ir.ops.fused_add_rms_norm (vllm/model_executor/layers/layernorm.py:74-96); every completed decoder layer passes one into its post-attention norm and the model's final norm receives the carried residual — Llama (vllm/model_executor/models/llama.py:313-330) and Qwen3 (vllm/model_executor/models/qwen3.py:237-250)"
   - op: silu_and_mul
     library: vllm
     impl_id: vllm_silu_and_mul
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            device: [cuda]}
-    source_anchor: "SiluAndMul picks its op by platform alone (vllm/model_executor/layers/activation.py:128-150), torch.ops._C.silu_and_mul on CUDA; each MLP requires SiLU and runs it between the merged gate/up and the down projection — LlamaMLP (vllm/model_executor/models/llama.py:112-121), Qwen2MLP (vllm/model_executor/models/qwen2.py:91-114) and Qwen3MLP, which is Qwen2MLP (vllm/model_executor/models/qwen3.py:58, vllm/model_executor/models/qwen3.py:219-225)"
+    source_anchor: "SiluAndMul picks its op by platform alone (vllm/model_executor/layers/activation.py:128-150), torch.ops._C.silu_and_mul on CUDA; each MLP requires SiLU and runs it between the merged gate/up and the down projection — LlamaMLP (vllm/model_executor/models/llama.py:112-121) and Qwen3MLP, which is Qwen2MLP (vllm/model_executor/models/qwen3.py:58, vllm/model_executor/models/qwen3.py:219-225)"
   - op: fused_qk_rope
     library: vllm
     impl_id: vllm_c_rotary_embedding
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            device: [cuda]}
-    source_anchor: "RotaryEmbedding.forward_cuda calls ops.rotary_embedding in place (vllm/model_executor/layers/rotary_embedding/base.py:221-247); each attention builds one RotaryEmbedding and rotates q and k together in one call — LlamaAttention (vllm/model_executor/models/llama.py:224-233), Qwen2Attention after the packed split (vllm/model_executor/models/qwen2.py:179-184, vllm/model_executor/models/qwen2.py:208-214, vllm/model_executor/models/qwen2.py:232-234) and Qwen3Attention after QK-norm (vllm/model_executor/models/qwen3.py:123-129, vllm/model_executor/models/qwen3.py:156-171)"
+    source_anchor: "RotaryEmbedding.forward_cuda calls ops.rotary_embedding in place (vllm/model_executor/layers/rotary_embedding/base.py:221-247); each attention builds one RotaryEmbedding and rotates q and k together in one call — LlamaAttention (vllm/model_executor/models/llama.py:224-233) and Qwen3Attention after QK-norm (vllm/model_executor/models/qwen3.py:123-129, vllm/model_executor/models/qwen3.py:156-171)"
   - op: flash_attention
     library: vllm
     impl_id: vllm_flash_attention_v3
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            server_flag: {name: attention_backend, default: auto},
            unquantized_bf16_launch: true, device: [cuda], phase: [prefill],
            min_compute_capability: "9.0", below_compute_capability: "10.0"}
-    source_anchor: "On Hopper vLLM resolves FlashAttention version 3 (vllm/v1/attention/backends/fa_utils.py:94-104) and FlashAttentionImpl's dense path calls its varlen FA kernel with the resolved version (vllm/v1/attention/backends/flash_attn.py:1177-1198, vllm/v1/attention/backends/flash_attn.py:1399-1424); the KV cache dtype is part of that selection, a quantised cache being gated and able to move SM90 to FA4 (vllm/v1/attention/backends/flash_attn.py:432-440, vllm/v1/attention/backends/flash_attn.py:296-318). The decoder attentions are Qwen2Attention's and Qwen3Attention's GQA heads, called after RoPE (vllm/model_executor/models/qwen2.py:185-206, vllm/model_executor/models/qwen2.py:232-234, vllm/model_executor/models/qwen3.py:130-153, vllm/model_executor/models/qwen3.py:156-171) and LlamaAttention's, built with its GQA heads and called after RoPE (vllm/model_executor/models/llama.py:206-222, vllm/model_executor/models/llama.py:229-232)"
+    source_anchor: "On Hopper vLLM resolves FlashAttention version 3 (vllm/v1/attention/backends/fa_utils.py:94-104) and FlashAttentionImpl's dense path calls its varlen FA kernel with the resolved version (vllm/v1/attention/backends/flash_attn.py:1177-1198, vllm/v1/attention/backends/flash_attn.py:1399-1424); the KV cache dtype is part of that selection, a quantised cache being gated and able to move SM90 to FA4 (vllm/v1/attention/backends/flash_attn.py:432-440, vllm/v1/attention/backends/flash_attn.py:296-318). The decoder attentions are Qwen3Attention's GQA heads, called after RoPE (vllm/model_executor/models/qwen3.py:130-153, vllm/model_executor/models/qwen3.py:156-171) and LlamaAttention's, built with its GQA heads and called after RoPE (vllm/model_executor/models/llama.py:206-222, vllm/model_executor/models/llama.py:229-232)"
   - op: flash_attention
     library: vllm
     impl_id: vllm_flash_attention_v3_kvcache@_b16
-    when: {architectures: [LlamaForCausalLM, Qwen2ForCausalLM, Qwen3ForCausalLM],
+    when: {architectures: [LlamaForCausalLM, Qwen3ForCausalLM],
            server_flag: {name: attention_backend, default: auto},
            unquantized_bf16_launch: true, device: [cuda], phase: [decode],
            min_compute_capability: "9.0", below_compute_capability: "10.0",
@@ -750,7 +761,7 @@ op_implementations:
   # (platforms/cuda.py:137-153); each runs the same three-node boundary
   # (flashattn_mla_sparse.py:359-372, flashmla_sparse.py:1384).
   flash_dsa:
-    source_anchor: "vllm.v1.attention.backends.mla.flashmla_sparse.FlashMLASparseImpl (vllm/v1/attention/backends/mla/flashmla_sparse.py:715) / flashattn_mla_sparse (vllm/v1/attention/backends/mla/flashattn_mla_sparse.py:359-372)"
+    source_anchor: "vllm.v1.attention.backends.mla.flashmla_sparse.FlashMLASparseImpl (vllm/v1/attention/backends/mla/flashmla_sparse.py:719) / flashattn_mla_sparse (vllm/v1/attention/backends/mla/flashattn_mla_sparse.py:63)"
   # Hy4's sink-bearing sparse attention: the same FlashMLA sparse kernels,
   # handed `attn_sink` (models/hy_v4/nvidia/flashmla_sparse.py:175-208 FP8,
   # :217-275 BF16), prefill and decode.
@@ -768,7 +779,7 @@ op_implementations:
   # (stepfun-ai/Step-5-Preview snapshot, inference/kernel.py:427-499,
   # wrapper :518); the grouping views around the sum are absorbed with it.
   indexer_logits:
-    source_anchor: "vllm.model_executor.layers.sparse_attn_indexer.SparseAttnIndexer (vllm/model_executor/layers/sparse_attn_indexer.py:944; fp8_fp4_paged_mqa_logits at vllm/model_executor/layers/sparse_attn_indexer.py:825, prefill fp8_fp4_mqa_logits at vllm/model_executor/layers/sparse_attn_indexer.py:678); QSA: vllm.models.qwen4_exp.nvidia.ops.qsa_indexer (vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py:111, vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py:19)"
+    source_anchor: "vllm.model_executor.layers.sparse_attn_indexer.SparseAttnIndexer (vllm/model_executor/layers/sparse_attn_indexer.py:1374; decode fp8_fp4_paged_mqa_logits at vllm/model_executor/layers/sparse_attn_indexer.py:1239-1249, prefill fp8_fp4_mqa_logits at vllm/model_executor/layers/sparse_attn_indexer.py:1027); QSA: vllm.models.qwen4_exp.nvidia.ops.qsa_indexer (vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py:111, vllm/models/qwen4_exp/nvidia/ops/qsa_indexer.py:19)"
   # MiniMax-M3 MSA indexer: per-head q·k max-pooled over each 128-key block
   # in one launch, writing [num_idx_heads, total_q, max_block] fp32 block
   # scores (the per-head top-k is a second launch). Off SM100 the Triton
@@ -935,7 +946,7 @@ op_implementations:
       phase: [decode]
       device: [cuda]
   mhc_post:
-    source_anchor: "vllm.model_executor.kernels.mhc.tilelang.mhc_post_tilelang (vllm/model_executor/kernels/mhc/tilelang.py:791), the large-token first launch of mhc_fused_post_pre_tilelang (_MHC_POST_TILELANG_KERNEL, vllm/model_executor/kernels/mhc/tilelang.py:944) and the stack exit (vllm/models/deepseek_v4/nvidia/model.py:1497, or vllm/models/deepseek_v4/nvidia/model.py:1484 reused when the last layer also captured an aux hidden state; DeepSeek-V4.1: vllm/models/deepseek_v41/nvidia/model.py:1152, the engram boundary vllm/models/deepseek_v41/nvidia/model.py:540, and the delayed wrapper's large-token post vllm/model_executor/kernels/mhc/tilelang.py:400)"
+    source_anchor: "vllm.model_executor.kernels.mhc.tilelang.mhc_post_tilelang (vllm/model_executor/kernels/mhc/tilelang.py:791), the large-token first launch of mhc_fused_post_pre_tilelang (_MHC_POST_TILELANG_KERNEL, vllm/model_executor/kernels/mhc/tilelang.py:944) and the stack exit (vllm/models/deepseek_v4/nvidia/model.py:1047, or vllm/models/deepseek_v4/nvidia/model.py:1060 reused when the last layer also captured an aux hidden state; DeepSeek-V4.1: vllm/models/deepseek_v41/nvidia/model.py:1152, the engram boundary vllm/models/deepseek_v41/nvidia/model.py:540, and the delayed wrapper's large-token post vllm/model_executor/kernels/mhc/tilelang.py:400)"
     crosses: component
     when:
       architectures: [DeepseekV4ForCausalLM, DeepseekV41ForCausalLM, Glm5NextForConditionalGeneration]
@@ -1005,7 +1016,7 @@ op_implementations:
   # → tilelang_kernels.py:1021), at the model exit
   # (models/deepseek_v4/nvidia/model.py:1516) and the MTP head (mtp.py:290).
   fused_hc_head:
-    source_anchor: "vllm.model_executor.kernels.mhc.tilelang.hc_head_fused_kernel_tilelang (vllm/model_executor/kernels/mhc/tilelang.py:1041), from DeepseekV4 vllm/models/deepseek_v4/nvidia/model.py:1516"
+    source_anchor: "vllm.model_executor.kernels.mhc.tilelang.hc_head_fused_kernel_tilelang (vllm/model_executor/kernels/mhc/tilelang.py:1041), from DeepseekV4 vllm/models/deepseek_v4/nvidia/model.py:1079"
     when:
       device: [cuda]
   # DeepSeek-V4.1's CSA2 compressor (models/deepseek_v41/compressor.py): the
@@ -1226,7 +1237,7 @@ op_implementations:
   # concat (DeepSeek-V4.1's CSA2 indexer).
   fused_indexer_q_rope_quant_split:
     source_anchor: "vllm.models.deepseek_v4.common.ops.fused_indexer_q.fused_indexer_q_rope_quant (vllm/models/deepseek_v4/common/ops/fused_indexer_q.py:549), from DeepseekV41 indexer (vllm/models/deepseek_v41/attention.py:1454)"
-  # Output-gated Qwen attention prologue, vLLM v0.32.0: q|gate split + per-head
+  # Output-gated Qwen attention prologue, vLLM v0.35.0: q|gate split + per-head
   # QK RMSNorm + partial NeoX RoPE (1-D or interleaved mrope) + gate copy in
   # one Triton launch, `fused_qk_rmsnorm_rope_gate`
   # (model_executor/layers/fused_qk_norm_rope.py:138), called from
@@ -1253,7 +1264,7 @@ op_implementations:
                       Qwen4ExpForCausalLM, Qwen4ExpForConditionalGeneration]
       activation_dtype: [bf16, fp16]
       device: [cuda]
-  # MiniMax-M3 attention prologue, vLLM v0.32.0: per-head Gemma QK-RMSNorm +
+  # MiniMax-M3 attention prologue, vLLM v0.35.0: per-head Gemma QK-RMSNorm +
   # partial NeoX RoPE in place over the fused qkv tensor (plus the paged-cache
   # insert of k / v), one launch: `fused_minimax_m3_qknorm_rope_kv_insert`
   # (_custom_ops.py:2566; kernel
@@ -1297,7 +1308,7 @@ op_implementations:
   # `dsv4_topk` or `ops.topk_hash_softplus_sqrt` (:179-199, :92), with the
   # token-id table for the hash layers. A monolithic MoE backend with its own
   # routing (FlashInfer TRT-LLM) runs the top-k inside the MoE kernel instead
-  # — for biased sigmoid at any routed scale since v0.32.0
+  # — for biased sigmoid at any routed scale since v0.35.0
   # (fused_moe/config.py:150-156, `MiniMax2`) — and an opt-in DeepGEMM mega-MoE gate
   # folds the gate GEMM in (models/deepseek_v4/nvidia/model.py:913-975); the
   # bindings ask no MoE-backend fact, so there the router is billed as its
@@ -1329,14 +1340,14 @@ op_implementations:
   # interleaved with sum(section) == rotary_dim / 2, one index KV head, and a
   # power-of-two compress ratio > 1 (indexer_qsa.py:72-85).
   qsa_index_q_norm_rope:
-    source_anchor: "vllm.models.qwen4_exp.nvidia.ops.qsa_prepare.qsa_prepare (vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:504, kernel vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:112), from QSAIndexer.forward (vllm/models/qwen4_exp/nvidia/indexer_qsa.py:310)"
+    source_anchor: "vllm.models.qwen4_exp.nvidia.ops.qsa_prepare.qsa_prepare (vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:505, kernel vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:112), from QSAIndexer.forward (vllm/models/qwen4_exp/nvidia/qsa_indexer.py:313)"
     when:
       architectures: [Qwen4ExpForCausalLM, Qwen4ExpForConditionalGeneration]
       activation_dtype: [bf16]
       device: [cuda]
       dims: { d_indexer_head: [128], d_rope: [64] }
   qsa_index_k_compress_store:
-    source_anchor: "vllm.models.qwen4_exp.nvidia.ops.qsa_prepare.qsa_prepare (vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:504, key work items vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:296), from QSAIndexer.forward (vllm/models/qwen4_exp/nvidia/indexer_qsa.py:310)"
+    source_anchor: "vllm.models.qwen4_exp.nvidia.ops.qsa_prepare.qsa_prepare (vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:505, key work items vllm/models/qwen4_exp/nvidia/ops/qsa_prepare.py:298), from QSAIndexer.forward (vllm/models/qwen4_exp/nvidia/qsa_indexer.py:313)"
     when:
       architectures: [Qwen4ExpForCausalLM, Qwen4ExpForConditionalGeneration]
       activation_dtype: [bf16]

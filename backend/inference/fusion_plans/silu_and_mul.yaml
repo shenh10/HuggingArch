@@ -6,7 +6,7 @@
 #   mul:  z = y * up_proj.out
 #
 # Why split the previous `gated_act_ffn` into this + parallel_linears
-# + a separate down_proj: vLLM (audited at v0.32.0) does NOT have one kernel
+# + a separate down_proj: vLLM (audited at v0.35.0) does NOT have one kernel
 # for the entire dense FFN. It runs:
 #   1. `MergedColumnParallelLinear` (one GEMM producing concatenated
 #      [gate; up])   — captured by `merged_column_parallel_linear`

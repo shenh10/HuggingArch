@@ -17,12 +17,12 @@
 #
 # Both frameworks run the iHC pre as TWO Triton launches, not one, so it is
 # two plans: this one and `ihc_pre_gate_reduce`.
-#   vLLM (audited at v0.32.0): `_ihc_pre_stage1`
+#   vLLM (audited at v0.35.0): `_ihc_pre_stage1`
 #     (models/hy_v4/nvidia/triton_ihc.py:30, launched :241) inside
 #     `triton_ihc_pre` (:199), from `HYV4HCPreLayer.forward`
 #     (models/hy_v4/nvidia/hc.py:115) under `triton_ihc_supported`
 #     (triton_ihc.py:19-27).
-#   sglang (audited at v0.5.22): `_hy4_ihc_pre_stage1`
+#   sglang (audited at v1.0.0): `_hy4_ihc_pre_stage1`
 #     (kernels/ops/layernorm/hy4_ihc.py:61, launched :259) inside
 #     `fused_hy4_ihc_pre` (:204), from `HYV4HCPreLayer.forward`
 #     (srt/models/hunyuan_v4.py:117), which `HYV4HCLayer.pre` (:197) calls.

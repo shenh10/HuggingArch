@@ -24,11 +24,11 @@
 #     (output_sizes = [num_heads*head_dim, num_kv_heads*head_dim,
 #                      num_kv_heads*head_dim]; same UnquantizedLinearMethod
 #      dispatch → torch.nn.functional.linear under the hood, linear.py:998,
-#      model_executor/layers/utils.py:620-632, vLLM v0.32.0)
+#      model_executor/layers/utils.py:620-632, vLLM v0.35.0)
 #
 # sglang kernel ref:
 #   sglang/srt/layers/linear.py::QKVParallelLinear (linear.py:1072 at
-#   v0.5.22) — sglang's own class, adapted from vLLM's (file header :3),
+#   v1.0.0) — sglang's own class, adapted from vLLM's (file header :3),
 #   dispatching the same single F.linear.
 #
 # Cost preservation: tautological — single F.linear with concatenated
