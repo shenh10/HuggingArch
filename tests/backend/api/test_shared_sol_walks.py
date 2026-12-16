@@ -372,7 +372,9 @@ def test_gallery_and_scaling_reuse_the_same_projected_rows(
     stored = gallery._Stored(MODEL, gallery._resolve_one(MODEL)[2])
     walk = stored.shared_walk(view)
     assert walk is not None
-    req = _estimateRequest(scaling, gpu_sku="H100-SXM")
+    req = _request(
+        scaling, contexts=list(projection.GALLERY_SEQ_LENS),
+        gpu_skus=["H100-SXM"])
     projection.SERVING_PROJECTION.clear()
     calls = []
     realRows = projection.servingLawPoints
@@ -389,18 +391,18 @@ def test_gallery_and_scaling_reuse_the_same_projected_rows(
     assert len(calls) == 1 + len(gallery.SPEC_DRAFT_TOKENS)
     galleryCalls = len(calls)
     sweepCells = scaling._sharedWalkResults(
-        scaling._ESTIMATE, scaling._estimate_plan(req))
+        scaling._PARALLEL, scaling._parallel_plan(req))
 
     # Scaling's plain sweep reads the Gallery's projection: no call of its own.
     assert len(calls) == galleryCalls
-    assert set(sweepCells) == {0}
+    assert len(sweepCells) == 1
     for contexts, batches in calls:
         assert contexts == tuple(projection.GALLERY_SEQ_LENS)
         assert batches == tuple(
             point["decode_batch_size"]
             for point in projection.FRONTIER_BATCH_GRID)
     assert not galleryEntry.get("error")
-    assert sweepCells[0]
+    assert next(iter(sweepCells.values()))
 
 
 def test_a_fresh_walk_carries_the_digests_the_pool_wrote(shared):

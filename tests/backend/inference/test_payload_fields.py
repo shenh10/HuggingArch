@@ -333,7 +333,9 @@ for _phase in ("prefill", "decode"):
                 f"phases.{_phase}.overlap.feature_overlap.{_feature}.{_field}"
             ] = _OVERLAP
     for _plan in ("sbo", "tbo"):
-        for _field in ("hidden_comm_s", "t_sol_s", "formula"):
+        for _field in ("hidden_comm_s", "t_sol_s", "final_t_sol_s",
+                       "final_hidden_comm_s", "final_hidden_by_mode_s",
+                       "final_hidden_by_features_s", "formula"):
             ADDED[
                 f"phases.{_phase}.overlap.plans.{_plan}.{_field}"
             ] = _OVERLAP

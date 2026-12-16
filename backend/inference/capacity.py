@@ -49,7 +49,10 @@ from .gpu_specs import (
     get_gpu, peak_hbm_bw,
 )
 from .defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
-from .overlap import DEFAULT_OVERLAP_FEATURES
+from .overlap import (
+    DEFAULT_OVERLAP_FEATURES, OverlapAdditiveFields,
+    OverlapPlanAdditiveFields,
+)
 from .card import Card, CardPrice
 from .framework_bindings import ServingDeployment, get_binding
 from .frontier import POINT_DIMS
@@ -1211,13 +1214,19 @@ def _fold_chunk_sol_rows(
     return out_rows, len(merged)
 
 
-_OVERLAP_ADDITIVE_FIELDS = (
-    "serial_t_sol_s", "routed_comm_s", "dispatch_comm_s",
-    "combine_comm_s", "shared_expert_s", "routed_expert_s",
-    "routed_down_gemm_s", "tp_allreduce_comm_s", "attention_comm_s",
-    "cp_ulysses_comm_s", "hidden_comm_s", "hidden_by_mode_s",
-    "hidden_by_features_s", "t_sol_s",
-)
+# The fields `OverlapAdditiveFields` declares are the output contract's own
+# arithmetic law: sequential chunks add these seconds, never the identities
+# and nested details on `OverlapResult`.
+_OVERLAP_ADDITIVE_FIELDS = tuple(OverlapAdditiveFields.__annotations__)
+_OVERLAP_PLAN_ADDITIVE_FIELDS = tuple(
+    OverlapPlanAdditiveFields.__annotations__)
+
+
+def _sum_additive(values: Sequence[Any], *, repeat: int) -> Any:
+    """Add one declared field, preserving an absent endpoint time as None."""
+    if any(value is None for value in values):
+        return None
+    return sum(float(value or 0) for value in values) * repeat
 
 
 def _sum_overlap_launches(overlaps: Sequence[Mapping[str, Any]],
@@ -1230,7 +1239,8 @@ def _sum_overlap_launches(overlaps: Sequence[Mapping[str, Any]],
     """
     out = dict(overlaps[0])
     for key in _OVERLAP_ADDITIVE_FIELDS:
-        out[key] = sum(float(o.get(key) or 0) for o in overlaps) * repeat
+        out[key] = _sum_additive(
+            [o.get(key) for o in overlaps], repeat=repeat)
     out["stage_t_sol_s"] = {
         stage: sum(float((o.get("stage_t_sol_s") or {}).get(stage) or 0)
                    for o in overlaps) * repeat
@@ -1246,6 +1256,50 @@ def _sum_overlap_launches(overlaps: Sequence[Mapping[str, Any]],
                 for o in overlaps) * repeat
         feature_overlap[feature] = merged
     out["feature_overlap"] = feature_overlap
+    plans = {}
+    for name in (overlaps[0].get("plans") or {}):
+        first = (overlaps[0].get("plans") or {})[name]
+        merged = dict(first)
+        for key in _OVERLAP_PLAN_ADDITIVE_FIELDS:
+            merged[key] = _sum_additive(
+                [((o.get("plans") or {}).get(name) or {}).get(key)
+                 for o in overlaps], repeat=repeat)
+        formulas = {
+            str(((o.get("plans") or {}).get(name) or {}).get("formula"))
+            for o in overlaps
+        }
+        merged["formula"] = (
+            next(iter(formulas)) if len(formulas) == 1
+            else "mixed sequential chunk formulas")
+        plans[name] = merged
+    out["plans"] = plans
+    requested_mode = str(out.get("requested_mode") or out.get("mode") or "none")
+    selected = requested_mode if requested_mode in plans else None
+    if requested_mode == "auto" and plans:
+        # Sequential chunks choose one routed schedule for the endpoint. The
+        # lower summed final critical path — after feature overlap and the
+        # global compute budget — wins, and SBO keeps ties, matching
+        # `overlap_time`'s single-step auto rule.
+        selected = "sbo" if "sbo" in plans else next(iter(plans))
+        sbo_time = plans.get("sbo", {}).get("final_t_sol_s")
+        tbo_time = plans.get("tbo", {}).get("final_t_sol_s")
+        if ("tbo" in plans
+                and ("sbo" not in plans
+                     or (sbo_time is None
+                         and tbo_time is not None)
+                     or (sbo_time is not None and tbo_time is not None
+                         and float(tbo_time) < float(sbo_time)))):
+            selected = "tbo"
+    if selected is not None:
+        plan = plans[selected]
+        out.update({
+            "mode": selected,
+            "formula": plan["formula"],
+            "t_sol_s": plan["final_t_sol_s"],
+            "hidden_comm_s": plan["final_hidden_comm_s"],
+            "hidden_by_mode_s": plan["final_hidden_by_mode_s"],
+            "hidden_by_features_s": plan["final_hidden_by_features_s"],
+        })
     return out
 
 
@@ -1283,7 +1337,28 @@ def _sum_phase_launches(phases: List[Mapping[str, Any]],
             "t_sol_by_bound": dict(bounds)}
     overlaps = [phase.get("overlap") for phase in phases]
     if all(o is not None for o in overlaps):
-        out["overlap"] = _sum_overlap_launches(overlaps, repeat=repeat)
+        folded = _sum_overlap_launches(overlaps, repeat=repeat)
+        out["overlap"] = folded
+        # The selected endpoint plan owns the phase's headline time. Its
+        # hidden seconds may differ from the sum of the modes the chunks
+        # individually chose under `auto`, so move that difference out of the
+        # communication bound and re-derive the shares.
+        if (out.get("t_sol_s") is not None
+                and folded.get("serial_t_sol_s") is not None):
+            actual_hidden = (
+                float(folded["serial_t_sol_s"]) - float(out["t_sol_s"]))
+            selected_hidden = float(folded.get("hidden_comm_s") or 0.0)
+            hidden_delta = selected_hidden - actual_hidden
+            if bounds:
+                bounds["comm"] = max(
+                    0.0, float(bounds.get("comm") or 0.0) - hidden_delta)
+                out["t_sol_by_bound"] = bounds
+                out["t_sol_by_bound_share"] = RowRoofline.shares(bounds)
+        out["t_sol_s"] = folded.get("t_sol_s")
+        if pipeline is not None:
+            out["pipeline_time"]["t_sol"] = out["t_sol_s"]
+            out["pipeline_time"]["t_sol_by_bound"] = dict(
+                out["t_sol_by_bound"])
     return out
 
 

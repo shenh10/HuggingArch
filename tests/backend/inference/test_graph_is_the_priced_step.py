@@ -372,6 +372,11 @@ PRICES_ONLY = {
     "out of range here rather than inert": (
         "prefill_chunk_size",
     ),
+    "a communication/compute overlap plan: it changes only the critical "
+    "path the SOL projection reports, not which launches the graph draws, "
+    "their shapes, FLOPs, bytes, or wire volume": (
+        "overlap_mode", "overlap_features",
+    ),
 }
 
 #: Fields that DO shape a step — just not the one this law walks. Named, not

@@ -22,7 +22,10 @@ from backend.inference.framework_bindings import (DEFAULT_FRAMEWORK,
                                                   ServingDeployment)
 from backend.inference.gpu_specs import get_gpu
 from backend.inference.defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
-from backend.inference.overlap import DEFAULT_OVERLAP_FEATURES, overlap_features
+from backend.inference.overlap import (
+    DEFAULT_OVERLAP_FEATURES, OverlapFeature, OverlapMode,
+    PUBLIC_OVERLAP_MODE, overlap_features,
+)
 from backend.measure.scope import NONE as NO_MEASUREMENTS, MeasurementScope
 from backend.inference.frontier import CloudPhase, LineAxis, ViewForm
 from backend.inference.sweep_grid import ROUTINE_SEQ_LENS
@@ -532,12 +535,12 @@ class InferenceEstimateRequest(PrecisionRequest):
     # planner choose the better of the two. This is a plan option, not a
     # framework server flag: Gallery and Scaling use the post-fusion graph
     # mode and still default to SBO.
-    overlap_mode: Literal["none", "sbo", "tbo", "auto"] = "none"
+    overlap_mode: OverlapMode = "none"
     # Non-routed communication/compute overlap mechanisms. These are plan
     # options beside `overlap_mode`: TP tail all-reduces (never the fused
     # AllReduce+RMSNorm rows the fusion plan already owns) and CP/Ulysses
     # attention exchanges. The default selects both; `[]` is the serial plan.
-    overlap_features: List[Literal["tp_allreduce", "cp_ulysses"]] = (
+    overlap_features: List[OverlapFeature] = (
         Field(default_factory=lambda: list(DEFAULT_OVERLAP_FEATURES)))
     # The paged-KV page the deployment allocates the cache in. A DEPLOYMENT
     # choice, not a model fact: a paged attention kernel's time depends on
@@ -712,7 +715,7 @@ class BatchPoint(BaseModel):
 
 
 class SweepRequest(InferenceEstimateRequest):
-    """A Scaling sweep's request: the SOL answer and the measured answer of
+    """A sweep request base: the SOL answer and the measured answer of
     the same body are two requests (docs/auto_sweep.md §7.5).
     `sol_only` asks for the SOL answer alone — the sweep's theory half
     assembled, no measurement read, so no Kernel Bench state reaches it; it
@@ -800,6 +803,10 @@ class InferenceParallelSweepRequest(SweepRequest):
     # no topology determines is carried here; it is not per-point, so it is
     # part of the sweep's cache key.
     ep_load_factor: float = Field(1.0, ge=1.0)
+    # The Scaling panel draws the Gallery's public SBO plan by default, so its
+    # request shares the canonical projection rather than walking a second
+    # serial envelope. The direct row sweep above remains serial by default.
+    overlap_mode: OverlapMode = PUBLIC_OVERLAP_MODE
 
     @field_validator("contexts")
     @classmethod

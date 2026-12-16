@@ -10,11 +10,14 @@ or wire volume.
 from __future__ import annotations
 
 from enum import Enum
-from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
+from typing import (Any, Iterable, Literal, Mapping, Optional, Sequence,
+                    TypedDict, get_args)
+
+from backend.arch.op_names import is_gemm_name, membership_is, op_names
 
 
 OverlapMode = Literal["none", "sbo", "tbo", "auto"]
-OVERLAP_MODES: tuple[str, ...] = ("none", "sbo", "tbo", "auto")
+OVERLAP_MODES: tuple[str, ...] = get_args(OverlapMode)
 DEFAULT_OVERLAP_MODE: OverlapMode = "none"
 PUBLIC_OVERLAP_MODE: OverlapMode = "sbo"
 
@@ -24,9 +27,68 @@ PUBLIC_OVERLAP_MODE: OverlapMode = "sbo"
 #: public TP feature, not separate generic/async-TP toggles: the model prices
 #: the overlap category, not a claim that one implementation always wins.
 OverlapFeature = Literal["tp_allreduce", "cp_ulysses"]
-OVERLAP_FEATURES: tuple[str, ...] = ("tp_allreduce", "cp_ulysses")
+OVERLAP_FEATURES: tuple[str, ...] = get_args(OverlapFeature)
 DEFAULT_OVERLAP_FEATURES: tuple[str, ...] = OVERLAP_FEATURES
 PUBLIC_OVERLAP_FEATURES: tuple[str, ...] = OVERLAP_FEATURES
+
+
+class OverlapPlanAdditiveFields(TypedDict):
+    """One named schedule's fields that add across sequential chunks."""
+
+    hidden_comm_s: float
+    t_sol_s: Optional[float]
+    final_t_sol_s: Optional[float]
+    final_hidden_comm_s: float
+    final_hidden_by_mode_s: float
+    final_hidden_by_features_s: float
+
+
+class OverlapPlan(OverlapPlanAdditiveFields):
+    """One named routed schedule's critical-path detail.
+
+    The `final_*` fields are the endpoint's complete critical path for that
+    schedule: mode overlap, non-routed feature overlap, and the global compute
+    budget are all applied. The un-prefixed fields remain the mode-only path
+    the timeline draws.
+    """
+
+    formula: str
+
+
+class OverlapAdditiveFields(TypedDict):
+    """The overlap fields that add across sequential chunks.
+
+    This is the output contract's arithmetic declaration, not a name list:
+    a future numeric field joins the fold by being declared here, while a
+    ratio or identity field belongs only on `OverlapResult`.
+    """
+
+    serial_t_sol_s: Optional[float]
+    routed_comm_s: float
+    dispatch_comm_s: float
+    combine_comm_s: float
+    shared_expert_s: float
+    routed_expert_s: float
+    routed_down_gemm_s: float
+    tp_allreduce_comm_s: float
+    attention_comm_s: float
+    cp_ulysses_comm_s: float
+    hidden_comm_s: float
+    hidden_by_mode_s: float
+    hidden_by_features_s: float
+    t_sol_s: Optional[float]
+
+
+class OverlapResult(OverlapAdditiveFields):
+    """The complete overlap block published beside a phase."""
+
+    mode: str
+    requested_mode: str
+    features: list[str]
+    stage_t_sol_s: dict[str, float]
+    feature_overlap: dict[str, dict[str, Any]]
+    plans: dict[str, OverlapPlan]
+    formula: str
 
 
 class OverlapStage(str, Enum):
@@ -50,10 +112,18 @@ class OverlapStage(str, Enum):
     OTHER = "other"
 
 
-_LINEAR_OPS = {
-    "linear", "merged_column_parallel_linear", "packed_expert_linear",
-    "mxfp4_fused_linear",
-}
+# The two non-reducing, non-point-to-point collectives the Ulysses plan
+# pairs with attention compute. `op_names` states the membership rule so a
+# future collective cannot join this classifier unnoticed.
+_ULYSSES_COMM_OPS = op_names(
+    "all_to_all", "all_gather",
+    covers=membership_is(
+        "the non-reducing, non-point-to-point collectives Ulysses overlaps",
+        lambda _name, spec: bool(spec.is_comm_op)
+        and not bool(spec.reduction)
+        and str(spec.collective_schedule or "") == "",
+    ),
+)
 
 
 def overlap_mode(value: Any) -> OverlapMode:
@@ -128,15 +198,30 @@ def _is_tp_all_reduce(row: Mapping[str, Any], parallel: Any = None) -> bool:
     return world > 1 and world in _tp_worlds(parallel)
 
 
+def _is_gemm_row(row: Mapping[str, Any]) -> bool:
+    """Whether the row's op declares a GEMM, or a custom op carries one.
+
+    `is_gemm_name` reads the op's own `OpSpec.gemm` declaration. A custom op
+    outside that registry can still publish a weight with an output and an
+    input axis; that shape fact is the fallback, and a two-axis-or-more weight
+    is not a vector norm or a routing table.
+    """
+    op = str(row.get("op") or "")
+    if is_gemm_name(op):
+        return True
+    weight = row.get("shape_weight")
+    return isinstance(weight, (list, tuple)) and len(weight) >= 2
+
+
 def is_routed_down_gemm(row: Mapping[str, Any]) -> bool:
     """The routed expert GEMM that feeds combine (GEMM2 / down projection).
 
-    This is a shape fact, not a display-path guess: a routed GEMM whose
-    output returns to the model width is the combine producer. The first
-    grouped GEMM writes the expert intermediate width and therefore does
-    not claim this stage.
+    This combines the op declaration's GEMM fact with the output shape: a
+    routed GEMM whose output returns to the model width is the combine
+    producer. The first grouped GEMM writes the expert intermediate width,
+    and permute/combine rows are not GEMMs, so neither claims this stage.
     """
-    if not row.get("moe_block_member") or str(row.get("op") or "") not in _LINEAR_OPS:
+    if not row.get("moe_block_member") or not _is_gemm_row(row):
         return False
     dims = row.get("node_dims") or {}
     d_model = dims.get("d_model") if isinstance(dims, Mapping) else None
@@ -159,8 +244,7 @@ def is_cp_ulysses_comm(row: Mapping[str, Any], parallel: Any = None) -> bool:
     """
     if not _is_attention(row) or row.get("comm_route_fanout"):
         return False
-    if str(row.get("op") or row.get("comm_op") or "") not in (
-            "all_to_all", "all_gather"):
+    if str(row.get("op") or row.get("comm_op") or "") not in _ULYSSES_COMM_OPS:
         return False
     cp = int(getattr(parallel, "cp", 1) or 1)
     scheme = str(getattr(parallel, "cp_scheme", "pcp") or "pcp")
@@ -300,11 +384,11 @@ def _tbo(stages: Mapping[str, Any]) -> tuple[float, str]:
 
 
 def overlap_time(serial: Optional[float], routed: float, mode: Any,
-                  *, combine: float = 0.0,
-                  stages: Optional[Mapping[str, Any]] = None,
-                  stage_comm: Optional[Mapping[str, Any]] = None,
-                  cp_comm: Any = None,
-                  features: Any = None) -> dict[str, Any]:
+                 *, combine: float = 0.0,
+                 stages: Optional[Mapping[str, Any]] = None,
+                 stage_comm: Optional[Mapping[str, Any]] = None,
+                 cp_comm: Any = None,
+                 features: Any = None) -> OverlapResult:
     """A step's critical path under the requested overlap plan.
 
     `stages` is the preferred input: it carries the SGLang stage split
@@ -354,6 +438,15 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
             return None
         return serial - min(hidden + feature_hidden, compute_budget)
 
+    def final_plan(hidden: float) -> tuple[
+            Optional[float], float, float, float]:
+        time = final_time(hidden)
+        if time is None:
+            return None, 0.0, 0.0, 0.0
+        total_hidden = serial - time
+        by_mode = min(hidden, total_hidden)
+        return time, total_hidden, by_mode, total_hidden - by_mode
+
     if requested_mode == "auto":
         # The planner owns the schedule choice: compare the final critical
         # paths after the non-routed features and the global compute budget,
@@ -370,17 +463,27 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
 
     plans: dict[str, Any] = {}
     if stage_times:
+        sbo_final = final_plan(sbo_hidden)
+        tbo_final = final_plan(tbo_hidden)
         plans = {
             "sbo": {
                 "hidden_comm_s": sbo_hidden,
                 "t_sol_s": (None if serial is None
                             else serial - sbo_hidden),
+                "final_t_sol_s": sbo_final[0],
+                "final_hidden_comm_s": sbo_final[1],
+                "final_hidden_by_mode_s": sbo_final[2],
+                "final_hidden_by_features_s": sbo_final[3],
                 "formula": sbo_formula,
             },
             "tbo": {
                 "hidden_comm_s": tbo_hidden,
                 "t_sol_s": (None if serial is None
                             else serial - tbo_hidden),
+                "final_t_sol_s": tbo_final[0],
+                "final_hidden_comm_s": tbo_final[1],
+                "final_hidden_by_mode_s": tbo_final[2],
+                "final_hidden_by_features_s": tbo_final[3],
                 "formula": tbo_formula,
             },
         }

@@ -32248,7 +32248,7 @@
         "mem_read_bytes": 3020741952,
         "mem_write_bytes": 2726586176,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.0032115228662801263,
+        "t_sol_s": 0.002039607204057904,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 311169024
       }

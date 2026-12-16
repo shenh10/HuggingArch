@@ -20,7 +20,9 @@ from backend.api.gallery_frontier import (FrontierView, build_frontier,
 from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
                                         GPU_MEMORY_FRACTION_DEFAULT,
                                         LAUNCH_FLOOR_US_DEFAULT)
-from backend.inference.overlap import PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE
+from backend.inference.overlap import (
+    OverlapFeature, OverlapMode, PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE,
+)
 from backend.inference.sweep_grid import (SPEC_ACCEPTANCE_DEFAULT,
                                           SPEC_DRAFT_TOKENS, GALLERY_GPUS,
                                           GALLERY_LANDING_GPU, GALLERY_SEQ_LENS)
@@ -67,9 +69,9 @@ async def gallery_frontier(
         acceptance_rate: float = Query(SPEC_ACCEPTANCE_DEFAULT, gt=0.0,
                                        le=1.0),
         speculative_draft: Optional[Literal["recursive"]] = None,
-        overlap_mode: Literal["none", "sbo", "tbo"] = PUBLIC_OVERLAP_MODE,
+        overlap_mode: OverlapMode = PUBLIC_OVERLAP_MODE,
         overlap_features: Annotated[
-            Optional[List[Literal["tp_allreduce", "cp_ulysses"]]], Query()
+            Optional[List[OverlapFeature]], Query()
         ] = None,
         priority: str = "",
         have_tag: int = 0,

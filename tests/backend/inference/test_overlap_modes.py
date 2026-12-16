@@ -10,7 +10,10 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.api._models import InferenceEstimateRequest
+from backend.api._models import (
+    InferenceEstimateRequest, InferenceEstimateSweepRequest,
+    InferenceParallelSweepRequest,
+)
 from backend.api.estimate_env import resolve_estimate_environment
 from backend.inference.capacity import (
     _PHASE_LAUNCH_TOTALS, _sum_phase_launches, estimate_capacity,
@@ -18,7 +21,8 @@ from backend.inference.capacity import (
 from backend.inference.sol_law import servingLawPoints
 from backend.inference.overlap import (
     DEFAULT_OVERLAP_FEATURES, OVERLAP_FEATURES, OVERLAP_MODES,
-    OverlapStage, overlap_features, overlap_mode, overlap_time, row_stage,
+    PUBLIC_OVERLAP_MODE, OverlapStage, overlap_features, overlap_mode,
+    overlap_time, row_stage,
 )
 from backend.inference.card import Card
 from backend.inference.parallel_config import ParallelConfig
@@ -201,6 +205,24 @@ class TestOverlapArithmetic(unittest.TestCase):
               "moe_block_member": True, "node_dims": {"d_model": 2048},
               "shape_out": [16, 2048, 2048]},
              OverlapStage.ROUTED_EXPERT_DOWN_GEMM),
+            ({"role": "ffn_moe", "op": "linear",
+              "moe_block_member": True, "node_dims": {"d_model": 2048},
+              "shape_weight": [16, 2048, 768],
+              "shape_out": [16, 2048, 2048]},
+             OverlapStage.ROUTED_EXPERT_DOWN_GEMM),
+            ({"role": "ffn_moe", "op": "linear",
+              "moe_block_member": True, "node_dims": {"d_model": 2048},
+              "shape_weight": [16, 768, 2048],
+              "shape_out": [16, 2048, 768]},
+             OverlapStage.ROUTED_EXPERT),
+            ({"role": "ffn_moe", "op": "permute",
+              "moe_block_member": True, "node_dims": {"d_model": 2048},
+              "shape_out": [16, 2048, 2048]},
+             OverlapStage.ROUTED_EXPERT),
+            ({"role": "ffn_moe", "op": "combine",
+              "moe_block_member": True, "node_dims": {"d_model": 2048},
+              "shape_out": [1, 4096, 2048]},
+             OverlapStage.ROUTED_EXPERT),
             ({"role": "ffn_dense", "op": "all_to_all",
               "comm_route_leg": "dispatch"}, OverlapStage.ROUTED_DISPATCH),
             ({"role": "ffn_dense", "op": "all_to_all",
@@ -235,6 +257,16 @@ class TestOverlapArithmetic(unittest.TestCase):
             InferenceEstimateRequest(
                 model_id="m", gpu_sku="H200",
                 overlap_features=["fused_norm"])
+
+    def test_request_boundaries_own_their_overlap_defaults(self):
+        estimate = InferenceEstimateRequest(model_id="m", gpu_sku="H200")
+        row = InferenceEstimateSweepRequest(
+            model_id="m", gpu_sku="H200", seq_lens=[1024])
+        parallel = InferenceParallelSweepRequest(
+            model_id="m", gpu_sku="", contexts=[1024], modes=["tp_tp"])
+        self.assertEqual(estimate.overlap_mode, "none")
+        self.assertEqual(row.overlap_mode, "none")
+        self.assertEqual(parallel.overlap_mode, PUBLIC_OVERLAP_MODE)
 
     def test_the_estimate_prices_the_mode_without_moving_traffic(self):
         results = {mode: _result(mode) for mode in OVERLAP_MODES}
@@ -293,46 +325,101 @@ class TestOverlapArithmetic(unittest.TestCase):
     def test_chunked_prefill_overlap_blocks_sum_instead_of_reusing_one(self):
         """A chunked prefill's overlap block must sum its chunks, not reuse
         the un-chunked phase's metadata beside a folded time."""
-        def launch(t_sol: float, hidden: float) -> dict:
+        stages = {
+            "routed_dispatch": 2.0, "routed_combine": 3.0,
+            "shared_expert": 4.0, "routed_expert_down_gemm": 5.0,
+            "attention": 6.0, "dense_ffn": 0.0, "routed_expert": 0.0,
+            "tp_all_reduce": 0.0, "other": 0.0,
+        }
+        comm = {key: 0.0 for key in stages}
+        comm.update({"routed_dispatch": 2.0, "routed_combine": 3.0})
+
+        def launch(scale: float) -> dict:
             phase = dict.fromkeys(_PHASE_LAUNCH_TOTALS, 0.0)
+            walked = {key: value * scale for key, value in stages.items()}
+            overlap = overlap_time(
+                sum(walked.values()), 0.0, "sbo", stages=walked,
+                stage_comm=comm, features=[])
+            routed = walked["routed_dispatch"] + walked["routed_combine"]
+            by_bound = {
+                "compute": sum(walked.values()) - routed,
+                "comm": max(0.0, routed - float(overlap["hidden_comm_s"])),
+            }
             phase.update(
-                t_sol_s=t_sol,
-                overlap={
-                    "mode": "sbo",
-                    "features": ["tp_allreduce", "cp_ulysses"],
-                    "serial_t_sol_s": t_sol + hidden,
-                    "t_sol_s": t_sol,
-                    "hidden_comm_s": hidden,
-                    "hidden_by_mode_s": hidden,
-                    "hidden_by_features_s": 0.0,
-                    "stage_t_sol_s": {
-                        "routed_dispatch": hidden,
-                        "routed_combine": hidden,
-                    },
-                    "feature_overlap": {
-                        "tp_allreduce": {
-                            "selected": True,
-                            "eligible_comm_s": 0.0,
-                            "hidden_comm_s": 0.0,
-                        },
-                        "cp_ulysses": {
-                            "selected": True,
-                            "eligible_comm_s": 0.0,
-                            "hidden_comm_s": 0.0,
-                        },
-                    },
-                },
-            )
+                t_sol_s=overlap["t_sol_s"], t_sol_by_bound=by_bound,
+                overlap=overlap)
             return phase
 
-        folded = _sum_phase_launches(
-            [launch(8.0, 2.0), launch(6.0, 1.0)], repeat=1)
-        self.assertEqual(folded["t_sol_s"], 14.0)
-        self.assertEqual(folded["overlap"]["serial_t_sol_s"], 17.0)
-        self.assertEqual(folded["overlap"]["hidden_comm_s"], 3.0)
-        self.assertEqual(folded["overlap"]["t_sol_s"], 14.0)
+        chunks = [launch(1.0), launch(0.5)]
+        folded = _sum_phase_launches(chunks, repeat=1)
+        for field in ("serial_t_sol_s", "hidden_comm_s", "t_sol_s"):
+            self.assertEqual(
+                folded["overlap"][field],
+                sum(chunk["overlap"][field] for chunk in chunks))
+        self.assertEqual(folded["t_sol_s"], folded["overlap"]["t_sol_s"])
         self.assertEqual(
             folded["overlap"]["stage_t_sol_s"]["routed_dispatch"], 3.0)
+        for plan in ("sbo", "tbo"):
+            self.assertIn(plan, folded["overlap"]["plans"])
+            for field in ("hidden_comm_s", "t_sol_s", "final_t_sol_s",
+                          "final_hidden_comm_s", "final_hidden_by_mode_s",
+                          "final_hidden_by_features_s"):
+                self.assertEqual(
+                    folded["overlap"]["plans"][plan][field],
+                    sum(chunk["overlap"]["plans"][plan][field]
+                        for chunk in chunks))
+
+    def test_chunked_auto_selects_one_schedule_for_the_folded_endpoint(self):
+        """A folded `auto` plan names the better summed schedule, not chunk 1."""
+        def phase(stages: dict, mode: str = "auto") -> dict:
+            out = dict.fromkeys(_PHASE_LAUNCH_TOTALS, 0.0)
+            overlap = overlap_time(
+                sum(stages.values()), 0.0, mode, stages=stages,
+                stage_comm={key: 0.0 for key in stages}, features=[])
+            comm = stages["routed_dispatch"] + stages["routed_combine"]
+            by_bound = {
+                "compute": sum(stages.values()) - comm,
+                "comm": max(0.0, comm - float(overlap["hidden_comm_s"])),
+            }
+            out.update(t_sol_s=overlap["t_sol_s"],
+                       t_sol_by_bound=by_bound, overlap=overlap)
+            return out
+
+        # The first chunk favors SBO, the second TBO. The endpoint's answer is
+        # the schedule with the lower summed plan time, with SBO winning ties.
+        sbo_favor = {
+            "routed_dispatch": 2.0, "routed_combine": 2.0,
+            "shared_expert": 6.0, "routed_expert_down_gemm": 6.0,
+            "attention": 0.0, "dense_ffn": 0.0, "routed_expert": 0.0,
+            "tp_all_reduce": 0.0, "other": 0.0,
+        }
+        tbo_favor = {
+            "routed_dispatch": 6.0, "routed_combine": 6.0,
+            "shared_expert": 1.0, "routed_expert_down_gemm": 1.0,
+            "attention": 2.0, "dense_ffn": 0.0, "routed_expert": 0.0,
+            "tp_all_reduce": 0.0, "other": 0.0,
+        }
+        chunks = [phase(sbo_favor), phase(tbo_favor)]
+        folded = _sum_phase_launches(chunks, repeat=1)
+        plans = folded["overlap"]["plans"]
+        selected = ("tbo"
+                    if plans["tbo"]["final_t_sol_s"]
+                    < plans["sbo"]["final_t_sol_s"]
+                    else "sbo")
+        self.assertEqual(folded["overlap"]["mode"], selected)
+        self.assertEqual(folded["overlap"]["formula"],
+                         plans[selected]["formula"])
+        self.assertEqual(folded["overlap"]["t_sol_s"],
+                         plans[selected]["final_t_sol_s"])
+        self.assertEqual(folded["overlap"]["hidden_comm_s"],
+                         plans[selected]["final_hidden_comm_s"])
+        self.assertEqual(folded["overlap"]["hidden_by_mode_s"],
+                         plans[selected]["final_hidden_by_mode_s"])
+        self.assertEqual(folded["overlap"]["hidden_by_features_s"],
+                         plans[selected]["final_hidden_by_features_s"])
+        self.assertEqual(folded["t_sol_s"], folded["overlap"]["t_sol_s"])
+        self.assertEqual(sum(folded["t_sol_by_bound"].values()),
+                         folded["t_sol_s"])
 
 
 class TestServingLawProjection(unittest.TestCase):

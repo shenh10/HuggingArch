@@ -355,6 +355,19 @@ def is_join_name(op: str) -> bool:
     return spec is not None and spec.shape_kind is ShapeKind.AXIS_CONCAT
 
 
+def is_gemm_name(op: str) -> bool:
+    """Whether an op's own declaration says it is a GEMM.
+
+    A consumer classifying a row should ask this shared reader rather than
+    importing the registry: the fact belongs to `OpSpec.gemm`, and the
+    boundary keeps inference from rebuilding a registry lookup of its own.
+    """
+    from backend.arch.ops import OP_REGISTRY
+
+    spec = OP_REGISTRY.get(op)
+    return spec is not None and bool(spec.gemm)
+
+
 def verify_all() -> Dict[str, List[str]]:
     """`{where: [one sentence per disagreement]}`, empty when every declared
     set agrees with the registry in the directions its rule binds.
