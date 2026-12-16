@@ -22,7 +22,7 @@ export type InferHash = {
   gpu: string;
   selection: string;
   framework: string;
-  /** Routed-MoE overlap mode: none, sbo, or tbo. */
+  /** Routed-MoE overlap mode: none, sbo, tbo, or auto. */
   overlap: string;
   /** Non-routed overlap features, comma-separated; `none` means none. */
   overlap_features: string;

@@ -79,6 +79,8 @@ export type PhaseMetrics = {
     per_stage?: number[];
   };
   note?: string;
+  /** The communication/compute overlap plan this phase was priced under. */
+  overlap?: Overlap;
   binding?: {
     s_prefix_cached?: number;
     /** The verify forward's width, K + 1. */
@@ -111,6 +113,40 @@ export type PhaseMetrics = {
   speculative_draft?: SpeculativeDraftTerm;
   /** Fold of this step's Program walk. The per-op table paints this tree. */
   flops_by_module?: ModuleFoldRow[];
+};
+
+export type OverlapPlan = {
+  hidden_comm_s?: number;
+  t_sol_s?: number | null;
+  formula?: string;
+};
+
+export type Overlap = {
+  mode?: string;
+  requested_mode?: string;
+  features?: string[];
+  serial_t_sol_s?: number | null;
+  stage_t_sol_s?: Record<string, number>;
+  routed_comm_s?: number;
+  dispatch_comm_s?: number;
+  combine_comm_s?: number;
+  shared_expert_s?: number;
+  routed_expert_s?: number;
+  routed_down_gemm_s?: number;
+  tp_allreduce_comm_s?: number;
+  attention_comm_s?: number;
+  cp_ulysses_comm_s?: number;
+  hidden_comm_s?: number;
+  hidden_by_mode_s?: number;
+  hidden_by_features_s?: number;
+  feature_overlap?: Record<string, {
+    selected?: boolean;
+    eligible_comm_s?: number;
+    hidden_comm_s?: number;
+  }>;
+  plans?: Record<"sbo" | "tbo", OverlapPlan>;
+  t_sol_s?: number | null;
+  formula?: string;
 };
 
 export type ModuleFoldRow = {

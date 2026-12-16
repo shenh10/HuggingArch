@@ -131,9 +131,6 @@ export function PlanCard(props: {
   kvBlockServed: number[];
   /** Kernel times: measured where the corpus has the framework's kernel, or SOL only. */
   measured: boolean;
-  /** Routed-MoE overlap mode: none, SBO, or TBO. */
-  overlapMode: "none" | "sbo" | "tbo";
-  onOverlapMode: (v: "none" | "sbo" | "tbo") => void;
   /** Non-routed overlap mechanisms; the default is both of them. */
   overlapFeatures: OverlapFeature[];
   onOverlapFeatures: (v: OverlapFeature[]) => void;
@@ -319,22 +316,6 @@ export function PlanCard(props: {
           <div id="infer-kv-block-note" className="mt-1 text-11 text-gray-500">
             Tokens per paged-KV block. Part of every cache-reading kernel&apos;s
             measurement key, so a page nothing measured finds no row.
-          </div>
-        </div>
-        <div>
-          <label htmlFor="infer-overlap" className="block text-sm font-medium text-gray-700 mb-1">Routed-MoE overlap</label>
-          <select
-            id="infer-overlap"
-            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-400 focus:border-amber-500 bg-white"
-            value={props.overlapMode}
-            onChange={(e) => props.onOverlapMode(e.target.value as "none" | "sbo" | "tbo")}
-          >
-            <option value="none">None (serial SOL)</option>
-            <option value="sbo">SBO (single batch)</option>
-            <option value="tbo">TBO (two batches)</option>
-          </select>
-          <div className="mt-1 text-11 text-gray-500">
-            Hides routed expert-parallel exchanges behind compute; the response states the modelled critical path.
           </div>
         </div>
         <div>

@@ -528,10 +528,11 @@ class InferenceEstimateRequest(PrecisionRequest):
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
     # Routed-MoE overlap the deployment asks for. `none` keeps the serial
     # roofline; `sbo` / `tbo` apply the first-order critical-path models in
-    # `inference/overlap.py` to the routed all-to-alls. This is a plan
-    # option, not a framework server flag: Gallery and Scaling use the
-    # post-fusion graph mode and still default to SBO.
-    overlap_mode: Literal["none", "sbo", "tbo"] = "none"
+    # `inference/overlap.py` to the routed all-to-alls; `auto` lets the
+    # planner choose the better of the two. This is a plan option, not a
+    # framework server flag: Gallery and Scaling use the post-fusion graph
+    # mode and still default to SBO.
+    overlap_mode: Literal["none", "sbo", "tbo", "auto"] = "none"
     # Non-routed communication/compute overlap mechanisms. These are plan
     # options beside `overlap_mode`: TP tail all-reduces (never the fused
     # AllReduce+RMSNorm rows the fusion plan already owns) and CP/Ulysses

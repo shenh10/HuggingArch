@@ -47,6 +47,7 @@ import { CompareSummary } from "./CompareSummary";
 import { CompareTradeoff } from "./CompareTradeoff";
 import { DataTable, type ColumnDef } from "../DataTable";
 import { ComputeGraph, graphWorkload, type GraphTarget } from "./ComputeGraph";
+import { OverlapTimeline } from "./OverlapTimeline";
 import { EncoderResults, MediaForm, requestMedia, useMediaInputs, type MediaDraft } from "./EncoderTab";
 import { MemBudget } from "./MemBudget";
 import { PhaseTable } from "./PhaseTable";
@@ -95,7 +96,9 @@ export function Inference() {
   // own kernel) is still read from a link that names it.
   const [selectionMode, setSelectionMode] = useState<"envelope" | "latest" | "theoretical_only">("envelope");
   const [framework, setFramework] = useState("");
-  const [overlapMode, setOverlapMode] = useState<"none" | "sbo" | "tbo">("none");
+  const [overlapMode, setOverlapMode] = useState<
+    "none" | "sbo" | "tbo" | "auto"
+  >("auto");
   const [overlapFeatures, setOverlapFeatures] = useState<OverlapFeature[]>([
     ...OVERLAP_FEATURES,
   ]);
@@ -341,7 +344,8 @@ export function Inference() {
       setSelectionMode("latest");
     }
     if (h.framework) setFramework(h.framework);
-    if (h.overlap === "sbo" || h.overlap === "tbo" || h.overlap === "none") {
+    if (h.overlap === "sbo" || h.overlap === "tbo" || h.overlap === "none"
+        || h.overlap === "auto") {
       setOverlapMode(h.overlap);
     }
     if (h.overlap_features !== undefined) {
@@ -896,7 +900,9 @@ export function Inference() {
           outTok={outTok}
           selectionMode={selectionMode}
           framework={framework}
-          overlapMode={overlapMode === "none" ? undefined : overlapMode}
+          overlapMode={overlapMode === "none" || overlapMode === "auto"
+            ? undefined
+            : overlapMode}
           overlapFeatures={overlapFeatures}
           kvBlock={kvBlock}
           moeEnabled={moeEnabled}
@@ -930,8 +936,6 @@ export function Inference() {
           kvBlockServed={kvPaging.served}
           measured={selectionMode !== "theoretical_only"}
           onMeasured={(m) => setSelectionMode(m ? "envelope" : "theoretical_only")}
-          overlapMode={overlapMode}
-          onOverlapMode={setOverlapMode}
           overlapFeatures={overlapFeatures}
           onOverlapFeatures={setOverlapFeatures}
           calibration={calibration}
@@ -1060,6 +1064,7 @@ export function Inference() {
           target={result.target}
         />
         )}
+        {result && <OverlapTimeline phase={result.data.phases?.decode ?? result.data.phases?.prefill} />}
         {/* What each collective of the step runs on, and why it won. Nothing
          *  to open where the step has no collective carrying its choice. */}
         {result && hasCommChoice(result.data) && (

@@ -1975,10 +1975,10 @@ export function ScalingPanel(props: {
   outTok?: number;
   selectionMode?: string;
   framework?: string;
-  /** The Plan card's routed-MoE overlap choice. Undefined keeps this panel's
-   *  own SBO default; an explicit SBO/TBO overrides it. `none` is not sent:
-   *  the public sweep's default is SBO, not the direct estimate's serial
-   *  default. */
+  /** The Inference page's routed-MoE overlap choice. Undefined keeps this
+   *  panel's own SBO default; an explicit SBO/TBO overrides it. `none` and
+   *  `auto` are not sent: the public sweep's default is SBO, not the direct
+   *  estimate's serial or planner default. */
   overlapMode?: "sbo" | "tbo";
   /** Non-routed overlap mechanisms. Undefined keeps the public default:
    *  both of them selected. */

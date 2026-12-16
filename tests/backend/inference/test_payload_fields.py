@@ -306,12 +306,14 @@ ADDED["gpu.scaleup_fabric"] = (
 _OVERLAP = ("the communication/compute overlap critical path the phase "
             "was priced under")
 ADDED["overlap_mode"] = (
-    "the request's routed-MoE overlap mode: `none` (serial), `sbo`, or `tbo`")
+    "the request's routed-MoE overlap mode: `none` (serial), `sbo`, "
+    "`tbo`, or `auto` (the planner chooses SBO or TBO)")
 ADDED["overlap_features[*]"] = (
     "the request's non-routed overlap features: TP-allreduce, CP/Ulysses "
     "attention")
 for _phase in ("prefill", "decode"):
     for _field in ("mode", "features[*]", "serial_t_sol_s",
+                   "requested_mode",
                    "routed_comm_s", "dispatch_comm_s", "combine_comm_s",
                    "shared_expert_s", "routed_expert_s",
                    "routed_down_gemm_s", "tp_allreduce_comm_s",
@@ -329,6 +331,11 @@ for _phase in ("prefill", "decode"):
         for _field in ("selected", "eligible_comm_s", "hidden_comm_s"):
             ADDED[
                 f"phases.{_phase}.overlap.feature_overlap.{_feature}.{_field}"
+            ] = _OVERLAP
+    for _plan in ("sbo", "tbo"):
+        for _field in ("hidden_comm_s", "t_sol_s", "formula"):
+            ADDED[
+                f"phases.{_phase}.overlap.plans.{_plan}.{_field}"
             ] = _OVERLAP
 ADDED["gpu.c2c_gbps"] = (
     "the host link one accelerator has to its CPU, per-direction — NVLink-C2C "

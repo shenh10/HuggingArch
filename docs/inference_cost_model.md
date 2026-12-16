@@ -172,7 +172,12 @@ measures empty and small collectives and launches.
 
 **Overlap is a plan, not a row change.** Rows stay the account: the step
 is the sum of its rows unless the request names a communication/compute
-overlap plan. A direct estimate defaults `overlap_mode` to `none`; its
+overlap plan. The Inference page defaults to `auto`, the planner chooses
+the better final critical path — SBO or TBO after the non-routed features
+and the global compute budget — and the page draws both timelines beside
+the stage split, so the reader sees the two schedules rather than choosing
+between them; a direct API estimate still defaults `overlap_mode` to
+`none`. Its
 `overlap_features` default to both non-routed mechanisms, and an empty
 list is the fully serial plan. Gallery and Scaling default to SBO and both
 features. Within a row the four terms are still alternative bounds, never
@@ -184,12 +189,16 @@ The request carries two independent selections:
 
 | Field | Values | Default |
 |---|---|---|
-| `overlap_mode` | `none`, `sbo`, `tbo` | `none` for a direct estimate; `sbo` for Gallery and Scaling |
+| `overlap_mode` | `none`, `sbo`, `tbo`, `auto` | `none` for a direct API estimate; `auto` for the Inference page; `sbo` for Gallery and Scaling |
 | `overlap_features` | `tp_allreduce`, `cp_ulysses` | both; `[]` selects none |
 
 Both fields change only the SOL critical path. FLOPs, HBM bytes, wire bytes
 and capacity are unchanged, and no communication is given a second traversal
 at full link bandwidth.
+`auto` is a request, not a schedule: the response's `mode` names the SBO or
+TBO the planner chose, and `requested_mode` says `auto`. The choice compares
+the final `t_sol_s` under the selected `overlap_features`, not the routed
+window alone.
 
 ### Stage classification
 
@@ -263,6 +272,9 @@ times, routed dispatch/combine, shared expert, routed down GEMM, TP and CP
 communication, hidden time split by mode/features, and the formula. At
 `pp > 1`, where the published step is a stage sum without the routed stage
 split, the plan is echoed but not applied.
+The same block also carries `plans.sbo` and `plans.tbo`, the two
+mode-only critical paths and their hidden communication, so the timeline
+card can label every segment without inventing a second schedule.
 
 The measured overlay is still a per-row fold: Kernel Bench measures a launch
 or collective cell, not a scheduler's overlapped step, so `t_measured_s` and

@@ -529,7 +529,7 @@ export function PhaseTable({ result, target }: { result: Estimate; target: Graph
         </div>
       ) : (<>
       <div className="text-11 text-amber-700 mb-2">
-        ⚠ <span className="font-medium">No-overlap roofline.</span> t_SOL sums per-leaf t_op = max(t_compute, t_memory, t_comm, t_launch) — kernels assumed serial, no compute/comm overlap; every hop at the link latency, a cross-node hop also at the card's RDMA hop latency.
+        ⚠ <span className="font-medium">Serial leaf roofline, planner overlap.</span> Each leaf's t_op = max(t_compute, t_memory, t_comm, t_launch), with no compute/comm overlap inside a row. The phase t_SOL may apply the requested communication/compute overlap plan; the overlap schedule states what was hidden.
       </div>
       <div id="infer-phase-table" className="overflow-x-auto">
         <DataTable

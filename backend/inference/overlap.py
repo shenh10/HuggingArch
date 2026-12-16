@@ -2,9 +2,10 @@
 
 The serial roofline is the neutral default: a step is the sum of its rows.
 SBO/TBO and the feature overlaps are deployment choices that make one rank
-issue compute and a collective at the same time. They are modelled as a
-critical-path correction to that serial sum, never as a change to the rows'
-FLOPs, bytes, or wire volume.
+issue compute and a collective at the same time; `auto` asks the planner to
+choose the better routed schedule. They are modelled as a critical-path
+correction to that serial sum, never as a change to the rows' FLOPs, bytes,
+or wire volume.
 """
 from __future__ import annotations
 
@@ -12,8 +13,8 @@ from enum import Enum
 from typing import Any, Iterable, Literal, Mapping, Optional, Sequence
 
 
-OverlapMode = Literal["none", "sbo", "tbo"]
-OVERLAP_MODES: tuple[str, ...] = ("none", "sbo", "tbo")
+OverlapMode = Literal["none", "sbo", "tbo", "auto"]
+OVERLAP_MODES: tuple[str, ...] = ("none", "sbo", "tbo", "auto")
 DEFAULT_OVERLAP_MODE: OverlapMode = "none"
 PUBLIC_OVERLAP_MODE: OverlapMode = "sbo"
 
@@ -311,7 +312,7 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
     callers that have only aggregate data; without stages SBO falls back
     to the conservative old model and TBO to the aggregate two-batch bound.
     """
-    mode = overlap_mode(mode)
+    requested_mode = overlap_mode(mode)
     selected = overlap_features(features)
     serial = None if serial is None else float(serial)
     routed = max(0.0, float(routed or 0.0))
@@ -320,12 +321,69 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
     stage_comm_times = ({_stage_key(key).value: _nonnegative(value)
                          for key, value in (stage_comm or {}).items()})
     cp_comm_time = _nonnegative(cp_comm)
+    feature_hidden, feature_detail = (
+        (0.0, {}) if not stage_times
+        else _feature_plan(stage_times, stage_comm_times,
+                           cp_comm_time, selected))
     if stage_times:
         combine = stage_times.get(OverlapStage.ROUTED_COMBINE.value, 0.0)
         routed = (stage_times.get(OverlapStage.ROUTED_DISPATCH.value, 0.0)
                   + combine)
     else:
         stage_times = {}
+
+    comm_total = (sum(stage_comm_times.values())
+                  if stage_comm_times else
+                  routed + stage_times.get(
+                      OverlapStage.TP_ALL_REDUCE.value, 0.0) + cp_comm_time)
+    compute_budget = (None if serial is None
+                      else max(0.0, serial - comm_total))
+
+    if stage_times:
+        sbo_hidden, sbo_formula = _sbo(stage_times)
+        tbo_hidden, tbo_formula = _tbo(stage_times)
+    else:
+        non_routed = max(0.0, (serial or 0.0) - routed)
+        sbo_hidden = min(combine, non_routed)
+        tbo_hidden = min(routed, non_routed)
+        sbo_formula = "serial − min(combine, non-routed)"
+        tbo_formula = "max(non-routed, routed)"
+
+    def final_time(hidden: float) -> Optional[float]:
+        if serial is None or compute_budget is None:
+            return None
+        return serial - min(hidden + feature_hidden, compute_budget)
+
+    if requested_mode == "auto":
+        # The planner owns the schedule choice: compare the final critical
+        # paths after the non-routed features and the global compute budget,
+        # not the routed windows alone. SBO wins ties because it is the
+        # simpler single-batch schedule.
+        sbo_time = final_time(sbo_hidden)
+        tbo_time = final_time(tbo_hidden)
+        mode = "tbo" if (
+            sbo_time is not None and tbo_time is not None
+            and tbo_time < sbo_time
+        ) else "sbo"
+    else:
+        mode = requested_mode
+
+    plans: dict[str, Any] = {}
+    if stage_times:
+        plans = {
+            "sbo": {
+                "hidden_comm_s": sbo_hidden,
+                "t_sol_s": (None if serial is None
+                            else serial - sbo_hidden),
+                "formula": sbo_formula,
+            },
+            "tbo": {
+                "hidden_comm_s": tbo_hidden,
+                "t_sol_s": (None if serial is None
+                            else serial - tbo_hidden),
+                "formula": tbo_formula,
+            },
+        }
 
     mode_hidden = 0.0
     formula = "serial Σ max(compute, memory, comm, launch)"
@@ -340,21 +398,12 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
         mode_hidden = min(routed, max(0.0, (serial or 0.0) - routed))
         formula = "max(non-routed, routed)"
 
-    feature_hidden, feature_detail = (
-        (0.0, {}) if not stage_times
-        else _feature_plan(stage_times, stage_comm_times,
-                           cp_comm_time, selected))
     hidden = mode_hidden + feature_hidden
     if serial is not None:
         # Every hidden second still needs a second of non-communication work
         # to run beside. This is the global compute budget, not a per-stage
         # one: several collectives may run sequentially beside one compute
         # stream, but no plan may hide more communication than all compute.
-        comm_total = (sum(stage_comm_times.values())
-                      if stage_comm_times else
-                      routed + stage_times.get(
-                          OverlapStage.TP_ALL_REDUCE.value, 0.0) + cp_comm_time)
-        compute_budget = max(0.0, serial - comm_total)
         hidden = min(hidden, compute_budget)
         time = serial - hidden
         mode_hidden = min(mode_hidden, hidden)
@@ -367,6 +416,7 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
         formula = "serial − non-routed feature overlap (global compute budget)"
     return {
         "mode": mode,
+        "requested_mode": requested_mode,
         "features": list(selected),
         "serial_t_sol_s": serial,
         "stage_t_sol_s": dict(stage_times),
@@ -395,6 +445,7 @@ def overlap_time(serial: Optional[float], routed: float, mode: Any,
         "hidden_by_mode_s": mode_hidden,
         "hidden_by_features_s": feature_hidden,
         "feature_overlap": feature_detail,
+        "plans": plans,
         "t_sol_s": time,
         "formula": formula,
     }

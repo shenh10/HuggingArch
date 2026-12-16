@@ -188,7 +188,7 @@ pareto_front = _pareto_front
 # version): the entry, and what views read off it (the measured rates and a
 # drawn view). A drawing's fields change without the entry's, and an entry is
 # priced again only when its own do.
-_FRONTIER_SCHEMA = "gallery-frontier-v18"
+_FRONTIER_SCHEMA = "gallery-frontier-v19"
 _DRAWING_SCHEMA = "gallery-frontier-drawing-v9"
 _GALLERY_SELECTION = "envelope"
 #: The precision profile every frontier is priced under: as shipped.

@@ -41,7 +41,7 @@ def _result(mode: str):
 
 class TestOverlapArithmetic(unittest.TestCase):
     def test_modes_and_their_critical_paths(self):
-        self.assertEqual(OVERLAP_MODES, ("none", "sbo", "tbo"))
+        self.assertEqual(OVERLAP_MODES, ("none", "sbo", "tbo", "auto"))
         self.assertEqual(overlap_mode(None), "none")
         with self.assertRaises(ValueError):
             overlap_mode("dbo")
@@ -63,6 +63,8 @@ class TestOverlapArithmetic(unittest.TestCase):
                            stage_comm=comm, features=[])
         self.assertEqual(sbo["t_sol_s"], serial - 5.0)
         self.assertEqual(sbo["hidden_by_mode_s"], 5.0)
+        self.assertEqual(sbo["plans"]["sbo"]["t_sol_s"], sbo["t_sol_s"])
+        self.assertEqual(sbo["plans"]["sbo"]["hidden_comm_s"], 5.0)
         self.assertEqual(sbo["formula"],
                          "serial − min(dispatch, shared expert) "
                          "− min(combine, routed down GEMM)")
@@ -73,9 +75,70 @@ class TestOverlapArithmetic(unittest.TestCase):
                            stage_comm=comm, features=[])
         self.assertEqual(tbo["t_sol_s"],
                          serial - tbo["hidden_by_mode_s"])
+        self.assertEqual(tbo["plans"]["tbo"]["t_sol_s"], tbo["t_sol_s"])
+        self.assertEqual(
+            tbo["plans"]["tbo"]["hidden_comm_s"],
+            tbo["hidden_by_mode_s"])
         self.assertLess(tbo["hidden_by_mode_s"], serial)
         self.assertEqual(overlap_time(10.0, 4.0, "none")["t_sol_s"], 10.0)
         self.assertEqual(overlap_time(10.0, 0.0, "tbo")["t_sol_s"], 10.0)
+
+        # `auto` is the planner's mode: it picks the better final critical
+        # path and says both what was requested and what ran.
+        auto = overlap_time(serial, 0.0, "auto", stages=stages,
+                            stage_comm=comm, features=[])
+        self.assertEqual(auto["requested_mode"], "auto")
+        self.assertIn(auto["mode"], ("sbo", "tbo"))
+        self.assertEqual(auto["mode"], (
+            "tbo" if tbo["hidden_by_mode_s"] > sbo["hidden_by_mode_s"]
+            else "sbo"))
+        self.assertEqual(auto["t_sol_s"], (
+            tbo["t_sol_s"] if auto["mode"] == "tbo" else sbo["t_sol_s"]))
+
+    def test_auto_uses_the_final_critical_path_not_the_routed_window(self):
+        """A mode that hides more routed bytes is not better once the
+        non-routed features and the global compute budget are included."""
+        stages = {
+            "attention": 3.0, "dense_ffn": 10.0, "other": 10.0,
+            "shared_expert": 1.0, "routed_expert": 10.0,
+            "routed_expert_down_gemm": 1.0, "routed_dispatch": 2.0,
+            "routed_combine": 2.0, "tp_all_reduce": 3.0,
+        }
+        comm = {key: 0.0 for key in stages}
+        comm.update({
+            "dense_ffn": 10.0, "other": 10.0, "shared_expert": 1.0,
+            "routed_expert": 10.0, "routed_expert_down_gemm": 1.0,
+            "routed_dispatch": 2.0, "routed_combine": 2.0,
+            "tp_all_reduce": 3.0,
+        })
+        serial = sum(stages.values())
+        common = dict(stages=stages, stage_comm=comm,
+                      features=["tp_allreduce"])
+
+        sbo = overlap_time(serial, 0.0, "sbo", **common)
+        tbo = overlap_time(serial, 0.0, "tbo", **common)
+        auto = overlap_time(serial, 0.0, "auto", **common)
+
+        self.assertGreater(tbo["hidden_by_mode_s"],
+                           sbo["hidden_by_mode_s"])
+        self.assertEqual(sbo["t_sol_s"], tbo["t_sol_s"])
+        self.assertEqual(auto["mode"], "sbo")
+        self.assertEqual(auto["t_sol_s"], sbo["t_sol_s"])
+
+    def test_auto_uses_the_final_critical_path_without_a_stage_split(self):
+        """The legacy aggregate path still asks the planner, not a
+        hard-coded SBO fallback."""
+        sbo = overlap_time(10.0, 4.0, "sbo", combine=2.0)
+        tbo = overlap_time(10.0, 4.0, "tbo", combine=2.0)
+        auto = overlap_time(10.0, 4.0, "auto", combine=2.0)
+
+        self.assertEqual((sbo["mode"], sbo["t_sol_s"]), ("sbo", 8.0))
+        self.assertEqual((tbo["mode"], tbo["t_sol_s"]), ("tbo", 6.0))
+        self.assertEqual((auto["mode"], auto["t_sol_s"]), ("tbo", 6.0))
+
+        withheld = overlap_time(None, 4.0, "auto", combine=2.0)
+        self.assertEqual(withheld["mode"], "sbo")
+        self.assertIsNone(withheld["t_sol_s"])
 
     def test_feature_overlap_and_fused_norm_is_not_double_counted(self):
         self.assertEqual(OVERLAP_FEATURES,
@@ -161,6 +224,10 @@ class TestOverlapArithmetic(unittest.TestCase):
             InferenceEstimateRequest(
                 model_id="m", gpu_sku="H200", overlap_mode="tbo").overlap_mode,
             "tbo")
+        self.assertEqual(
+            InferenceEstimateRequest(
+                model_id="m", gpu_sku="H200", overlap_mode="auto").overlap_mode,
+            "auto")
         with self.assertRaises(ValueError):
             InferenceEstimateRequest(
                 model_id="m", gpu_sku="H200", overlap_mode="dbo")
@@ -170,12 +237,18 @@ class TestOverlapArithmetic(unittest.TestCase):
                 overlap_features=["fused_norm"])
 
     def test_the_estimate_prices_the_mode_without_moving_traffic(self):
-        none, sbo, tbo = (_result(mode) for mode in OVERLAP_MODES)
+        results = {mode: _result(mode) for mode in OVERLAP_MODES}
+        none, sbo, tbo, auto = (
+            results[mode] for mode in OVERLAP_MODES)
         self.assertEqual(none["overlap_mode"], "none")
-        for mode, result in zip(OVERLAP_MODES, (none, sbo, tbo), strict=True):
+        for mode, result in results.items():
             phase = result["phases"]["decode"]
             self.assertEqual(result["overlap_mode"], mode)
-            self.assertEqual(phase["overlap"]["mode"], mode)
+            if mode == "auto":
+                self.assertEqual(phase["overlap"]["requested_mode"], "auto")
+                self.assertIn(phase["overlap"]["mode"], ("sbo", "tbo"))
+            else:
+                self.assertEqual(phase["overlap"]["mode"], mode)
             self.assertEqual(phase["flops_per_step"],
                              none["phases"]["decode"]["flops_per_step"])
             self.assertEqual(phase["total_bytes"],
@@ -209,6 +282,13 @@ class TestOverlapArithmetic(unittest.TestCase):
         self.assertIn("routed_moe_overlap", ids)
         self.assertNotIn("routed_moe_overlap",
                          [a["id"] for a in none["assumptions"]])
+
+        auto_overlap = auto["phases"]["decode"]["overlap"]
+        self.assertEqual(auto_overlap["requested_mode"], "auto")
+        self.assertEqual(
+            auto_overlap["mode"],
+            "tbo" if tbo["phases"]["decode"]["t_sol_s"]
+            < sbo["phases"]["decode"]["t_sol_s"] else "sbo")
 
     def test_chunked_prefill_overlap_blocks_sum_instead_of_reusing_one(self):
         """A chunked prefill's overlap block must sum its chunks, not reuse
@@ -291,6 +371,10 @@ class TestServingLawProjection(unittest.TestCase):
                             decode["none"]["t_sol_s"])
         self.assertLessEqual(decode["tbo"]["t_sol_s"],
                              decode["sbo"]["t_sol_s"])
+        self.assertEqual(decode["auto"]["overlap"]["requested_mode"], "auto")
+        self.assertEqual(
+            decode["auto"]["t_sol_s"],
+            min(decode["sbo"]["t_sol_s"], decode["tbo"]["t_sol_s"]))
 
 
 def _record(environment):
