@@ -30,21 +30,6 @@
 #   d_w13_scale_w / d_w2_scale_w (scale-grid widths).
 role: ffn_moe
 description: "Routed expert bank of soft-capped SwiGLU FFNs with FP4/FP8-packed storage, expert-parallel placement (the expert axis splits, the FFN width is held whole) and modelopt-style `_weight_scale`/`_amax` sidecars declared as quantization metadata. Inkling-2 experts."
-custom_ops:
-  packed_quant_expert_linear:
-    flops: "2 * B * s_ctx * In_logical * Out"
-    params: "(In_logical // pack) * Out"
-    weight_shape: [Out, "In_logical // pack"]
-    signature:
-      x: [B, s_ctx, "In_logical // pack"]
-      w_scale: [E_copies, Out, ScaleW]
-    shape_kind: axis_replace
-    out_key: Out
-    axis_locked: -1
-    couples_on: ["In_logical // pack"]
-    weight_tensor_suffix: ""
-    formula: "y = dequant(w_packed, w_scale) . x  (modelopt NVFP4: E2M1 packed 2-per-U8 + E4M3 scale per 16; FP8-E4M3 on the tail layers)"
-    description: "Per-expert linear over the dispatch buffer against the packed expert bank the node owns at its STORED shape (modeling_inkling2_loop.py:874-910 — Inkling2LoopExperts.gate_up_proj / down_proj are naked nn.Parameter banks with the experts on the leading axis; the checkpoint names them w13_weight / w2_weight). No registered op owns a weight whose stored contraction width differs from the logical one (a scheme would emit that storage; this checkpoint's `_weight_scale`/`_amax`/`_outer_scale_denominator` sidecar naming matches no registered scheme), so the storage is declared directly and the dequantization is the kernel's in-flight detail."
 graph:
   w13_weight:  { op: packed_quant_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
                  shape: [n_expert_copies, "2 * d_ffn", d_w13_in_stored],

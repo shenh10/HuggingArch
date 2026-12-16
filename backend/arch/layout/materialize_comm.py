@@ -183,6 +183,10 @@ class PhysicalCollective:
     #: (`materialize_rows.exchange_row`), and every other collective — the
     #: Ulysses CP exchange included — carries None and is priced flat.
     route_fanout: Optional[RouteFanout] = None
+    #: Which routed-MoE leg an exchange is: `dispatch` at the dispatch op's
+    #: output, `combine` at the combine op's input. None on every other
+    #: exchange, which has no routed leg to name.
+    route_leg: Optional[str] = None
     #: The reduction operator of a reducing collective (`all_reduce`,
     #: `reduce_scatter`), as the finalized Partial declared it. Price is
     #: the same for every single-value reducer — the payload is the output
@@ -593,6 +597,7 @@ def _comm_layers(
             # every collective that is not a routed exchange.
             "comm_route_fanout": (event.route_fanout.as_dict()
                                   if event.route_fanout is not None else None),
+            "comm_route_leg": event.route_leg,
             "tensor_bytes": event.payload_bytes,
             # The shapes' whole extents (`materializer._int_shape`), laws
             # where they grow with the workload; read at a point they are

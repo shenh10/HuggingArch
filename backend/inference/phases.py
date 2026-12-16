@@ -1663,6 +1663,12 @@ def compute_per_op_timing(
             # that is not a routed exchange.
             comm_route_fanout = (m.get("comm_route_fanout") or None
                                  if is_comm else None)
+            # Which routed-MoE leg this exchange is. A framework may hide one
+            # side behind its own kernel (SBO hides the combine leg); the row
+            # carries which so a plan cannot mistake an absent exchange for
+            # an absent dispatch or combine.
+            comm_route_leg = (str(m.get("comm_route_leg") or "")
+                              if is_comm else "")
             # The reduction operator of a reducing collective, as the walk
             # published it. `comm_op` says all_reduce; it cannot say whether
             # that is ncclSum or ncclMax, which costs the same and is not
@@ -2144,6 +2150,7 @@ def compute_per_op_timing(
                 # collective (a Ulysses CP exchange is flat, and that is a
                 # fact about it rather than a missing one).
                 "comm_route_fanout": comm_route_fanout,
+                "comm_route_leg": comm_route_leg,
                 "comm_reducer": comm_reducer,
                 "comm_collective_in_shape": (
                     [int(v) for v in m.get("collective_in_shape") or []]

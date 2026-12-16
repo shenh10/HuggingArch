@@ -38,12 +38,15 @@ _PACK_STEMS = (
     "moonshotai__Kimi-K3.1-pro",
 )
 _GPT_OSS_STEM = "openai__gpt-oss-20b"
-# Inkling's modelopt NVFP4 checkpoint is detected by the snapshot census but
-# declares its packed storage directly rather than through a resident MXFP4
-# scheme. Name it here so it cannot silently escape the census; it does not
-# join the selector-coordinate matrices above.
-_INKLING_STEM = "thinkingmachines__Inkling-2-Small"
-_ALL_STEMS = (*_DOT_STEMS, *_PACK_STEMS, _GPT_OSS_STEM, _INKLING_STEM)
+# Inkling's modelopt NVFP4 checkpoints are detected by the snapshot census
+# but declare their packed storage directly rather than through a resident
+# MXFP4 scheme. Name them here so they cannot silently escape the census;
+# they do not join the selector-coordinate matrices above.
+_INKLING_STEMS = (
+    "thinkingmachines__Inkling-2-Small",
+    "thinkingmachines__Inkling-2-Mini",
+)
+_ALL_STEMS = (*_DOT_STEMS, *_PACK_STEMS, _GPT_OSS_STEM, *_INKLING_STEMS)
 
 
 @dataclass(frozen=True)

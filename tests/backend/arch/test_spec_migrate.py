@@ -412,8 +412,11 @@ def _strip_carried(layers: list) -> None:
     for layer in layers:
         streams = layer.get("streams")
         if isinstance(streams, dict):
-            for name in [n for n, d in streams.items() if d.get("carries")]:
-                del streams[name]
+            for name, declaration in list(streams.items()):
+                if isinstance(declaration, dict) and declaration.get("carries"):
+                    declaration.pop("carries")
+                    if not declaration:
+                        del streams[name]
             if not streams:
                 del layer["streams"]
         _strip_carried(layer.get("layers") or [])
@@ -446,10 +449,14 @@ def test_the_current_corpus_is_untouched_the_way_serving_calls_it():
 
 
 def test_the_shared_corpus_round_trips():
-    """Every model file that owns `model:`: remove its carried streams and
-    migrate, and the document comes back as committed — so the rewrite a
-    stored spec gets is the one the corpus was given — and migrating the
-    committed file changes nothing."""
+    """Every model file that owns `model:`: remove the legacy carried-stream
+    marker and migrate, and the document comes back as committed — so the
+    rewrite a stored spec gets is the one the corpus was given — and
+    migrating the committed file changes nothing.
+
+    Non-default carried-stream facts (the loop's `restart_each_pass`) are
+    kept: the migration rule owns the default `carries` fact it used to
+    infer, not newer stream semantics it cannot reconstruct."""
     for path in sorted(MODELS.glob("*.yaml")):
         committed = _load(path.read_text())
         if "model" not in committed:

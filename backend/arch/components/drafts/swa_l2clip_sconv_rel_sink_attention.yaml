@@ -51,6 +51,27 @@ cache:
   entries:
     - { node: k_clip, kind: kv }
     - { node: v_norm, kind: kv }
+custom_ops:
+  rel_logits_contract:
+    # `n_rel_heads` is the op's own parameter for the head count; a registered
+    # symbol (`n_heads`) is refused here because the shard policy would divide
+    # the axis by the name instead of by what the call site binds. Each call
+    # site binds `n_rel_heads: n_heads`.
+    flops: "2 * B * s_ctx * n_rel_heads * d_rel_logits * d_rel_proj"
+    params: "d_rel_logits * d_rel_proj"
+    # The layout walk's linear family wants the runtime `[Out, In]` order;
+    # the checkpoint stores the bank TRANSPOSED ([d_rel, extent]), which each
+    # call site's `stored_axes` states.
+    weight_shape: [d_rel_proj, d_rel_logits]
+    weight_tensor_suffix: ".proj"
+    signature:
+      x: [B, n_rel_heads, s_ctx, d_rel_logits]
+    couples_on: [d_rel_logits]
+    shape_kind: axis_replace
+    out_key: d_rel_proj
+    axis_locked: -1
+    formula: "rel_logits[b,h,s,e] = sum_d rel_states[b,h,s,d] * proj[d,e]"
+    description: "Contraction of the per-head relative states with the trained bias-vs-distance bank, stored as the naked nn.Parameter <module>.proj [d_rel, rel_extent] (modeling_inkling2.py:215, 223). A registered `linear` cannot take it: the checkpoint's axis order is [in, out] against linear's [out, in], and the operand is the per-head rank-4 rel state. The distance-gather that consumes the result (:224-227) has no layout-law expression, so the chain ends here."
 graph:
   wq_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   # ScaledL2Clip (modeling_inkling2.py:147-159): x * scale[H, d] on the flat

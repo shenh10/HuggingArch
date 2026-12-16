@@ -74,11 +74,12 @@ from backend.arch.yaml_load import load_yaml
 import logging
 import os
 import re
+from enum import Enum
 from dataclasses import (dataclass, field, fields,
                          fields as dataclass_fields, is_dataclass, replace)
 from types import MappingProxyType
 from typing import (Any, ClassVar, Dict, FrozenSet, Mapping,
-                    Optional, Sequence, Tuple, Union)
+                    Optional, Sequence, Tuple, Union, get_type_hints)
 
 import sympy as sp
 import yaml as _yaml
@@ -89,8 +90,7 @@ from backend.arch.dims import PHASES, capabilities_of, world_by_label
 from backend.arch.dtypes import UnknownDtype, canonical
 from backend.arch.eval.domain import CardVocabulary
 from backend.arch.eval.fusion import CROSSES, GraphCondition
-from backend.arch.layout.parallel_config import (
-    DsaIndexerCache, ParallelConfig)
+from backend.arch.layout.parallel_config import ParallelConfig
 from backend.arch.quant_schemes import QUANT_SCHEMES
 from backend.inference.fusion_plans import FUSION_SCHEMES
 from backend.inference import gpu_specs
@@ -100,11 +100,25 @@ from backend.inference.op_signatures import op_bindings
 
 _logger = logging.getLogger(__name__)
 
+class _PlacementKey(Enum):
+    """Placement vocabulary, derived against `ParallelConfig` at load.
 
-#: Placement keys a binding may own. A new key must also be read by
-# `FrameworkBinding.parallel_with_placements`, or it would be a declaration the
-# walk cannot answer.
-PLACEMENT_KEYS = frozenset({"dsa_indexer_cache"})
+    A member's value is also the `ParallelConfig` field it owns. The enum is
+    the one authority for what a binding may place; the config field's enum
+    annotation is the one authority for its values.
+    """
+
+    DSA_INDEXER_CACHE = "dsa_indexer_cache"
+
+
+def _placement_field(key: _PlacementKey) -> type:
+    """The `ParallelConfig` enum field a placement key owns."""
+    annotation = get_type_hints(ParallelConfig).get(key.value)
+    if not (isinstance(annotation, type) and issubclass(annotation, Enum)):
+        raise ValueError(
+            f"placement key {key.value!r} has no enum field on "
+            "ParallelConfig")
+    return annotation
 
 
 def match_order(op_name: str) -> Tuple[int, int, str]:
@@ -1474,21 +1488,23 @@ class FrameworkBinding:
 
     def parallel_with_placements(self, parallel: ParallelConfig
                                  ) -> ParallelConfig:
-        """`parallel` with this framework's DSA DCP placement applied.
+        """`parallel` with this framework's declared placements applied.
 
         The caller applies this before walking; the binding never reaches into
         the walk or prices a collective itself.
         """
-        entry = self.placement("dsa_indexer_cache")
-        if entry is None:
-            return parallel
-        try:
-            value = DsaIndexerCache(entry.value)
-        except ValueError as e:
-            raise ValueError(
-                f"{self.framework} declares unsupported "
-                f"dsa_indexer_cache placement {entry.value!r}") from e
-        return replace(parallel, dsa_indexer_cache=value)
+        out = parallel
+        for entry in self.placements:
+            key = _PlacementKey(entry.key)
+            enum_type = _placement_field(key)
+            try:
+                value = enum_type(entry.value)
+            except ValueError as e:
+                raise ValueError(
+                    f"{self.framework} declares unsupported "
+                    f"{entry.key} placement {entry.value!r}") from e
+            out = replace(out, **{key.value: value})
+        return out
 
     def edge_dtypes_for(self, program: Any, analysis: Any, answers: Any
                         ) -> Tuple[Tuple[Tuple[str, ...], str], ...]:
@@ -1901,21 +1917,27 @@ def _placements(raw: Any, fname: str) -> Tuple[FrameworkPlacement, ...]:
                 f"{where}: a placement is `key`, `value`, and "
                 "`source_anchor`; got {entry!r}")
         key = entry.get("key")
-        if not isinstance(key, str) or key not in PLACEMENT_KEYS:
+        if not isinstance(key, str):
+            raise ValueError(
+                f"{where}: `key` is a non-empty string; got {key!r}")
+        try:
+            placement_key = _PlacementKey(key)
+        except ValueError as e:
             raise ValueError(
                 f"{where}: unknown placement key; the walk answers "
-                f"{sorted(PLACEMENT_KEYS)}")
+                f"{[member.value for member in _PlacementKey]}") from e
         value = entry.get("value")
         if not isinstance(value, str) or not value:
             raise ValueError(
                 f"{where}: `value` is a non-empty string; got {value!r}")
+        enum_type = _placement_field(placement_key)
         try:
-            DsaIndexerCache(value)
+            enum_type(value)
         except ValueError as e:
             raise ValueError(
                 f"{where}: unknown {key!r} placement {value!r}; known "
                 f"values are "
-                f"{[item.value for item in DsaIndexerCache]}") from e
+                f"{[item.value for item in enum_type]}") from e
         if key in seen:
             raise ValueError(
                 f"{where}: duplicate placement key {key!r}; one framework "

@@ -988,6 +988,13 @@ class TestUnknownCollectivesRefuse(unittest.TestCase):
         busiest_rank = (rho + (k - 1) * (e - rho) / (e - 1)) / k
         rows = math.ceil(1024 * busiest_rank)
         self.assertEqual(len(events), 2)
+        self.assertEqual(
+            {event.site: event.route_leg for event in events},
+            {
+                RedistributeSite.INTERNAL_OUT: "dispatch",
+                RedistributeSite.INTERNAL_IN: "combine",
+            },
+        )
         for event in events:
             self.assertEqual(event.meta, ())
             self.assertEqual(event.flow_in_shape, (rows, 2048))
@@ -1043,6 +1050,11 @@ class TestUnknownCollectivesRefuse(unittest.TestCase):
         self.assertTrue(any(
             event.op == "all_to_all" and event.world == "ep_moe"
             for event in events
+        ))
+        self.assertTrue(all(
+            event.route_leg is None
+            for event in events
+            if event.op == "all_to_all" and event.world == "cp"
         ))
 
     def test_route_exchange_packs_fractional_per_expert_mean(self):

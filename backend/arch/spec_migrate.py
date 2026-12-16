@@ -1759,6 +1759,14 @@ def _carry_hidden(layers: list, notes: list[str], blockers: list[str]) -> None:
                for decl in streams.values()):
             continue
         if "hidden" in streams:
+            declaration = streams["hidden"]
+            if (isinstance(declaration, dict)
+                    and set(declaration) <= {"restart_each_pass"}):
+                declaration["carries"] = True
+                notes.append(
+                    f"declared the carried stream `hidden` on chain stack "
+                    f"{name!r}, preserving its loop-restart fact")
+                continue
             blockers.declare(
                 f"chain stack {name!r} already declares a stream named "
                 f"`hidden` that it does not carry; rename it, then the "

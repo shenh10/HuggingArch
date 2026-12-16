@@ -1532,7 +1532,7 @@ class SpecLoader:
             blocks.update(inline_blocks)
 
         merged_custom_ops = self._merge_custom_ops(
-            components, document.custom_ops)
+            components, document.drafts, document.custom_ops)
         if document.dim_symbols:
             # A parameter named after one of this spec's own divisible
             # symbols; dims.yaml's are checked wherever the op is built.
@@ -1743,10 +1743,15 @@ class SpecLoader:
                 for node in synthesized[bname].graph.values():
                     pending.extend(_node_component_refs(node))
 
-    def _merge_custom_ops(self, components, own: Dict[str, CustomOpSpec]
+    def _merge_custom_ops(self, components, drafts: List[str],
+                          own: Dict[str, CustomOpSpec]
                          ) -> Dict[str, CustomOpSpec]:
-        """Component-scoped custom_ops merge into the spec's table;
-        spec-level entries win name collisions."""
+        """Component-scoped custom_ops merge into the spec's table, as do
+        the drafts the spec opted into; spec-level entries win collisions.
+
+        A listed draft may be a vocabulary owner rather than a called
+        component: an expert-bank variant can opt into the draft that owns
+        its custom op without calling that draft's non-EP graph."""
         # Merge component-scoped custom_ops into the spec's custom_ops so
         # the engine and the tooltip-formula renderer both find them.
         # Spec-level entries win on name collision (give the spec author
@@ -1754,6 +1759,9 @@ class SpecLoader:
         merged_custom_ops: Dict[str, CustomOpSpec] = {}
         for cname in components:
             for cop_name, cop_spec in (self._component_custom_ops.get(cname) or {}).items():
+                merged_custom_ops.setdefault(cop_name, cop_spec)
+        for dname in drafts:
+            for cop_name, cop_spec in (self._draft_custom_ops.get(dname) or {}).items():
                 merged_custom_ops.setdefault(cop_name, cop_spec)
         merged_custom_ops.update(own)
         return merged_custom_ops
@@ -1914,7 +1922,7 @@ class SpecLoader:
             "component_roles": component_roles,
             "blocks": {**synth.synthesized, **blocks},
             "custom_ops": self._merge_custom_ops(
-                components, spec.custom_ops or {}),
+                components, [], spec.custom_ops or {}),
         })
 
     def resolve(

@@ -184,6 +184,7 @@ def exchange_row(
         anchor = record.node
         producer = record.producer
     route_fanout = None
+    route_leg = None
     if is_route:
         if route_evidence is None or not same(
             route_evidence.group, family
@@ -212,6 +213,15 @@ def exchange_row(
                 "moves the rows as dispatched; these carry "
                 f"{evidence_state.workload.row_replication} copies of each")
         route_fanout = evidence_state.workload.fanout
+        if record.site == RedistributeSite.INTERNAL_OUT:
+            route_leg = "dispatch"
+        elif record.site == RedistributeSite.INTERNAL_IN:
+            route_leg = "combine"
+        else:
+            raise ValueError(
+                f"{mat._node(record.node).display_path}: a route exchange "
+                f"at {record.site.value} is neither the dispatch nor the "
+                "combine leg")
     else:
         flow_in = local_shape(mat, producer, record.arrived, port)
         flow_out = local_shape(mat, producer, record.required, port)
@@ -229,6 +239,7 @@ def exchange_row(
         flow_out_shape=flow_out,
         payload_shape=flow_in,
         route_fanout=route_fanout,
+        route_leg=route_leg,
         meta=meta,
         attribution_uid=anchor,
         **_chained(source_event),

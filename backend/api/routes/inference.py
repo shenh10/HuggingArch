@@ -870,6 +870,7 @@ async def inference_compute_graph(
     dp_replicas: int = 1,
     sequence_parallel: bool = False,
     cp_scheme: str = "pcp",
+    dsa_indexer_cache: str = "sharded",
     phase: str = "prefill",
     pp_rank: Optional[int] = None,
     avg_input_tokens: int = 1,
@@ -1034,6 +1035,7 @@ async def inference_compute_graph(
         dp_replicas=dp_replicas,
         sequence_parallel=sequence_parallel,
         cp_scheme=cp_scheme,
+        dsa_indexer_cache=dsa_indexer_cache,
         phase=phase,
         pp_rank=pp_rank,
         avg_input_tokens=avg_input_tokens,
@@ -1066,6 +1068,7 @@ def _compute_graph(
     dp_replicas: int,
     sequence_parallel: bool,
     cp_scheme: str,
+    dsa_indexer_cache: str,
     phase: str,
     pp_rank: Optional[int],
     avg_input_tokens: int,
@@ -1124,6 +1127,7 @@ def _compute_graph(
         "dp_replicas": dp_replicas,
         "sequence_parallel": sequence_parallel,
         "cp_scheme": cp_scheme,
+        "dsa_indexer_cache": dsa_indexer_cache,
     }).for_program(program)
     parallel = binding.parallel_with_placements(parallel)
     parallel_errs = parallel.validate()

@@ -125,6 +125,7 @@ drafts:
   - swa_l2clip_sconv_rel_sink_qkv_input_attention
   - gqa_l2clip_dynconv_rel_sink_attention
   - scaled_short_conv
+  - softcap_swiglu_fused_experts
   - softcap_swiglu_fused_experts_ep
   - moe_ffn_softcap_packed_ep
   - low_rank_tanh_message_gate
@@ -201,24 +202,6 @@ view:
   norm.eps: config.text_config.rms_norm_eps
   swa.num_heads: config.text_config.swa_num_attention_heads
   swa.head_dim: config.text_config.swa_head_dim
-
-# The one custom op the two full/sliding attention drafts share (see
-# Inkling-2-Small's header for why the rest of this family's kernels are
-# registered ops instead).
-custom_ops:
-  rel_logits_contract:
-    flops: "2 * B * s_ctx * n_rel_heads * d_rel_logits * d_rel_proj"
-    params: "d_rel_logits * d_rel_proj"
-    weight_shape: [d_rel_proj, d_rel_logits]
-    weight_tensor_suffix: ".proj"
-    signature:
-      x: [B, n_rel_heads, s_ctx, d_rel_logits]
-    couples_on: [d_rel_logits]
-    shape_kind: axis_replace
-    out_key: d_rel_proj
-    axis_locked: -1
-    formula: "rel_logits[b,h,s,e] = sum_d rel_states[b,h,s,d] * proj[d,e]"
-    description: "Contraction of the per-head relative states with the trained bias-vs-distance bank, stored as the naked nn.Parameter <module>.proj [d_rel, rel_extent] (modeling_inkling2_loop.py:260, 269). A registered `linear` cannot take it: the checkpoint's axis order is [in, out] against linear's [out, in], and the operand is the per-head rank-4 rel state. The distance-gather that consumes the result (:270-272) has no layout-law expression, so the chain ends here."
 
 model_inputs:
   input_ids: { kind: tokens }
