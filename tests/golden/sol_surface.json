@@ -434,7 +434,7 @@
         "mem_read_bytes": 38054799232,
         "mem_write_bytes": 29251425152,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.05820762020524709,
+        "t_sol_s": 0.04725646358302487,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 8845600768
       }
@@ -1266,7 +1266,7 @@
         "mem_read_bytes": 45089151744,
         "mem_write_bytes": 35274269440,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.06633349795090017,
+        "t_sol_s": 0.05264455217312239,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 9856952320
       }
@@ -1919,7 +1919,7 @@
         "mem_read_bytes": 69387797216,
         "mem_write_bytes": 39060627040,
         "metadata_read_bytes_per_rank": 9225600,
-        "t_sol_s": 0.050897867344949325,
+        "t_sol_s": 0.04761598745161599,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 28779143680
       }
@@ -2417,7 +2417,7 @@
         "mem_read_bytes": 70491337856,
         "mem_write_bytes": 52682897536,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.11276146784443915,
+        "t_sol_s": 0.09124315459999471,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 17875820544
       }
@@ -2915,7 +2915,7 @@
         "mem_read_bytes": 10946816128,
         "mem_write_bytes": 8999221376,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.014385564327351661,
+        "t_sol_s": 0.012675068469573884,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1977235456
       }
@@ -3825,7 +3825,7 @@
         "mem_read_bytes": 144935964768,
         "mem_write_bytes": 83001292640,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.08462092396444386,
+        "t_sol_s": 0.0728801966890879,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 58808228864
       }
@@ -4401,7 +4401,7 @@
         "mem_read_bytes": 29740389472,
         "mem_write_bytes": 21344106336,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.01891439100514125,
+        "t_sol_s": 0.016711537884975126,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 7604891648
       }
@@ -5315,7 +5315,7 @@
         "mem_read_bytes": 37010351200,
         "mem_write_bytes": 29050091360,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.05435455180309714,
+        "t_sol_s": 0.04340339518087492,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 8002480128
       }
@@ -6155,7 +6155,7 @@
         "mem_read_bytes": 13741612128,
         "mem_write_bytes": 11878610784,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.01649175439990347,
+        "t_sol_s": 0.011506133919903468,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1896835072
       }
@@ -7350,7 +7350,7 @@
         "mem_read_bytes": 50148395680,
         "mem_write_bytes": 27804940128,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.027011052564437994,
+        "t_sol_s": 0.02525317907110466,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 19950396992
       }
@@ -8077,7 +8077,7 @@
         "mem_read_bytes": 145170845792,
         "mem_write_bytes": 83135510368,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.08473110269638415,
+        "t_sol_s": 0.07822209818082859,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 58808228864
       }
@@ -8986,7 +8986,7 @@
         "mem_read_bytes": 32394967376,
         "mem_write_bytes": 20301497984,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.01864271747355303,
+        "t_sol_s": 0.01717782289577525,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 8592996048
       }
@@ -10579,7 +10579,7 @@
         "mem_read_bytes": 40652338944,
         "mem_write_bytes": 28219803264,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.04697610500512164,
+        "t_sol_s": 0.03602494838289942,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 6454516864
       }
@@ -12504,7 +12504,7 @@
         "mem_read_bytes": 63722803040,
         "mem_write_bytes": 15188111360,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.02507402301469692,
+        "t_sol_s": 0.02463735528136359,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 32624545632
       },
@@ -12519,7 +12519,7 @@
         "mem_read_bytes": 180813989344,
         "mem_write_bytes": 59230758544,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.07691530068906535,
+        "t_sol_s": 0.07476595882239868,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 32629133152
       }
@@ -14058,7 +14058,7 @@
         "mem_read_bytes": 58941692896,
         "mem_write_bytes": 22665175040,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.026729386774933958,
+        "t_sol_s": 0.026243163130489515,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 9345932256
       },
@@ -14073,7 +14073,7 @@
         "mem_read_bytes": 140237088352,
         "mem_write_bytes": 54761238160,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.061555983799857474,
+        "t_sol_s": 0.060091089222079695,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 9349077984
       }
@@ -15959,7 +15959,7 @@
         "mem_read_bytes": 15379203136,
         "mem_write_bytes": 13150532672,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.018936145628516133,
+        "t_sol_s": 0.013396567317405022,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 2262503488
       }
@@ -16815,7 +16815,7 @@
         "mem_read_bytes": 15379203136,
         "mem_write_bytes": 13150532672,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.018936145628516133,
+        "t_sol_s": 0.013396567317405022,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 2262503488
       }
@@ -17659,7 +17659,7 @@
         "mem_read_bytes": 13269527584,
         "mem_write_bytes": 11548308768,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.01573711505503466,
+        "t_sol_s": 0.010751494575034659,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1755052032
       }
@@ -18732,7 +18732,7 @@
         "mem_read_bytes": 76217471856,
         "mem_write_bytes": 35661298944,
         "metadata_read_bytes_per_rank": 9338880,
-        "t_sol_s": 0.04596880239013897,
+        "t_sol_s": 0.04527635510125008,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 39000530544
       }
@@ -19629,7 +19629,7 @@
         "mem_read_bytes": 76284580720,
         "mem_write_bytes": 35728407808,
         "metadata_read_bytes_per_rank": 9338880,
-        "t_sol_s": 0.04600886738357181,
+        "t_sol_s": 0.04531642009468292,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 39000530544
       }
@@ -20397,7 +20397,7 @@
         "mem_read_bytes": 163498739712,
         "mem_write_bytes": 89826409728,
         "metadata_read_bytes_per_rank": 3907366272,
-        "t_sol_s": 0.09663117996301154,
+        "t_sol_s": 0.09551064193634487,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 66338166144
       }
@@ -21286,7 +21286,7 @@
         "mem_read_bytes": 16584839168,
         "mem_write_bytes": 11789894656,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.01045310963090505,
+        "t_sol_s": 0.009427683426460606,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 3938212864
       }
@@ -22776,7 +22776,7 @@
         "mem_read_bytes": 133529654272,
         "mem_write_bytes": 68508541952,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.0814962000486047,
+        "t_sol_s": 0.07627728947082692,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 60030822400
       }
@@ -24798,7 +24798,7 @@
         "mem_read_bytes": 50648825308,
         "mem_write_bytes": 14360406720,
         "metadata_read_bytes_per_rank": 1082198976,
-        "t_sol_s": 0.021928336684509567,
+        "t_sol_s": 0.021095578213398455,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 19422197436
       },
@@ -24813,7 +24813,7 @@
         "mem_read_bytes": 135050273020,
         "mem_write_bytes": 54026640064,
         "metadata_read_bytes_per_rank": 1082198976,
-        "t_sol_s": 0.0655477633826485,
+        "t_sol_s": 0.06270872949820407,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 19425785532
       }
@@ -27183,7 +27183,7 @@
         "mem_read_bytes": 174285175744,
         "mem_write_bytes": 59863928832,
         "metadata_read_bytes_per_rank": 2124747008,
-        "t_sol_s": 0.0808978200148958,
+        "t_sol_s": 0.07764669539267358,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 35718984384
       },
@@ -27198,7 +27198,7 @@
         "mem_read_bytes": 168333494784,
         "mem_write_bytes": 58412490816,
         "metadata_read_bytes_per_rank": 2124747008,
-        "t_sol_s": 0.07718869521711252,
+        "t_sol_s": 0.0739375705948903,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 35718984384
       }
@@ -27779,7 +27779,7 @@
         "mem_read_bytes": 60813379584,
         "mem_write_bytes": 1668808704,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.019571299232371477,
+        "t_sol_s": 0.018781247392371477,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 6808568832
       },
@@ -27794,7 +27794,7 @@
         "mem_read_bytes": 30330736640,
         "mem_write_bytes": 23555979264,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.04305536421206094,
+        "t_sol_s": 0.03593453477206093,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 6812992512
       }
@@ -28801,7 +28801,7 @@
         "mem_read_bytes": 51223330816,
         "mem_write_bytes": 1137967104,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.016437264536517414,
+        "t_sol_s": 0.015801546563184082,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 2311715840
       },
@@ -28816,7 +28816,7 @@
         "mem_read_bytes": 17347821568,
         "mem_write_bytes": 15062513664,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.019777369427569372,
+        "t_sol_s": 0.014645881854236039,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 2315156480
       }
@@ -29955,7 +29955,7 @@
         "mem_read_bytes": 65999144544,
         "mem_write_bytes": 2968256512,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.022388768198277904,
+        "t_sol_s": 0.021270764998277906,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 3006201440
       },
@@ -29970,7 +29970,7 @@
         "mem_read_bytes": 25046801504,
         "mem_write_bytes": 20525613056,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.026385472213220757,
+        "t_sol_s": 0.020129446613220758,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 3009642080
       }
@@ -31392,7 +31392,7 @@
         "mem_read_bytes": 12201017152,
         "mem_write_bytes": 10578110784,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.014894348730208881,
+        "t_sol_s": 0.010462686081319991,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1656504320
       }
@@ -33080,7 +33080,7 @@
         "mem_read_bytes": 7551135040,
         "mem_write_bytes": 6769895232,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.008326657007627586,
+        "t_sol_s": 0.005362378394294253,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 806639616
       }
@@ -33912,7 +33912,7 @@
         "mem_read_bytes": 12352003904,
         "mem_write_bytes": 10603272512,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.015421038150450043,
+        "t_sol_s": 0.010989375501561153,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1782325248
       }
@@ -34744,7 +34744,7 @@
         "mem_read_bytes": 18796613632,
         "mem_write_bytes": 15938650112,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.023676478612590167,
+        "t_sol_s": 0.016832005723701277,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 2900142080
       }
@@ -36113,7 +36113,7 @@
         "mem_read_bytes": 184221689088,
         "mem_write_bytes": 101333458176,
         "metadata_read_bytes_per_rank": 7927787520,
-        "t_sol_s": 0.10718742514577168,
+        "t_sol_s": 0.09986037206132722,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 67969113344
       }
@@ -36920,7 +36920,7 @@
         "mem_read_bytes": 184280393728,
         "mem_write_bytes": 101392162816,
         "metadata_read_bytes_per_rank": 7927787520,
-        "t_sol_s": 0.1071614820150254,
+        "t_sol_s": 0.09983442893058095,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 67969097728
       }
@@ -37913,7 +37913,7 @@
         "mem_read_bytes": 22215551280,
         "mem_write_bytes": 13400467456,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.013123710107112862,
+        "t_sol_s": 0.011766021360446195,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 7829460016
       }
@@ -39359,7 +39359,7 @@
         "mem_read_bytes": 12460588256,
         "mem_write_bytes": 10328663904,
         "metadata_read_bytes_per_rank": 76308480,
-        "t_sol_s": 0.009568424745452702,
+        "t_sol_s": 0.008969922345452703,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 1511784960
       }
@@ -40779,7 +40779,7 @@
         "mem_read_bytes": 98700383456,
         "mem_write_bytes": 42184338656,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.05011230056344113,
+        "t_sol_s": 0.046788553576774465,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 49198659328
       }
@@ -41421,7 +41421,7 @@
         "mem_read_bytes": 2337959474,
         "mem_write_bytes": 2210670050,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.002360586299113291,
+        "t_sol_s": 0.0015046086471641792,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 135901236
       }
@@ -42455,7 +42455,7 @@
         "mem_read_bytes": 154857145088,
         "mem_write_bytes": 75835319808,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.08318366507456376,
+        "t_sol_s": 0.07757484203456376,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 73748819200
       }
@@ -51340,7 +51340,7 @@
         "mem_read_bytes": 110923191552,
         "mem_write_bytes": 34950051840,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.04609643521080591,
+        "t_sol_s": 0.04572753409080591,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 28487273728
       },
@@ -51355,7 +51355,7 @@
         "mem_read_bytes": 178577756224,
         "mem_write_bytes": 121630888896,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.1014330069182162,
+        "t_sol_s": 0.1002934024382162,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 28489043200
       }
@@ -60591,7 +60591,7 @@
         "mem_read_bytes": 72624337408,
         "mem_write_bytes": 43031278592,
         "metadata_read_bytes_per_rank": 0,
-        "t_sol_s": 0.04481649665634484,
+        "t_sol_s": 0.04156199439856706,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 26604043776
       }
@@ -62264,7 +62264,7 @@
         "mem_read_bytes": 55408776760,
         "mem_write_bytes": 7993236736,
         "metadata_read_bytes_per_rank": 9389312,
-        "t_sol_s": 0.019984677874626867,
+        "t_sol_s": 0.019871588736849088,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 40231910200
       },
@@ -62279,7 +62279,7 @@
         "mem_read_bytes": 187463746424,
         "mem_write_bytes": 50000312640,
         "metadata_read_bytes_per_rank": 9389312,
-        "t_sol_s": 0.08020868685944395,
+        "t_sol_s": 0.0792392606549995,
         "time_unpublished_reason": null,
         "weight_read_bytes_per_rank": 40235842360
       }

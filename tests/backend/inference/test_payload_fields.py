@@ -320,7 +320,7 @@ for _phase in ("prefill", "decode"):
                    "attention_comm_s", "cp_ulysses_comm_s",
                    "hidden_comm_s", "hidden_by_mode_s",
                    "hidden_by_features_s", "t_sol_s", "formula",
-                   "applied", "reason"):
+                   ):
         ADDED[f"phases.{_phase}.overlap.{_field}"] = _OVERLAP
     for _stage in ("attention", "dense_ffn", "shared_expert",
                    "routed_expert", "routed_expert_down_gemm",
