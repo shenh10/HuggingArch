@@ -65,6 +65,8 @@ from .phase_formulas import (FormulaDefs, _access_bytes_formula_for_row, _flops_
 from .row_roofline import (LawBook, RowCard, RowRoofline,
                            RowTimes, StepSum, _exact_number, bare_row,
                            point_columns)
+from .overlap import (is_routed_down_gemm, overlap_features, overlap_time,
+                      stage_totals)
 from .speculative_draft import SpeculativeDraft
 from .chunk_terms import ChunkLaunchTerm, merge_chunk_launch_terms
 
@@ -436,7 +438,11 @@ def rows_at(rows: List[Dict[str, Any]], point: Point, *, cell: Any,
             else:
                 # Read where the row is keyed (`calibration_overlay.
                 # key_columns`), by a reader that asks for its key.
-                row.pop("node_dims", None)
+                # A routed down-GEMM keeps its node dims: the overlap
+                # classifier reads the model width from them, and a chunked
+                # prefill re-read must still know which GEMM feeds combine.
+                if not is_routed_down_gemm(row):
+                    row.pop("node_dims", None)
                 if comm is not None:
                     row.pop("comm_payload_shape", None)
             # The laws are the workload's; the row now stands at `point_at`.
@@ -539,6 +545,7 @@ def phase_at(phase: Dict[str, Any], point_rows: List[Dict[str, Any]],
              breakdown: bool,
              draft_rows: Optional[List[Dict[str, Any]]] = None,
              launch_s: float = 0.0,
+             parallel: Any = None,
              ) -> Dict[str, Any]:
     """The phase at the point `point` moves it to (its batch, `B`) on the
     card, summed from its rows there (`point_rows`, and a draft's one
@@ -600,6 +607,35 @@ def phase_at(phase: Dict[str, Any], point_rows: List[Dict[str, Any]],
     total_comm = column("t_comm_s")
     total_op = column("t_op_s")
     by_bound = step.by_bound(lambda t: RowTimes.of_row(t.row))
+    # A point's rows are re-read at its own batch and card, so its overlap
+    # correction is re-read with them: the mode is the phase's, the routed
+    # split the point's.
+    mode = (phase.get("overlap") or {}).get("mode", "none")
+    stage_times = ({} if pipeline is not None else
+                   stage_totals(step.terms, parallel))
+    stage_comm_times = ({} if pipeline is not None else
+                        stage_totals(step.terms, parallel,
+                                     field="t_comm_s"))
+    cp_comm_times = ({} if pipeline is not None else
+                     stage_totals(step.terms, parallel,
+                                  field="t_comm_s", cp_ulysses_only=True))
+    routed_op = sum(stage_times.get(stage, 0.0)
+                    for stage in ("routed_dispatch", "routed_combine"))
+    combine_op = stage_times.get("routed_combine", 0.0)
+    overlap = overlap_time(
+        None if withheld else total_op, routed_op, mode,
+        combine=combine_op, stages=stage_times,
+        stage_comm=stage_comm_times,
+        cp_comm=cp_comm_times.get("attention", 0.0),
+        features=overlap_features(
+            (phase.get("overlap") or {}).get("features")))
+    if pipeline is None and not withheld:
+        total_op = overlap["t_sol_s"]
+        if by_bound is not None:
+            by_bound = dict(by_bound)
+            by_bound["comm"] = max(
+                0.0, float(by_bound.get("comm") or 0.0)
+                - float(overlap["hidden_comm_s"]))
     # Nothing is measured here: every term of the step waits for the
     # point's measured fold (`apply_measured`), which states the track.
     measured = MeasuredTrack.unread(len(step.terms))
@@ -714,6 +750,7 @@ def phase_at(phase: Dict[str, Any], point_rows: List[Dict[str, Any]],
         "t_sol_s": total_op,
         "t_sol_by_bound": by_bound,
         "t_sol_by_bound_share": RowRoofline.shares(by_bound),
+        "overlap": overlap,
         # Measured coverage is the bound stage's alone: at pp no measured
         # step is published (the anchor's rule).
         "t_measured_s": measured.t_s,

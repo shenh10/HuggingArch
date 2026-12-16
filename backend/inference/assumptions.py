@@ -42,6 +42,10 @@ def deployment_assumptions(
     ep_load_factor: float = 1.0,
     has_dispatch_zone: bool = False,
     joined_streams: Sequence[str] = (),
+    overlap_mode: str = "none",
+    overlap_bites: bool = False,
+    overlap_features: Sequence[str] = (),
+    overlap_feature_bites: bool = False,
 ) -> List[Dict[str, Any]]:
     """What this deployment assumed that its inputs did not determine.
 
@@ -88,6 +92,42 @@ def deployment_assumptions(
                 f"busiest rank's load follows from it and the experts each "
                 f"rank holds); the model carries no default for it, because "
                 f"a number nobody measured would read like one somebody did."
+            ),
+        })
+
+    if overlap_mode != "none" and overlap_bites:
+        mode = str(overlap_mode)
+        out.append({
+            "id": "routed_moe_overlap",
+            "knob": "overlap_mode",
+            "value": mode,
+            "effect": "optimistic",
+            "text": (
+                f"`overlap_mode={mode}` prices a routed MoE critical path, not "
+                f"a measured serving trace. SBO overlaps dispatch with the "
+                f"always-on shared expert and the routed down GEMM with the "
+                f"combine exchange; TBO prices the ordered two-microbatch "
+                f"schedule. Split, synchronization and scheduler overhead "
+                f"are not modelled, so these times are lower bounds under "
+                f"the requested mode."
+            ),
+        })
+
+    if overlap_features and overlap_feature_bites:
+        selected = [str(item) for item in overlap_features]
+        out.append({
+            "id": "communication_overlap_features",
+            "knob": "overlap_features",
+            "value": selected,
+            "effect": "optimistic",
+            "text": (
+                f"`overlap_features={selected}` prices ideal communication/"
+                f"compute concurrency for TP tail all-reduces and CP/Ulysses "
+                f"attention exchanges. Fused AllReduce+RMSNorm "
+                f"is already priced by the fusion plan and is never hidden "
+                f"again here. SM partitioning, stream dependencies and "
+                f"synchronization are not modelled, so the answer is an "
+                f"optimistic bound under the selected features."
             ),
         })
 

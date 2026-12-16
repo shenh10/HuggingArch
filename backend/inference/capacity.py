@@ -27,8 +27,8 @@ import time
 from collections import OrderedDict
 from dataclasses import dataclass, field, fields, replace
 from typing import (Callable, FrozenSet, Any, Dict, Iterable, Iterator, List,
-                    Literal, Mapping, NamedTuple, Optional, Tuple, Union,
-                    get_args)
+                    Literal, Mapping, NamedTuple, Optional, Sequence, Tuple,
+                    Union, get_args)
 
 import sympy as sp
 
@@ -49,6 +49,7 @@ from .gpu_specs import (
     get_gpu, peak_hbm_bw,
 )
 from .defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
+from .overlap import DEFAULT_OVERLAP_FEATURES
 from .card import Card, CardPrice
 from .framework_bindings import ServingDeployment, get_binding
 from .frontier import POINT_DIMS
@@ -386,6 +387,12 @@ class _CapacityPreparation:
     #: The batch's routing skew, max/mean expert load (`Workload.
     #: ep_load_factor`).
     ep_load_factor: Any
+    #: The routed-MoE overlap mode this deployment prices
+    #: (`CapacityKnobs.overlap_mode`).
+    overlap_mode: str
+    #: Non-routed overlap mechanisms this deployment prices
+    #: (`CapacityKnobs.overlap_features`).
+    overlap_features: tuple[str, ...]
     # The speculative draft this decode step counts, or None for the verify
     # forward alone (`speculative_draft.SpeculativeDraft`).
     draft: Optional[SpeculativeDraft] = None
@@ -510,6 +517,13 @@ class CapacityKnobs:
     #: framework's default. String choices such as vLLM's
     #: `linear_backend=auto` are first-class values.
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
+    #: Routed-MoE communication/compute overlap the deployment asks for
+    #: (`overlap.OVERLAP_MODES`): `none` keeps the serial roofline, `sbo`
+    #: and `tbo` apply the critical-path models in `overlap.overlap_time`.
+    overlap_mode: str = "none"
+    #: Non-routed communication/compute overlap mechanisms
+    #: (`overlap.OVERLAP_FEATURES`). The default selects both.
+    overlap_features: tuple[str, ...] = DEFAULT_OVERLAP_FEATURES
     #: The media each request carries (`Workload.media`), asking for the
     #: encode phase: the response then carries `encode`, each encoder over
     #: `encode_batch_size` requests (the prefill batch when None), None for
@@ -833,6 +847,8 @@ CAPACITY_FIELDS: Tuple[CapacityField, ...] = (
     CapacityField("precision", disagg_owner="shared"),
     CapacityField("roles_present", disagg_owner="shared"),
     CapacityField("moe_enabled", disagg_owner="shared"),
+    CapacityField("overlap_mode", disagg_owner="shared"),
+    CapacityField("overlap_features", disagg_owner="shared"),
     CapacityField("shape_warnings", disagg_owner="shared"),
     CapacityField("max_context_tokens", disagg_owner="shared"),
     CapacityField("beyond_max_context", disagg_owner="shared"),
@@ -1195,6 +1211,44 @@ def _fold_chunk_sol_rows(
     return out_rows, len(merged)
 
 
+_OVERLAP_ADDITIVE_FIELDS = (
+    "serial_t_sol_s", "routed_comm_s", "dispatch_comm_s",
+    "combine_comm_s", "shared_expert_s", "routed_expert_s",
+    "routed_down_gemm_s", "tp_allreduce_comm_s", "attention_comm_s",
+    "cp_ulysses_comm_s", "hidden_comm_s", "hidden_by_mode_s",
+    "hidden_by_features_s", "t_sol_s",
+)
+
+
+def _sum_overlap_launches(overlaps: Sequence[Mapping[str, Any]],
+                          *, repeat: int) -> Dict[str, Any]:
+    """Sum chunked-prefill overlap blocks without re-applying the formula.
+
+    The chunks are sequential, so their hidden seconds add. Re-running
+    `overlap_time` on the summed stages would instead treat the endpoint as
+    one larger batch and could hide more than any chunk did.
+    """
+    out = dict(overlaps[0])
+    for key in _OVERLAP_ADDITIVE_FIELDS:
+        out[key] = sum(float(o.get(key) or 0) for o in overlaps) * repeat
+    out["stage_t_sol_s"] = {
+        stage: sum(float((o.get("stage_t_sol_s") or {}).get(stage) or 0)
+                   for o in overlaps) * repeat
+        for stage in (overlaps[0].get("stage_t_sol_s") or {})
+    }
+    feature_overlap = {}
+    for feature, first in (overlaps[0].get("feature_overlap") or {}).items():
+        merged = dict(first)
+        for key in ("eligible_comm_s", "hidden_comm_s"):
+            merged[key] = sum(
+                float(((o.get("feature_overlap") or {}).get(feature) or {})
+                      .get(key) or 0)
+                for o in overlaps) * repeat
+        feature_overlap[feature] = merged
+    out["feature_overlap"] = feature_overlap
+    return out
+
+
 def _sum_phase_launches(phases: List[Mapping[str, Any]],
                         *, repeat: int) -> Dict[str, Any]:
     """The per-launch phase totals, added — only those. The endpoint's own
@@ -1227,6 +1281,9 @@ def _sum_phase_launches(phases: List[Mapping[str, Any]],
             "t_compute": out["t_compute_s"], "t_memory": out["t_memory_s"],
             "t_comm": out["t_comm_s"], "t_sol": out["t_sol_s"],
             "t_sol_by_bound": dict(bounds)}
+    overlaps = [phase.get("overlap") for phase in phases]
+    if all(o is not None for o in overlaps):
+        out["overlap"] = _sum_overlap_launches(overlaps, repeat=repeat)
     return out
 
 
@@ -1245,7 +1302,7 @@ def _chunk_point_rows_and_phase(
     at_phase = phase_at(
         dict(phase), rows, point, p.peak_flops, p.peak_bw, p.fabric(),
         cell=pending.walk_of_rows["per_op_timing"].analysis,
-        breakdown=False, launch_s=p.launch_floor_s)
+        breakdown=False, launch_s=p.launch_floor_s, parallel=p.parallel)
     return rows, at_phase
 
 
@@ -1412,8 +1469,11 @@ def _fold_chunked_prefill_sol(
 
     row_total = sum(float(row.get("t_op_s") or 0) for row in folded_rows)
     pipeline = folded_phase.get("pipeline_time")
-    phase_total = (float(folded_phase["t_sol_s"]) if pipeline is None
-                   else float(pipeline["per_stage"][pipeline["stage"]]))
+    overlap = folded_phase.get("overlap") or {}
+    phase_total = (
+        float(overlap.get("serial_t_sol_s", folded_phase["t_sol_s"]))
+        if pipeline is None
+        else float(pipeline["per_stage"][pipeline["stage"]]))
     if abs(row_total - phase_total) > max(1e-18, abs(row_total) * 1e-12):
         raise ValueError(
             "chunked prefill SOL rows and phase disagree: "
@@ -1599,7 +1659,7 @@ def _stamp_gpu_on_result(
         p_dst.peak_flops,
         p_dst.peak_bw, fabric,
         cell=pre_laws.analysis, breakdown=breakdown,
-        launch_s=launch_s) if pre_laws is not None else {}
+        launch_s=launch_s, parallel=p_dst.parallel) if pre_laws is not None else {}
     dec = phase_at(
         dec_in, dec_rows,
         Point({**point.counts, "B": dec_b,
@@ -1607,7 +1667,8 @@ def _stamp_gpu_on_result(
         p_dst.peak_flops,
         p_dst.peak_bw, fabric,
         cell=dec_laws.analysis, breakdown=breakdown,
-        draft_rows=draft_rows, launch_s=launch_s) if dec_laws is not None else {}
+        draft_rows=draft_rows, launch_s=launch_s,
+        parallel=p_dst.parallel) if dec_laws is not None else {}
     utm = p_dst.unique_tokens_multiplier or 1
     ng = max(1, int(p_dst.cluster_size or 1))
     if pre:
@@ -2130,6 +2191,8 @@ def _capacity_preparation(
         s_verify=knobs.s_verify,
         acceptance_rate=knobs.acceptance_rate,
         ep_load_factor=knobs.ep_load_factor,
+        overlap_mode=knobs.overlap_mode,
+        overlap_features=knobs.overlap_features,
         draft=draft,
         cells=cells,
         account_cells=account_cells,
@@ -3451,6 +3514,8 @@ def _phase_inputs(p: _CapacityPreparation, _c: "CapacityCeilings", *,
         kv_reader=verify_reader,
         infeasibility_reason=_c.infeasibility_reason,
         stage=_c.pp_stage,
+        overlap_mode=p.overlap_mode,
+        overlap_features=p.overlap_features,
     )
 
 
@@ -3920,6 +3985,8 @@ def _capacity_pending(
                 "assumptions": [],
                 "roles_present": p.roles_present,
                 "moe_enabled": Program.of(p.resolved).has_dispatch_zone,
+                "overlap_mode": p.overlap_mode,
+                "overlap_features": p.overlap_features,
                 "shape_warnings": p.shape_warnings,
                 "max_context_tokens": p.max_context,
             }, ())
@@ -4180,6 +4247,8 @@ def _capacity_pending(
             "gpu_memory_fraction": p.gpu_memory_fraction,
             "weight_bytes_total": weight_bytes_total,
             "avg_output_tokens": avg_output_tokens,
+            "overlap_mode": p.overlap_mode,
+            "overlap_features": p.overlap_features,
             **_capacity_fields(p, _c, wb, avg_input_tokens=avg_input_tokens),
             "peak_flops_per_sec": peak_flops,
             "peak_source": p.peak_source_s,
@@ -4202,7 +4271,17 @@ def _capacity_pending(
                 has_dispatch_zone=has_dispatch_zone,
                 joined_streams=(
                     sorted(prefill_step_eval.analysis.program.joined_streams)
-                    if prefill_step_eval is not None else ())),
+                    if prefill_step_eval is not None else ()),
+                overlap_mode=p.overlap_mode,
+                overlap_bites=any(
+                    float((phase.get("overlap") or {}).get(
+                        "hidden_by_mode_s") or 0.0) > 0.0
+                    for phase in phases.values()),
+                overlap_features=p.overlap_features,
+                overlap_feature_bites=any(
+                    float((phase.get("overlap") or {}).get(
+                        "hidden_by_features_s") or 0.0) > 0.0
+                    for phase in phases.values())),
             "roles_present": p.roles_present,
             # Whether the model routes tokens to experts: its graph declares a
             # dispatch zone. The one MoE answer every page reads.

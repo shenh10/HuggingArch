@@ -1,0 +1,305 @@
+"""Routed-MoE overlap as a plan mode, not a change to the traffic."""
+from __future__ import annotations
+
+import json
+import sys
+import unittest
+from types import SimpleNamespace
+from pathlib import Path
+
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from backend.api._models import InferenceEstimateRequest
+from backend.api.estimate_env import resolve_estimate_environment
+from backend.inference.capacity import (
+    _PHASE_LAUNCH_TOTALS, _sum_phase_launches, estimate_capacity,
+)
+from backend.inference.sol_law import servingLawPoints
+from backend.inference.overlap import (
+    DEFAULT_OVERLAP_FEATURES, OVERLAP_FEATURES, OVERLAP_MODES,
+    OverlapStage, overlap_features, overlap_mode, overlap_time, row_stage,
+)
+from backend.inference.card import Card
+from backend.inference.parallel_config import ParallelConfig
+from tests.snapshots import shared_loader, snapshot_config
+
+_SNAP = PROJECT_ROOT / "backend" / "arch" / "snapshots"
+_MODEL = "Qwen__Qwen3-30B-A3B"
+_MODEL_ID = "Qwen/Qwen3-30B-A3B"
+
+
+def _result(mode: str):
+    cfg = json.loads((_SNAP / f"{_MODEL}.json").read_text())["config"]
+    resolved = shared_loader().match(cfg, model_id=_MODEL.replace("__", "/", 1))
+    return estimate_capacity(
+        config=cfg, resolved=resolved, gpu_sku="H200", num_gpus=8,
+        parallel=ParallelConfig(ep_moe=8, dp_attention=8), avg_input_tokens=4096,
+        avg_output_tokens=256, overlap_mode=mode,
+    )
+
+
+class TestOverlapArithmetic(unittest.TestCase):
+    def test_modes_and_their_critical_paths(self):
+        self.assertEqual(OVERLAP_MODES, ("none", "sbo", "tbo"))
+        self.assertEqual(overlap_mode(None), "none")
+        with self.assertRaises(ValueError):
+            overlap_mode("dbo")
+
+        stages = {
+            "routed_dispatch": 2.0, "routed_combine": 3.0,
+            "shared_expert": 4.0, "routed_expert_down_gemm": 5.0,
+            "attention": 6.0, "dense_ffn": 0.0, "routed_expert": 0.0,
+            "tp_all_reduce": 0.0, "other": 0.0,
+        }
+        comm = {key: 0.0 for key in stages}
+        comm.update({"routed_dispatch": 2.0, "routed_combine": 3.0})
+        serial = sum(stages.values())
+
+        # SBO has two windows: shared expert beside dispatch, and the routed
+        # down GEMM (GEMM2) beside combine. A formula that only subtracts
+        # min(D+C, H) misses the second window.
+        sbo = overlap_time(serial, 0.0, "sbo", stages=stages,
+                           stage_comm=comm, features=[])
+        self.assertEqual(sbo["t_sol_s"], serial - 5.0)
+        self.assertEqual(sbo["hidden_by_mode_s"], 5.0)
+        self.assertEqual(sbo["formula"],
+                         "serial − min(dispatch, shared expert) "
+                         "− min(combine, routed down GEMM)")
+
+        # TBO keeps SGLang's ordered two-microbatch schedule, including its
+        # fill/drain terms, rather than a naked max(compute, communication).
+        tbo = overlap_time(serial, 0.0, "tbo", stages=stages,
+                           stage_comm=comm, features=[])
+        self.assertEqual(tbo["t_sol_s"],
+                         serial - tbo["hidden_by_mode_s"])
+        self.assertLess(tbo["hidden_by_mode_s"], serial)
+        self.assertEqual(overlap_time(10.0, 4.0, "none")["t_sol_s"], 10.0)
+        self.assertEqual(overlap_time(10.0, 0.0, "tbo")["t_sol_s"], 10.0)
+
+    def test_feature_overlap_and_fused_norm_is_not_double_counted(self):
+        self.assertEqual(OVERLAP_FEATURES,
+                         ("tp_allreduce", "cp_ulysses"))
+        self.assertEqual(overlap_features(None), DEFAULT_OVERLAP_FEATURES)
+        self.assertEqual(overlap_features([]), ())
+        with self.assertRaises(ValueError):
+            overlap_features(["async_tp"])
+
+        stages = {
+            "attention": 8.0, "dense_ffn": 4.0, "tp_all_reduce": 3.0,
+            "shared_expert": 0.0, "routed_expert": 0.0,
+            "routed_expert_down_gemm": 0.0, "routed_dispatch": 0.0,
+            "routed_combine": 0.0, "other": 0.0,
+        }
+        comm = {key: 0.0 for key in stages}
+        comm.update({"attention": 2.0, "tp_all_reduce": 3.0})
+        serial = sum(stages.values())
+
+        plan = overlap_time(serial, 0.0, "none", stages=stages,
+                            stage_comm=comm, cp_comm=2.0)
+        self.assertEqual(plan["features"], list(DEFAULT_OVERLAP_FEATURES))
+        # CP communication is hidden by attention COMPUTE, not by itself,
+        # and the one TP feature owns the TP all-reduce bytes.
+        self.assertEqual(plan["cp_ulysses_comm_s"], 2.0)
+        self.assertEqual(plan["tp_allreduce_comm_s"], 3.0)
+        self.assertEqual(plan["hidden_by_features_s"], 5.0)
+        self.assertEqual(plan["t_sol_s"], 10.0)
+
+        off = overlap_time(serial, 0.0, "none", stages=stages,
+                           stage_comm=comm, cp_comm=2.0, features=[])
+        self.assertEqual(off["t_sol_s"], serial)
+
+        # A fused AllReduce+RMSNorm row is `other`, never TP-allreduce:
+        # its bytes are already owned by the fusion plan.
+        self.assertEqual(
+            row_stage({"op": "allreduce_fused_rmsnorm", "role": None,
+                       "comm_world": 8, "comm_op": "all_reduce"}).value,
+            "other")
+        stages["tp_all_reduce"] = 0.0
+        stages["other"] = 1.0
+        comm["tp_all_reduce"] = 0.0
+        comm["other"] = 1.0
+        fused = overlap_time(sum(stages.values()), 0.0, "none",
+                             stages=stages, stage_comm=comm,
+                             cp_comm=2.0, features=["tp_allreduce"])
+        self.assertEqual(fused["tp_allreduce_comm_s"], 0.0)
+
+    def test_stages_come_from_row_facts_without_a_spec_declaration(self):
+        parallel = SimpleNamespace(tp_attention=4, tp_dense_ffn=4,
+                                   tp_moe_expert=1)
+        cases = [
+            ({"role": "attention_swa", "op": "flash_attention"},
+             OverlapStage.ATTENTION),
+            ({"role": "ffn_moe_shared", "op": "linear"},
+             OverlapStage.SHARED_EXPERT),
+            ({"role": "ffn_moe", "op": "silu_and_mul",
+              "moe_block_member": True}, OverlapStage.ROUTED_EXPERT),
+            ({"role": "ffn_moe", "op": "linear",
+              "moe_block_member": True, "node_dims": {"d_model": 2048},
+              "shape_out": [16, 2048, 2048]},
+             OverlapStage.ROUTED_EXPERT_DOWN_GEMM),
+            ({"role": "ffn_dense", "op": "all_to_all",
+              "comm_route_leg": "dispatch"}, OverlapStage.ROUTED_DISPATCH),
+            ({"role": "ffn_dense", "op": "all_to_all",
+              "comm_route_leg": "combine"}, OverlapStage.ROUTED_COMBINE),
+            ({"role": "attention", "op": "all_reduce", "comm_world": 4},
+             OverlapStage.TP_ALL_REDUCE),
+            ({"role": None, "op": "allreduce_fused_rmsnorm",
+              "comm_world": 4, "comm_op": "all_reduce"}, OverlapStage.OTHER),
+        ]
+        for row, stage in cases:
+            with self.subTest(row=row):
+                self.assertEqual(row_stage(row, parallel), stage)
+
+    def test_the_request_default_is_serial_mode_with_all_features(self):
+        request = InferenceEstimateRequest(
+            model_id="m", gpu_sku="H200")
+        self.assertEqual(request.overlap_mode, "none")
+        self.assertEqual(request.overlap_features,
+                         list(DEFAULT_OVERLAP_FEATURES))
+        self.assertEqual(
+            InferenceEstimateRequest(
+                model_id="m", gpu_sku="H200", overlap_mode="tbo").overlap_mode,
+            "tbo")
+        with self.assertRaises(ValueError):
+            InferenceEstimateRequest(
+                model_id="m", gpu_sku="H200", overlap_mode="dbo")
+        with self.assertRaises(ValueError):
+            InferenceEstimateRequest(
+                model_id="m", gpu_sku="H200",
+                overlap_features=["fused_norm"])
+
+    def test_the_estimate_prices_the_mode_without_moving_traffic(self):
+        none, sbo, tbo = (_result(mode) for mode in OVERLAP_MODES)
+        self.assertEqual(none["overlap_mode"], "none")
+        for mode, result in zip(OVERLAP_MODES, (none, sbo, tbo), strict=True):
+            phase = result["phases"]["decode"]
+            self.assertEqual(result["overlap_mode"], mode)
+            self.assertEqual(phase["overlap"]["mode"], mode)
+            self.assertEqual(phase["flops_per_step"],
+                             none["phases"]["decode"]["flops_per_step"])
+            self.assertEqual(phase["total_bytes"],
+                             none["phases"]["decode"]["total_bytes"])
+
+        legs = {row.get("comm_route_leg")
+                for row in sbo["per_op_timing_decode"]
+                if row.get("comm_route_fanout")}
+        self.assertEqual(legs, {"dispatch", "combine"})
+
+        overlap = sbo["phases"]["decode"]["overlap"]
+        serial = overlap["serial_t_sol_s"]
+        routed = overlap["routed_comm_s"]
+        dispatch = overlap["dispatch_comm_s"]
+        combine = overlap["combine_comm_s"]
+        shared = overlap["shared_expert_s"]
+        down = overlap["routed_down_gemm_s"]
+        self.assertGreater(routed, 0.0)
+        self.assertGreater(combine, 0.0)
+        self.assertGreater(down, 0.0)
+        self.assertEqual(
+            sbo["phases"]["decode"]["t_sol_s"],
+            serial - min(dispatch, shared) - min(combine, down))
+        self.assertEqual(
+            tbo["phases"]["decode"]["t_sol_s"],
+            serial - tbo["phases"]["decode"]["overlap"]["hidden_by_mode_s"])
+        self.assertLessEqual(sbo["phases"]["decode"]["t_sol_s"],
+                             none["phases"]["decode"]["t_sol_s"])
+
+        ids = [a["id"] for a in sbo["assumptions"]]
+        self.assertIn("routed_moe_overlap", ids)
+        self.assertNotIn("routed_moe_overlap",
+                         [a["id"] for a in none["assumptions"]])
+
+    def test_chunked_prefill_overlap_blocks_sum_instead_of_reusing_one(self):
+        """A chunked prefill's overlap block must sum its chunks, not reuse
+        the un-chunked phase's metadata beside a folded time."""
+        def launch(t_sol: float, hidden: float) -> dict:
+            phase = dict.fromkeys(_PHASE_LAUNCH_TOTALS, 0.0)
+            phase.update(
+                t_sol_s=t_sol,
+                overlap={
+                    "mode": "sbo",
+                    "features": ["tp_allreduce", "cp_ulysses"],
+                    "serial_t_sol_s": t_sol + hidden,
+                    "t_sol_s": t_sol,
+                    "hidden_comm_s": hidden,
+                    "hidden_by_mode_s": hidden,
+                    "hidden_by_features_s": 0.0,
+                    "stage_t_sol_s": {
+                        "routed_dispatch": hidden,
+                        "routed_combine": hidden,
+                    },
+                    "feature_overlap": {
+                        "tp_allreduce": {
+                            "selected": True,
+                            "eligible_comm_s": 0.0,
+                            "hidden_comm_s": 0.0,
+                        },
+                        "cp_ulysses": {
+                            "selected": True,
+                            "eligible_comm_s": 0.0,
+                            "hidden_comm_s": 0.0,
+                        },
+                    },
+                },
+            )
+            return phase
+
+        folded = _sum_phase_launches(
+            [launch(8.0, 2.0), launch(6.0, 1.0)], repeat=1)
+        self.assertEqual(folded["t_sol_s"], 14.0)
+        self.assertEqual(folded["overlap"]["serial_t_sol_s"], 17.0)
+        self.assertEqual(folded["overlap"]["hidden_comm_s"], 3.0)
+        self.assertEqual(folded["overlap"]["t_sol_s"], 14.0)
+        self.assertEqual(
+            folded["overlap"]["stage_t_sol_s"]["routed_dispatch"], 3.0)
+
+
+class TestServingLawProjection(unittest.TestCase):
+    def test_overlap_is_substituted_off_the_record_not_a_new_walk(self):
+        snapshot_config(_MODEL_ID)
+        request = InferenceEstimateRequest(
+            model_id=_MODEL_ID, gpu_sku="H200",
+            parallel=ParallelConfig(ep_moe=8, dp_attention=8).to_dict(),
+            avg_input_tokens=4096, avg_output_tokens=256,
+            selection_mode="theoretical_only")
+        environment = resolve_estimate_environment(request)
+        record = _record(environment)
+        common = dict(card=Card.of("H200"), contexts=(4096,),
+                      decodeBatches=(8,), outputTokens=256,
+                      comm_latency_us=2.0, launch_floor_us=1.0)
+        points = {
+            mode: servingLawPoints(record, overlapMode=mode, **common)[0][0]
+            for mode in OVERLAP_MODES
+        }
+        decode = {mode: point["phases"]["decode"]
+                  for mode, point in points.items()}
+        routed = decode["sbo"]["overlap"]["routed_comm_s"]
+        combine = decode["sbo"]["overlap"]["combine_comm_s"]
+        self.assertGreater(routed, 0.0)
+        self.assertGreater(combine, 0.0)
+        overlap = decode["sbo"]["overlap"]
+        self.assertEqual(
+            decode["sbo"]["t_sol_s"],
+            overlap["serial_t_sol_s"]
+            - min(overlap["dispatch_comm_s"], overlap["shared_expert_s"])
+            - min(overlap["combine_comm_s"],
+                  overlap["routed_down_gemm_s"]))
+        for mode in ("sbo", "tbo"):
+            self.assertEqual(decode[mode]["overlap"]["mode"], mode)
+            self.assertLess(decode[mode]["t_sol_s"],
+                            decode["none"]["t_sol_s"])
+        self.assertLessEqual(decode["tbo"]["t_sol_s"],
+                             decode["sbo"]["t_sol_s"])
+
+
+def _record(environment):
+    from backend.inference.sol_law import servingLawRecord
+    return servingLawRecord(
+        environment, gpu_sku="H200", anchorContext=4096, outputTokens=256,
+        parallel=ParallelConfig(ep_moe=8, dp_attention=8),
+        capacityCards=("H200",), capacityContexts=(4096,))
+
+
+if __name__ == "__main__":
+    unittest.main()

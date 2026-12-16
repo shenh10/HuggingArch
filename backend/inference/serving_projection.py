@@ -12,6 +12,7 @@ from backend.measure.cache import (
     private_copy,
 )
 from backend.inference.card import Card
+from backend.inference.overlap import overlap_features, overlap_mode
 from backend.inference.phases import Speculation
 from backend.inference.sol_data import (
     ServingWalkFacts,
@@ -220,7 +221,7 @@ class PublicServingLawRequest:
             kind="serving-projection",
             version={"record": self.law_key.identity.key,
                      "recordDigest": recordDigest,
-                     "schema": "serving-projection-v3"},
+                     "schema": "serving-projection-v4"},
             content={
                 "card": self.card,
                 "contexts": contexts,
@@ -234,6 +235,10 @@ class PublicServingLawRequest:
                     self.environment.get("comm_latency_us") or 0.0),
                 "launch_floor_us": float(
                     self.environment.get("launch_floor_us") or 0.0),
+                "overlap_mode": overlap_mode(
+                    self.environment.get("overlap_mode")),
+                "overlap_features": overlap_features(
+                    self.environment.get("overlap_features")),
             },
             scope=NONE,
             reads=False,
@@ -300,7 +305,11 @@ def projectServingLawPoints(
             launch_floor_us=float(
                 canonical.environment.get("launch_floor_us") or 0.0),
             servedOnly=False,
-            floorForms=True)
+            floorForms=True,
+            overlapMode=overlap_mode(
+                canonical.environment.get("overlap_mode")),
+            overlapFeatures=overlap_features(
+                canonical.environment.get("overlap_features")))
 
     rows = SERVING_PROJECTION.get_or_compute(
         target.projection_identity(recordDigest=recordDigest).key, project)
@@ -330,6 +339,8 @@ def projectServingLawPoints(
             decode = phases.get("decode") if isinstance(phases, dict) else None
             if isinstance(decode, dict):
                 decode.pop("floors", None)
+                decode.pop("routedFloors", None)
+                decode.pop("combineFloors", None)
     elapsed = time.perf_counter() - started
     log_timing(
         "projection", model=request.walk.model, gpu=request.card,

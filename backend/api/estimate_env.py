@@ -110,6 +110,8 @@ def resolve_estimate_environment(
         framework=req.framework,
         kernel_mix=req.kernel_mix,
         framework_options=req.framework_options,
+        overlap_mode=req.overlap_mode,
+        overlap_features=req.overlap_features,
         kv_block_size=req.kv_block_size,
         prefill_batch_size=req.prefill_batch_size,
         decode_batch_size=req.decode_batch_size,

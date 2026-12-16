@@ -82,7 +82,7 @@ kernel pays nothing extra for it.
 
 **The two floors.** One link traversal's latency (`COMM_LATENCY_US_DEFAULT`,
 2 µs) and the shortest one kernel launch takes (`LAUNCH_FLOOR_US_DEFAULT`,
-1 µs) are declared once in `inference/defaults.py`; a request may set its own
+0.5 µs) are declared once in `inference/defaults.py`; a request may set its own
 (`comm_latency_us`, `launch_floor_us`). Both are estimates until Kernel Bench
 measures empty and small collectives and launches.
 
@@ -170,9 +170,105 @@ measures empty and small collectives and launches.
   its per-layer all-to-alls as if they never left the NVLink domain.
   The bandwidth term still prices each phase on its own link.
 
-**No overlap.** Rows are serial: the step is the sum of its rows, and no
-compute hides a collective or another kernel's launch. Within a row the four
-terms are alternative bounds, never added.
+**Overlap is a plan, not a row change.** Rows stay the account: the step
+is the sum of its rows unless the request names a communication/compute
+overlap plan. A direct estimate defaults `overlap_mode` to `none`; its
+`overlap_features` default to both non-routed mechanisms, and an empty
+list is the fully serial plan. Gallery and Scaling default to SBO and both
+features. Within a row the four terms are still alternative bounds, never
+added.
+
+## Communication/compute overlap
+
+The request carries two independent selections:
+
+| Field | Values | Default |
+|---|---|---|
+| `overlap_mode` | `none`, `sbo`, `tbo` | `none` for a direct estimate; `sbo` for Gallery and Scaling |
+| `overlap_features` | `tp_allreduce`, `cp_ulysses` | both; `[]` selects none |
+
+Both fields change only the SOL critical path. FLOPs, HBM bytes, wire bytes
+and capacity are unchanged, and no communication is given a second traversal
+at full link bandwidth.
+
+### Stage classification
+
+The planner derives a stage for every serving row; no model spec field is
+added. Routed exchange rows are classified first from the walk facts
+`comm_route_leg` (`dispatch` / `combine`), before their inherited role.
+Attention uses the role registry (`attention`, `attention_swa`, …); the
+always-on shared expert uses the `ffn_moe_shared` lineage; the routed expert
+bank uses `moe_block_member`; and the routed down GEMM (GEMM2, the combine
+producer) is identified by its routed-GEMM output returning to the model
+width. A non-fused TP tail all-reduce is an `all_reduce` on an attention or
+dense-FFN row whose world is a TP world. The phase publishes the resulting
+`overlap.stage_t_sol_s`.
+
+`allreduce_fused_rmsnorm` and the fused AllReduce + residual + RMSNorm
+family are deliberately **not** TP-allreduce rows. Fusion already replaced
+and priced that collective as part of its fused launch; hiding it again
+would double-count the saving. Those rows remain in the `other` stage.
+
+### SBO
+
+SBO has two single-batch windows, matching the framework hooks rather than
+one aggregate communication window:
+
+```
+hidden(SBO) = min(D, H) + min(C, G2)
+```
+
+`D` is routed dispatch, `H` the always-on shared expert, `C` routed combine,
+and `G2` the routed down GEMM. Thus the shared expert runs in the dispatch
+window, and the down GEMM produces per-expert/per-block results that the
+combine can start sending. This is why the older
+`min(D + C, H)` form was wrong: it missed the `G2 ↔ C` window entirely. A
+model without a shared expert keeps dispatch serial; one whose `G2` is
+shorter than combine only hides `G2` seconds of it.
+
+### TBO
+
+TBO is priced from SGLang's ordered operation list — attention, yield,
+dispatch, MLP, yield, combine — rather than from a naked
+`max(compute, communication)`. With `B` the pre-dispatch compute, `M` the
+MoE compute, and two equal microbatches:
+
+```
+T(TBO) = ½ · (B + max(D, B) + max(M, D) + max(C, M) + C)
+```
+
+This keeps the two-microbatch pipeline's fill/drain terms. Both microbatches
+share the same link when they communicate, so `D + C` remains the routed
+communication total; TBO does not invent a second all-to-all at full
+bandwidth.
+
+### Non-routed features
+
+`tp_allreduce` overlaps non-fused TP tail all-reduces with attention and
+dense-FFN compute. `cp_ulysses` overlaps Ulysses CP attention
+all-to-all/all-gather rows with attention **compute** (not with their own
+communication time); PCP cache gathers are not claimed by this feature.
+There is one public TP-overlap category, not separate generic and
+PyTorch-Async-TP toggles: the planner does not claim that any implementation
+is always faster than a plain TP schedule.
+
+All selected mechanisms share one global compute budget: the planner never
+hides more communication seconds than the step has non-communication
+seconds. It is still an idealized bound — SM partitioning, stream
+dependencies, split overhead and synchronization are not priced.
+
+The response's `assumptions` says so when a mode or feature actually bites.
+Each phase publishes its `overlap` block: mode, selected features, stage
+times, routed dispatch/combine, shared expert, routed down GEMM, TP and CP
+communication, hidden time split by mode/features, and the formula. At
+`pp > 1`, where the published step is a stage sum without the routed stage
+split, the plan is echoed but not applied.
+
+The measured overlay is still a per-row fold: Kernel Bench measures a launch
+or collective cell, not a scheduler's overlapped step, so `t_measured_s` and
+`t_partial_s` remain serial row sums until a whole-step measurement of the
+plan exists. The SOL track is the one that states the requested critical
+path.
 
 ## Why SOL is a per-op sum, not a model-level max
 
@@ -1099,7 +1195,7 @@ concentrates in a few frontier graphs: DeepSeek-V4.1-Flash 6.61%, Step-5-Preview
 maximal chains over 21 distinct op multisets of length 2 to 5.
 
 Decode's half is a launch-floor effect, worst case about 57 microseconds a step —
-and `LAUNCH_FLOOR_US_DEFAULT = 1.0` carries its own comment saying it is an
+and `LAUNCH_FLOOR_US_DEFAULT = 0.5` carries its own comment saying it is an
 estimate until Kernel Bench measures it. Modelling decode's share would be
 refining a term multiplied by an unmeasured constant.
 

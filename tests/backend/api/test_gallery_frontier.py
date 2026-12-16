@@ -15,6 +15,8 @@ import pytest
 
 import backend.api.gallery_frontier as f
 from backend.code_trace.provider import recording
+from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
+                                         LAUNCH_FLOOR_US_DEFAULT)
 from backend.measure.measure_matrix import MeasureMatrix
 from backend.measure.measured import MeasuredFormula, PointMeasure
 from backend.measure.lookup import Key
@@ -399,6 +401,32 @@ def test_a_model_with_no_mtp_draft_reads_an_empty_speculative_frontier():
     assert len(f._read_entry(entry, f.FrontierView("B200"))["frontier"][sk]) == 1
 
 
+def test_public_views_default_to_sbo_and_the_mode_is_only_a_request_key():
+    plain = f.FrontierView("B200")
+    serial = f.FrontierView("B200", overlap_mode="none")
+    tbo = f.FrontierView("B200", overlap_mode="tbo")
+    assert plain.overlap_mode == "sbo"
+    assert plain._servingLawEnvironment()["overlap_mode"] == "sbo"
+    assert plain.key_parts() != serial.key_parts() != tbo.key_parts()
+    assert f._frontier_head(plain)["config"]["overlap_mode"] == "sbo"
+    request = f._layout_request("m", "B200", 0.9, {}, {})
+    assert request.overlap_mode == "sbo"
+
+
+def test_an_overlap_view_substitutes_the_routed_form_with_the_step():
+    """A stored point keeps the routed and combine floor forms, so a view can
+    move floors and overlap modes without walking another law."""
+    item = _timed_item(str(GALLERY_SEQ_LENS[0]), plain_s=0.02)
+    item["routedFloors"] = _one_term(0.01)
+    item["combineFloors"] = _one_term(0.005)
+    none = f._at_view(item, f.FrontierView("B200", overlap_mode="none"))
+    sbo = f._at_view(item, f.FrontierView("B200"))
+    tbo = f._at_view(item, f.FrontierView("B200", overlap_mode="tbo"))
+    assert none["sol"]["phases"]["decode"]["t_sol_s"] == 0.02
+    assert sbo["sol"]["phases"]["decode"]["t_sol_s"] == 0.015
+    assert tbo["sol"]["phases"]["decode"]["t_sol_s"] == 0.01
+
+
 def test_a_speculative_view_is_its_own_request_but_not_its_own_entry():
     plain, k2 = f.FrontierView("B200"), f.FrontierView("B200", count_draft=True, draft_tokens=2)
     assert plain.walk_parts() == k2.walk_parts()
@@ -480,6 +508,19 @@ def test_the_route_refuses_a_gpu_outside_the_gallery_series(monkeypatch):
     refused = client.get("/gallery/frontier", params={"gpu_sku": "RTX-4090"})
     assert refused.status_code == 400
     assert "RTX-4090" not in refused.json()["detail"].split(";")[0]
+
+
+def test_overlap_features_is_a_query_parameter():
+    """FastAPI must bind the feature list as a GET query parameter, not as a
+    request body; otherwise the Gallery's public URL cannot ask for a
+    subset of the overlap plan."""
+    import backend.api  # noqa: F401  # registers routes
+    from backend.api._app import app
+
+    operation = app.openapi()["paths"]["/gallery/frontier"]["get"]
+    parameters = {param["name"]: param for param in operation["parameters"]}
+    assert parameters["overlap_features"]["in"] == "query"
+    assert "requestBody" not in operation
 
 
 def test_measured_rows_fold_onto_the_frontier(monkeypatch):
@@ -1508,10 +1549,12 @@ def test_a_bare_frontier_request_and_its_explicit_defaults_are_one_identity(monk
     monkeypatch.setattr(route, "within_deadline", capture)
     monkeypatch.setattr(route, "frontier_track", track)
     client = TestClient(app)
+    default_floors = {"comm_latency_us": COMM_LATENCY_US_DEFAULT,
+                      "launch_floor_us": LAUNCH_FLOOR_US_DEFAULT}
     for params in ({"gpu_sku": "B200"},
-                   {"gpu_sku": "B200", "comm_latency_us": "2", "launch_floor_us": "1"},
-                   {"gpu_sku": "B200", "comm_latency_us": "2.0",
-                    "launch_floor_us": "1.0", "gpu_memory_fraction": "0.9",
+                   {"gpu_sku": "B200", **default_floors},
+                   {"gpu_sku": "B200", **default_floors,
+                    "gpu_memory_fraction": "0.9",
                     "draft_tokens": "0", "acceptance_rate": "0.7"}):
         assert client.get("/gallery/frontier", params=params).status_code == 200
     assert len(keys) == 3 and len(set(keys)) == 1

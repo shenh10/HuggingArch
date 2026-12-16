@@ -5,6 +5,7 @@ import { gpuOptionLabel, intraNodeLink, skuOf, type GpuItem } from "../gpu";
 import { axis, type Parallel, type ParallelShape } from "../parallel";
 import { PrecisionPresets } from "../PrecisionPresets";
 import { tipHandlers } from "../Tip";
+import { OVERLAP_FEATURES, type OverlapFeature } from "../url";
 import type { DeploymentAssumption } from "./ResultSummary";
 
 /** What speculative decoding prices: the one form, EAGLE's, counted two ways. */
@@ -130,6 +131,12 @@ export function PlanCard(props: {
   kvBlockServed: number[];
   /** Kernel times: measured where the corpus has the framework's kernel, or SOL only. */
   measured: boolean;
+  /** Routed-MoE overlap mode: none, SBO, or TBO. */
+  overlapMode: "none" | "sbo" | "tbo";
+  onOverlapMode: (v: "none" | "sbo" | "tbo") => void;
+  /** Non-routed overlap mechanisms; the default is both of them. */
+  overlapFeatures: OverlapFeature[];
+  onOverlapFeatures: (v: OverlapFeature[]) => void;
   onMeasured: (v: boolean) => void;
   /** The caller's own measured rows, as the server calibrates with them. */
   calibration: Calibration;
@@ -312,6 +319,49 @@ export function PlanCard(props: {
           <div id="infer-kv-block-note" className="mt-1 text-11 text-gray-500">
             Tokens per paged-KV block. Part of every cache-reading kernel&apos;s
             measurement key, so a page nothing measured finds no row.
+          </div>
+        </div>
+        <div>
+          <label htmlFor="infer-overlap" className="block text-sm font-medium text-gray-700 mb-1">Routed-MoE overlap</label>
+          <select
+            id="infer-overlap"
+            className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-amber-400 focus:border-amber-500 bg-white"
+            value={props.overlapMode}
+            onChange={(e) => props.onOverlapMode(e.target.value as "none" | "sbo" | "tbo")}
+          >
+            <option value="none">None (serial SOL)</option>
+            <option value="sbo">SBO (single batch)</option>
+            <option value="tbo">TBO (two batches)</option>
+          </select>
+          <div className="mt-1 text-11 text-gray-500">
+            Hides routed expert-parallel exchanges behind compute; the response states the modelled critical path.
+          </div>
+        </div>
+        <div>
+          <label className="block text-sm font-medium text-gray-700 mb-1">Other communication overlap</label>
+          <div id="infer-overlap-features" className="space-y-1">
+            {OVERLAP_FEATURES.map((feature) => (
+              <label key={feature} className="flex items-center gap-2 text-xs text-gray-700">
+                <input
+                  type="checkbox"
+                  className="rounded border-gray-300 text-amber-600 focus:ring-amber-400"
+                  checked={props.overlapFeatures.includes(feature)}
+                  onChange={(e) => {
+                    const next = e.target.checked
+                      ? [...props.overlapFeatures, feature]
+                      : props.overlapFeatures.filter((x) => x !== feature);
+                    props.onOverlapFeatures(
+                      OVERLAP_FEATURES.filter((x) => next.includes(x)));
+                  }}
+                />
+                <span>{feature === "tp_allreduce"
+                       ? "TP-allreduce"
+                       : "CP / Ulysses attention"}</span>
+              </label>
+            ))}
+          </div>
+          <div className="mt-1 text-11 text-gray-500">
+            Fused AllReduce+RMSNorm stays in fusion and is not hidden twice.
           </div>
         </div>
         <div>

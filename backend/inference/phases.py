@@ -55,6 +55,8 @@ from .comm_cost import Fabric, comm_display_shape, topology
 from .gpu_specs import NoPeakForDtype
 from .intensity import arithmetic_intensity
 from .module_rows import instance_count
+from .overlap import (DEFAULT_OVERLAP_FEATURES, overlap_features,
+                       overlap_time, stage_totals)
 from .row_roofline import (LawBook, RowCard, RowRoofline, RowTimes, StepSum,
                            WeightDemand, build_row_exprs, row_algorithms,
                            bare_row, law_columns, point_columns, weight_demand)
@@ -197,6 +199,9 @@ class PhaseMetrics:
     #: The part of `note` the batch does not change (`phase_note`): a phase
     #: re-read at another batch writes its note from it.
     note_detail: str = ""
+    #: The routed-MoE overlap critical path this phase was priced under
+    #: (`overlap.overlap_time`); `mode: "none"` is the serial default.
+    overlap: Dict[str, Any] = field(default_factory=dict)
     # NOTE: `per_op_timing` is intentionally NOT a field of this
     # dataclass. Adding it with a default `[]` would make
     # `vars(estimate_phase(...))` always serialize empty
@@ -659,6 +664,12 @@ class PhaseInputs:
     #: The pipeline stage this rank runs (`stages.StagePlacement.view` of
     #: the step's program); None at pp=1.
     stage: Optional[int] = None
+    #: Deployment overlap of routed MoE communication with compute
+    #: (`overlap.overlap_time`); `none` is the serial roofline.
+    overlap_mode: str = "none"
+    #: Non-routed overlap mechanisms selected by the plan
+    #: (`overlap.OVERLAP_FEATURES`); the default is both of them.
+    overlap_features: tuple[str, ...] = DEFAULT_OVERLAP_FEATURES
 
 
 
@@ -981,6 +992,39 @@ def estimate_phase(
         t_compute = t_memory = t_comm = t_sol = t_measured = None
         t_sol_by_bound = None
 
+    # A deployment may overlap routed MoE exchanges with compute. The serial
+    # sums above stay the account; this is the critical-path correction the
+    # mode asks for. At pp>1 the pipeline sum is stage-level and carries no
+    # routed split, so the mode is stated but not applied rather than priced
+    # against a split nobody computed.
+    stage_times = ({} if stage is not None else
+                   stage_totals(step.terms, inputs.parallel))
+    stage_comm_times = ({} if stage is not None else
+                        stage_totals(step.terms, inputs.parallel,
+                                     field="t_comm_s"))
+    cp_comm_times = ({} if stage is not None else
+                     stage_totals(step.terms, inputs.parallel,
+                                  field="t_comm_s", cp_ulysses_only=True))
+    routed_comm = sum(
+        stage_times.get(stage, 0.0)
+        for stage in ("routed_dispatch", "routed_combine"))
+    combine_comm = stage_times.get("routed_combine", 0.0)
+    overlap = overlap_time(
+        t_sol, routed_comm, inputs.overlap_mode, combine=combine_comm,
+        stages=stage_times, stage_comm=stage_comm_times,
+        cp_comm=cp_comm_times.get("attention", 0.0),
+        features=overlap_features(inputs.overlap_features))
+    if stage is None and t_sol is not None:
+        t_sol = overlap["t_sol_s"]
+        if t_sol_by_bound is not None:
+            hidden = float(overlap["hidden_comm_s"])
+            t_sol_by_bound = dict(t_sol_by_bound)
+            t_sol_by_bound["comm"] = max(
+                0.0, float(t_sol_by_bound.get("comm") or 0.0) - hidden)
+    if stage is not None and inputs.overlap_mode != "none":
+        overlap = {**overlap, "applied": False,
+                   "reason": "pp>1 sums stages without a routed stage split"}
+
     formulas = phase_roofline_formulas(
         flops=flops_formula,
         flops_per_step=flops,
@@ -1037,6 +1081,7 @@ def estimate_phase(
             else None
         ),
         time_unpublished_reason=time_unpublished_reason,
+        overlap=overlap,
     )
 
 
@@ -1663,12 +1708,10 @@ def compute_per_op_timing(
             # that is not a routed exchange.
             comm_route_fanout = (m.get("comm_route_fanout") or None
                                  if is_comm else None)
-            # Which routed-MoE leg this exchange is. A framework may hide one
-            # side behind its own kernel (SBO hides the combine leg); the row
-            # carries which so a plan cannot mistake an absent exchange for
-            # an absent dispatch or combine.
-            comm_route_leg = (str(m.get("comm_route_leg") or "")
-                              if is_comm else "")
+            # Which routed leg this exchange is. SBO reads the combine leg;
+            # the dispatch leg is serial until a mode says otherwise.
+            comm_route_leg = (m.get("comm_route_leg") or None
+                              if is_comm else None)
             # The reduction operator of a reducing collective, as the walk
             # published it. `comm_op` says all_reduce; it cannot say whether
             # that is ncclSum or ncclMax, which costs the same and is not
@@ -1689,6 +1732,7 @@ def compute_per_op_timing(
                      "comm_op": comm_op, "comm_world": comm_world,
                      "comm_base_stride": comm_base_stride,
                      "comm_route_fanout": comm_route_fanout,
+                     "comm_route_leg": comm_route_leg,
                      "comm_reducer": comm_reducer}
             written = law_written.setdefault((uid, converts), {})
             law = written.get("law") or written.setdefault("law", law_columns(build_row_exprs(

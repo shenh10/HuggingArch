@@ -104,6 +104,10 @@ from backend.inference.batch_sweep import measure_points
 from backend.inference.capacity import max_batch_rung, point_served
 from backend.inference.card import Card
 from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
+from backend.inference.overlap import (
+    PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE, overlap_features,
+    overlap_time,
+)
 from backend.measure import lookup as _measure_lookup
 from backend.measure.measured import DECLINED, STATES, blend
 from backend.measure.lookup import MeasurementsUnavailable
@@ -184,8 +188,8 @@ pareto_front = _pareto_front
 # version): the entry, and what views read off it (the measured rates and a
 # drawn view). A drawing's fields change without the entry's, and an entry is
 # priced again only when its own do.
-_FRONTIER_SCHEMA = "gallery-frontier-v16"
-_DRAWING_SCHEMA = "gallery-frontier-drawing-v7"
+_FRONTIER_SCHEMA = "gallery-frontier-v18"
+_DRAWING_SCHEMA = "gallery-frontier-drawing-v9"
 _GALLERY_SELECTION = "envelope"
 #: The precision profile every frontier is priced under: as shipped.
 _GALLERY_PRECISION = AS_SHIPPED
@@ -211,6 +215,13 @@ class FrontierView(NamedTuple):
     draft_tokens: int = 0
     acceptance_rate: float = SPEC_ACCEPTANCE_DEFAULT
     count_draft: bool = False
+    #: The routed-MoE overlap every public frontier is drawn under. The
+    #: producer walk is mode-independent; this is a projection fact, so it
+    #: keys drawings and requests, not the walk's content.
+    overlap_mode: str = PUBLIC_OVERLAP_MODE
+    #: Non-routed overlap features every public frontier is drawn under.
+    #: Like the mode, this is a projection fact rather than a walk fact.
+    overlap_features: tuple[str, ...] = PUBLIC_OVERLAP_FEATURES
 
     def walk_parts(self) -> List[Any]:
         """What a model's cached entry is priced under: not the floors —
@@ -240,6 +251,8 @@ class FrontierView(NamedTuple):
             "gpu_memory_fraction": self.gpu_memory_fraction,
             "comm_latency_us": self.comm_latency_us,
             "launch_floor_us": self.launch_floor_us,
+            "overlap_mode": self.overlap_mode,
+            "overlap_features": list(self.overlap_features),
         }
 
     def _servingLawAxes(self, *, draft_tokens: int = 0) -> dict[str, Any]:
@@ -298,7 +311,8 @@ class FrontierView(NamedTuple):
 
     def key_parts(self) -> List[Any]:
         return [*self.walk_parts(), float(self.comm_latency_us),
-                float(self.launch_floor_us), *self.step(),
+                float(self.launch_floor_us), str(self.overlap_mode),
+                tuple(self.overlap_features), *self.step(),
                 float(self.acceptance_rate) if self.draft_tokens else None]
 
     def floors_s(self) -> Tuple[float, float]:
@@ -316,7 +330,12 @@ def _batch_key(batch: Any) -> str:
 
 def _theory_item(seq: str, parallel: ParallelConfig,
                  batch_key: str, per: dict, measure_record: Optional[str],
-                 floors: Optional[dict]) -> dict:
+                 floors: Optional[dict],
+                 routed_floors: Optional[dict] = None,
+                 combine_floors: Optional[dict] = None,
+                 stage_terms: Optional[dict] = None,
+                 stage_comm_terms: Optional[dict] = None,
+                 cp_comm_terms: Optional[dict] = None) -> dict:
     """One cached point: what the read path reads of it and nothing else.
     The frontier draws decode, so the point keeps its decode phase alone
     (priced on the entry's card), its step as a function of the floors, and
@@ -327,6 +346,16 @@ def _theory_item(seq: str, parallel: ParallelConfig,
             "batch_key": batch_key,
             "sol": {"phases": {"decode": per["phases"]["decode"]}},
             "floors": floors,
+            **({} if routed_floors is None else
+                {"routedFloors": routed_floors}),
+            **({} if combine_floors is None else
+                {"combineFloors": combine_floors}),
+            **({} if stage_terms is None else
+                {"stageTerms": dict(stage_terms)}),
+            **({} if stage_comm_terms is None else
+                {"stageCommTerms": dict(stage_comm_terms)}),
+            **({} if cp_comm_terms is None else
+                {"cpCommTerms": dict(cp_comm_terms)}),
             **({} if measure_record is None else
                 {"measureRecord": measure_record})}
 
@@ -351,6 +380,8 @@ def _layout_request(model_id: str, gpu_sku: str, fraction: float,
         seq_lens=list(GALLERY_SEQ_LENS),
         batch_grid=[BatchPoint(**bp) for bp in FRONTIER_BATCH_GRID],
         framework=DEFAULT_SWEEP_FRAMEWORK,
+        overlap_mode=PUBLIC_OVERLAP_MODE,
+        overlap_features=PUBLIC_OVERLAP_FEATURES,
         # Keys on each point so Kernel Bench rows can fold later; the walk
         # itself reads no measurements (`measurement_scope` stays none).
         selection_mode=_GALLERY_SELECTION,
@@ -551,7 +582,9 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                     acceptanceRate=SPEC_ACCEPTANCE_DEFAULT,
                     comm_latency_us=view.comm_latency_us,
                     launch_floor_us=view.launch_floor_us,
-                    servedOnly=True, floorForms=True)
+                    servedOnly=True, floorForms=True,
+                    overlapMode=view.overlap_mode,
+                    overlapFeatures=view.overlap_features)
             request = view.servingLawRequest(
                 walk_key, record["parallel"], draft_tokens=draft_tokens,
                 count_draft=count_draft)
@@ -563,6 +596,27 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
             """The point's decode step as a function of the floors, moved
             off its decode phase onto the point (`_theory_item`)."""
             return served["phases"]["decode"].pop("floors")
+
+        def routedForm(served: dict) -> dict:
+            """The routed-exchange share of that step, as its own function
+            of the same floors (`overlap_time`)."""
+            return served["phases"]["decode"].pop("routedFloors")
+
+        def combineForm(served: dict) -> dict:
+            """The combine leg of that routed share, SBO's own hook."""
+            return served["phases"]["decode"].pop("combineFloors")
+
+        def stageTerms(served: dict) -> dict:
+            """The overlap-stage term indices of that step."""
+            return served["phases"]["decode"].pop("stageTerms")
+
+        def stageCommTerms(served: dict) -> dict:
+            """Which of those terms are communication, by stage."""
+            return served["phases"]["decode"].pop("stageCommTerms")
+
+        def cpCommTerms(served: dict) -> dict:
+            """Which attention terms are Ulysses CP communication."""
+            return served["phases"]["decode"].pop("cpCommTerms")
 
         try:
             points = rows(walked)
@@ -588,7 +642,9 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                     theory.remove(seen)
                 item = _theory_item(
                     str(seq), cfg, str(batchPoint["key"]), served,
-                    measureRecord, form(served))
+                    measureRecord, form(served), routedForm(served),
+                    combineForm(served), stageTerms(served),
+                    stageCommTerms(served), cpCommTerms(served))
                 theory.append(item)
                 byPoint[(str(seq), served["phases"]["decode"]["batch"])] = item
         # A layout no card serves has no point a draft could extend; its K
@@ -639,6 +695,8 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                         continue
                     batch = served["phases"]["decode"]["batch"]
                     stepForm = form(served)
+                    stepRoutedForm = routedForm(served)
+                    stepCombineForm = combineForm(served)
                     item = byPoint.get((str(seq), batch))
                     if item is None:
                         # A batch only the draft's capacity admits: a
@@ -649,10 +707,16 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                                 served["max_decode_batch_per_gpu"])
                              else _batch_key(batch)),
                             served,
-                            None, None)
+                            None, None, None, None,
+                            stageTerms(served), stageCommTerms(served),
+                            cpCommTerms(served))
                         theory.append(item)
                         byPoint[(str(seq), batch)] = item
                     item.setdefault(_stepForms(countDraft), {})[textK] = stepForm
+                    item.setdefault(
+                        _routedStepForms(countDraft), {})[textK] = stepRoutedForm
+                    item.setdefault(
+                        _combineStepForms(countDraft), {})[textK] = stepCombineForm
                     if speculatingRecord is not None:
                         item["speculatingRecord"] = speculatingRecord
         return {
@@ -785,7 +849,41 @@ def _at_view(item: dict, view: FrontierView,
     stepForm = _stepForm(item, k, countDraft)
     if stepForm is None:
         return None
-    dec["t_sol_s"] = stepForm.at(*view.floors_s())
+    serial = stepForm.at(*view.floors_s())
+    stageTerms = item.get("stageTerms")
+    stageCommTerms = item.get("stageCommTerms")
+    if stageTerms:
+        stageTimes = {
+            stage: stepForm.terms_at(*view.floors_s(), terms)
+            for stage, terms in stageTerms.items()
+        }
+        stageCommTimes = {
+            stage: stepForm.terms_at(*view.floors_s(), terms)
+            for stage, terms in (stageCommTerms or {}).items()
+        }
+        cpCommTime = stepForm.terms_at(
+            *view.floors_s(),
+            (item.get("cpCommTerms") or {}).get("attention", ()))
+        routed = (stageTimes.get("routed_dispatch", 0.0)
+                  + stageTimes.get("routed_combine", 0.0))
+        combine = stageTimes.get("routed_combine", 0.0)
+        overlap = overlap_time(
+            serial, routed, view.overlap_mode, combine=combine,
+            stages=stageTimes, stage_comm=stageCommTimes,
+            cp_comm=cpCommTime,
+            features=overlap_features(view.overlap_features))
+    else:
+        routedForm = _stepRoutedForm(item, k, countDraft)
+        routed = (0.0 if routedForm is None
+                  else routedForm.at(*view.floors_s()))
+        combineForm = _stepCombineForm(item, k, countDraft)
+        combine = (0.0 if combineForm is None
+                   else combineForm.at(*view.floors_s()))
+        overlap = overlap_time(
+            serial, routed, view.overlap_mode, combine=combine,
+            features=overlap_features(view.overlap_features))
+    dec["t_sol_s"] = overlap["t_sol_s"]
+    dec["overlap"] = overlap
     if fold is not None:
         dec["t_measured_s"] = fold["t_measured_s"]
         partial = blend(dec["t_sol_s"],
@@ -812,10 +910,40 @@ def _at_view(item: dict, view: FrontierView,
     return {**item, "sol": {**sol, "phases": {**sol["phases"], "decode": dec}}}
 
 
+def _routedStepForms(countDraft: bool) -> str:
+    """Where a point keeps the routed share of its K steps (`_stepForms`)."""
+    return "routedDraft" if countDraft else "routedTarget"
+
+
+def _combineStepForms(countDraft: bool) -> str:
+    """Where a point keeps SBO's combine leg of its K steps."""
+    return "combineDraft" if countDraft else "combineTarget"
+
+
 def _stepForms(countDraft: bool) -> str:
     """Where a point keeps its K steps: with the draft counted (`draft`) or
     the target's verify alone (`target`) — the pages' two labels."""
     return "draft" if countDraft else "target"
+
+
+def _stepRoutedForm(item: Mapping[str, Any], k: int,
+                    countDraft: bool = False) -> Optional[FloorForm]:
+    """The stored point's routed-exchange step at K, beside `_stepForm`."""
+    if not k:
+        form = item.get("routedFloors")
+        return None if form is None else FloorForm.from_json(form)
+    form = (item.get(_routedStepForms(countDraft)) or {}).get(str(k))
+    return None if form is None else FloorForm.from_json(form)
+
+
+def _stepCombineForm(item: Mapping[str, Any], k: int,
+                     countDraft: bool = False) -> Optional[FloorForm]:
+    """The stored point's routed combine leg at K, beside `_stepForm`."""
+    if not k:
+        form = item.get("combineFloors")
+        return None if form is None else FloorForm.from_json(form)
+    form = (item.get(_combineStepForms(countDraft)) or {}).get(str(k))
+    return None if form is None else FloorForm.from_json(form)
 
 
 def _stepForm(item: Mapping[str, Any], k: int,
@@ -1464,7 +1592,7 @@ class _Stored(NamedTuple):
         if not view.step()[0]:
             return plain
         return _withSteps(plain, view,
-                          parts.get(view.step()) or _stepsPart(plain, {}))
+                          parts.get(view.step()) or _stepsPart(plain, {}, {}, {}))
 
 
 def _pointsDigest(theory: Sequence[Mapping[str, Any]]) -> str:
@@ -1478,11 +1606,13 @@ def _pointsDigest(theory: Sequence[Mapping[str, Any]]) -> str:
         sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
-def _stepsPart(plain: Mapping[str, Any], steps: dict) -> dict:
-    """A K part as it is kept: its points' steps by index, and the plain
-    points they belong to (`_pointsDigest`)."""
+def _stepsPart(plain: Mapping[str, Any], steps: dict,
+               routedSteps: dict, combineSteps: dict) -> dict:
+    """A K part as it is kept: its points' steps by index, their routed
+    shares, and the plain points they belong to (`_pointsDigest`)."""
     return {"plain": _pointsDigest(plain.get("_theory") or []),
-            "steps": steps}
+            "steps": steps, "routedSteps": routedSteps,
+            "combineSteps": combineSteps}
 
 
 def _splitSteps(entry: dict) -> Tuple[dict, Dict[Tuple[int, bool], dict]]:
@@ -1490,19 +1620,33 @@ def _splitSteps(entry: dict) -> Tuple[dict, Dict[Tuple[int, bool], dict]]:
     on them), and one part per K and count — each point's step there by
     its index (`_stepForms`). A view reads the first and its own part
     (`_Stored.entry`)."""
-    stepForms = {countDraft: _stepForms(countDraft)
+    stepForms = {countDraft: (_stepForms(countDraft),
+                              _routedStepForms(countDraft),
+                              _combineStepForms(countDraft))
                  for countDraft in (False, True)}
     plain = dict(entry)
     plain["_theory"] = []
     steps: Dict[Tuple[int, bool], dict] = {}
+    routedSteps: Dict[Tuple[int, bool], dict] = {}
+    combineSteps: Dict[Tuple[int, bool], dict] = {}
     for i, item in enumerate(entry.get("_theory") or []):
         plain["_theory"].append({k: v for k, v in item.items()
-                                 if k not in stepForms.values()})
-        for countDraft, where in stepForms.items():
+                                 if k not in {where for triple
+                                              in stepForms.values()
+                                              for where in triple}})
+        for countDraft, (where, routedWhere, combineWhere) in stepForms.items():
             for textK, form in (item.get(where) or {}).items():
                 steps.setdefault((int(textK), countDraft), {})[str(i)] = form
-    return plain, {step: _stepsPart(plain, forms)
-                   for step, forms in steps.items()}
+            for textK, form in (item.get(routedWhere) or {}).items():
+                routedSteps.setdefault(
+                    (int(textK), countDraft), {})[str(i)] = form
+            for textK, form in (item.get(combineWhere) or {}).items():
+                combineSteps.setdefault(
+                    (int(textK), countDraft), {})[str(i)] = form
+    return plain, {
+        step: _stepsPart(plain, forms, routedSteps.get(step, {}),
+                         combineSteps.get(step, {}))
+        for step, forms in steps.items()}
 
 
 def _withSteps(core: dict, view: FrontierView, part: dict) -> Optional[dict]:
@@ -1512,10 +1656,19 @@ def _withSteps(core: dict, view: FrontierView, part: dict) -> Optional[dict]:
     if part.get("plain") != _pointsDigest(core.get("_theory") or []):
         return None
     k, countDraft = view.step()
-    where = _stepForms(countDraft)
+    where, routedWhere, combineWhere = (
+        _stepForms(countDraft), _routedStepForms(countDraft),
+        _combineStepForms(countDraft))
     steps = part["steps"]
+    routedSteps = part.get("routedSteps") or {}
+    combineSteps = part.get("combineSteps") or {}
     theory = [
-        {**item, where: {str(k): steps[str(i)]}} if str(i) in steps else item
+        {**item,
+         **({where: {str(k): steps[str(i)]}} if str(i) in steps else {}),
+         **({routedWhere: {str(k): routedSteps[str(i)]}}
+            if str(i) in routedSteps else {}),
+         **({combineWhere: {str(k): combineSteps[str(i)]}}
+            if str(i) in combineSteps else {})}
         for i, item in enumerate(core.get("_theory") or [])]
     return {**core, "_theory": theory}
 
@@ -2459,6 +2612,8 @@ def _frontier_head(view: FrontierView) -> dict:
             "acceptance_rate": (view.acceptance_rate if view.draft_tokens
                                 else None),
             "count_draft": view.step()[1],
+            "overlap_mode": view.overlap_mode,
+            "overlap_features": list(view.overlap_features),
             "max_gpus": FRONTIER_MAX_GPUS,
             "output_tokens": GALLERY_OUTPUT_TOKENS,
             "precision": _GALLERY_PRECISION.to_json(),

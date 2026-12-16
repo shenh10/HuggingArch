@@ -22,6 +22,7 @@ from backend.inference.framework_bindings import (DEFAULT_FRAMEWORK,
                                                   ServingDeployment)
 from backend.inference.gpu_specs import get_gpu
 from backend.inference.defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
+from backend.inference.overlap import DEFAULT_OVERLAP_FEATURES, overlap_features
 from backend.measure.scope import NONE as NO_MEASUREMENTS, MeasurementScope
 from backend.inference.frontier import CloudPhase, LineAxis, ViewForm
 from backend.inference.sweep_grid import ROUTINE_SEQ_LENS
@@ -525,6 +526,18 @@ class InferenceEstimateRequest(PrecisionRequest):
     # `{"linear_backend": "auto"}` for vLLM. An option left unset keeps the
     # framework's default; a binding entry's `when.server_flag` reads it.
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
+    # Routed-MoE overlap the deployment asks for. `none` keeps the serial
+    # roofline; `sbo` / `tbo` apply the first-order critical-path models in
+    # `inference/overlap.py` to the routed all-to-alls. This is a plan
+    # option, not a framework server flag: Gallery and Scaling use the
+    # post-fusion graph mode and still default to SBO.
+    overlap_mode: Literal["none", "sbo", "tbo"] = "none"
+    # Non-routed communication/compute overlap mechanisms. These are plan
+    # options beside `overlap_mode`: TP tail all-reduces (never the fused
+    # AllReduce+RMSNorm rows the fusion plan already owns) and CP/Ulysses
+    # attention exchanges. The default selects both; `[]` is the serial plan.
+    overlap_features: List[Literal["tp_allreduce", "cp_ulysses"]] = (
+        Field(default_factory=lambda: list(DEFAULT_OVERLAP_FEATURES)))
     # The paged-KV page the deployment allocates the cache in. A DEPLOYMENT
     # choice, not a model fact: a paged attention kernel's time depends on
     # how many pages a query gathers and how coalesced each gather is, so it
@@ -668,6 +681,11 @@ class InferenceEstimateRequest(PrecisionRequest):
             )
         return self
 
+    @field_validator("overlap_features")
+    @classmethod
+    def _canonical_overlap_features(cls, v):
+        """One spelling and one order, so a cache key never sees duplicates."""
+        return list(overlap_features(v))
 
 class ProcessedMediaRequest(BaseModel):
     """Raw images to the estimate's processed `media`: per image input, its

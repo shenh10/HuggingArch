@@ -45,7 +45,17 @@ from backend.measure.scope import ResultIdentity, of_walk
 # whole card domain (`cardDomain`) and its providers' (`dispatchDomain`).
 # v15: a record's card facts are one key (`cards`: capacity, draft_capacity),
 # which the pool moves; content bundles hold the record without it.
-walkRecordSchema = "serving-law-v15"
+# v17: each phase names its routed-exchange terms (`routedTerms`) and the
+# subset that is the combine leg (`combineTerms`), so overlap modes project
+# the routed and non-routed stage critical paths apart.
+# v18: each phase also names its overlap-stage terms (`stageTerms`) and the
+# communication subset of each stage (`stageCommTerms`), so SBO/TBO and the
+# TP/CP feature projections read the same stage split the direct estimate does.
+# v16: a record states whether its walk took the verify width as its NUMBER
+# (`fixesVerifyWidth`) instead of leaving it a law, so a reader asks the
+# record which widths it answers rather than inferring it from the width's
+# value (`gallery_frontier._answersEveryK`).
+walkRecordSchema = "serving-law-v18"
 servingContexts = tuple(ROUTINE_SEQ_LENS)
 defaultPrefillChunkSize = 8192
 

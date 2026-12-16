@@ -151,7 +151,7 @@ def test_phases_withheld_tuples_derive_from_typeddict_annotations():
         "mem_write_bytes", "total_bytes", "arithmetic_intensity", "note",
         "formulas", "flops_by_module", "binding", "measured_rows",
         "total_rows", "coverage", "time_unpublished_reason", "pipeline_time",
-        "note_detail",
+        "note_detail", "overlap",
     })
     _assert_bidirectional_partition(
         phase_metric_fields, set(WITHHELD_TIMES), non_timing_phase_fields,

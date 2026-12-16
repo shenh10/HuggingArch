@@ -7,7 +7,7 @@ registers the endpoints on `app`.
 """
 from __future__ import annotations
 
-from typing import Literal, Optional
+from typing import Annotated, List, Literal, Optional
 
 from backend.api.gallery_overview import (
     build_model_facts,
@@ -20,6 +20,7 @@ from backend.api.gallery_frontier import (FrontierView, build_frontier,
 from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
                                         GPU_MEMORY_FRACTION_DEFAULT,
                                         LAUNCH_FLOOR_US_DEFAULT)
+from backend.inference.overlap import PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE
 from backend.inference.sweep_grid import (SPEC_ACCEPTANCE_DEFAULT,
                                           SPEC_DRAFT_TOKENS, GALLERY_GPUS,
                                           GALLERY_LANDING_GPU, GALLERY_SEQ_LENS)
@@ -66,6 +67,10 @@ async def gallery_frontier(
         acceptance_rate: float = Query(SPEC_ACCEPTANCE_DEFAULT, gt=0.0,
                                        le=1.0),
         speculative_draft: Optional[Literal["recursive"]] = None,
+        overlap_mode: Literal["none", "sbo", "tbo"] = PUBLIC_OVERLAP_MODE,
+        overlap_features: Annotated[
+            Optional[List[Literal["tp_allreduce", "cp_ulysses"]]], Query()
+        ] = None,
         priority: str = "",
         have_tag: int = 0,
         have: int = Query(0, ge=0)):
@@ -104,7 +109,8 @@ async def gallery_frontier(
     view = FrontierView(gpu_sku, float(gpu_memory_fraction),
                         float(comm_latency_us), float(launch_floor_us),
                         int(draft_tokens), float(acceptance_rate),
-                        speculative_draft is not None)
+                        speculative_draft is not None, overlap_mode,
+                        tuple(overlap_features or PUBLIC_OVERLAP_FEATURES))
     # The lake's answer is read per request and is part of the response's
     # identity: a response drawn under one track is never served under
     # another (`frontier_request_key`).

@@ -110,7 +110,11 @@ type FrontierModel = {
   measured_track?: FrontierMeasuredTrack;
 };
 type FrontierPayload = {
-  config?: { gpu_sku?: string; max_gpus?: number; output_tokens?: number };
+  config?: {
+    gpu_sku?: string; max_gpus?: number; output_tokens?: number;
+    overlap_mode?: "none" | "sbo" | "tbo";
+    overlap_features?: string[];
+  };
   seq_lens?: number[];
   models?: FrontierModel[];
 };
@@ -1049,6 +1053,10 @@ export function Gallery() {
       // the op. Opening a roofline point in the measured mode would show
       // a number the reader never saw.
       selection: track === "sol" ? "theoretical_only" : "envelope",
+      overlap: data.config?.overlap_mode || "sbo",
+      overlap_features: (data.config?.overlap_features || [
+        "tp_allreduce", "cp_ulysses",
+      ]).join(","),
       ...(outTok ? { out_tok: String(outTok) } : {}),
       ...(at.comm_latency_us !== undefined
         ? { comm_lat: String(at.comm_latency_us) } : {}),
@@ -1096,7 +1104,7 @@ export function Gallery() {
   ) : null;
   const frontFootnote = (
     <p id="g-front-footnote" className="-mt-3 mb-6 px-1 text-xs text-gray-400">
-      SOL is a speed-of-light roofline: each kernel at max(compute, memory, comm, launch), kernels serial with no compute/comm overlap, and every link hop at the link latency, a hop across nodes also at the card's RDMA hop latency (gpu_specs.csv, after NCCL's own tuning model).
+      SOL is a speed-of-light roofline: each kernel at max(compute, memory, comm, launch), with routed expert-parallel all-to-alls overlapped under SBO (single-batch overlap; split and sync overhead unmodelled), and every link hop at the link latency, a hop across nodes also at the card's RDMA hop latency (gpu_specs.csv, after NCCL's own tuning model).
     </p>
   );
 

@@ -262,6 +262,10 @@ _FANOUT = ("a routed exchange sends a token once per distinct destination its "
            "travels with the row so a re-read on another card re-levels it")
 for _rows in ("per_op_timing", "per_op_timing_decode"):
     ADDED[f"{_rows}[*].comm_route_fanout"] = _FANOUT
+    ADDED[f"{_rows}[*].comm_route_leg"] = (
+        "which leg of a routed MoE exchange the row is — dispatch leaves "
+        "the permute, combine returns to it — so SBO can pair dispatch/shared "
+        "and combine/down GEMM windows, not an arithmetic half")
 
 # Which routed-MoE leg an exchange is. A framework may hide one side behind
 # its own kernel (SBO hides the combine leg), so an absent exchange is not
@@ -294,6 +298,42 @@ ADDED["gpu.scaleup_gbps"] = _SCALEUP
 ADDED["gpu.scaleup_fabric"] = (
     "the name of that link (`NVLink`, `HCCS`, `UB`), which the intra-node "
     "bandwidth label reads (`gpu_specs.intra_bw_label`)")
+# Communication/compute overlap is a plan choice. It changes the critical
+# path a phase publishes, not its per-row FLOPs/bytes/wire volume, so the
+# phase states the mode, feature selection, stage split and hidden split it
+# was priced from; the estimate names the request's selections once at the
+# top.
+_OVERLAP = ("the communication/compute overlap critical path the phase "
+            "was priced under")
+ADDED["overlap_mode"] = (
+    "the request's routed-MoE overlap mode: `none` (serial), `sbo`, or `tbo`")
+ADDED["overlap_features[*]"] = (
+    "the request's non-routed overlap features: TP-allreduce, CP/Ulysses "
+    "attention")
+for _phase in ("prefill", "decode"):
+    for _field in ("mode", "features[*]", "serial_t_sol_s",
+                   "routed_comm_s", "dispatch_comm_s", "combine_comm_s",
+                   "shared_expert_s", "routed_expert_s",
+                   "routed_down_gemm_s", "tp_allreduce_comm_s",
+                   "attention_comm_s", "cp_ulysses_comm_s",
+                   "hidden_comm_s", "hidden_by_mode_s",
+                   "hidden_by_features_s", "t_sol_s", "formula",
+                   "applied", "reason"):
+        ADDED[f"phases.{_phase}.overlap.{_field}"] = _OVERLAP
+    for _stage in ("attention", "dense_ffn", "shared_expert",
+                   "routed_expert", "routed_expert_down_gemm",
+                   "routed_dispatch", "routed_combine", "tp_all_reduce",
+                   "other"):
+        ADDED[f"phases.{_phase}.overlap.stage_t_sol_s.{_stage}"] = _OVERLAP
+    for _feature in ("tp_allreduce", "cp_ulysses"):
+        for _field in ("selected", "eligible_comm_s", "hidden_comm_s"):
+            ADDED[
+                f"phases.{_phase}.overlap.feature_overlap.{_feature}.{_field}"
+            ] = _OVERLAP
+ADDED["gpu.c2c_gbps"] = (
+    "the host link one accelerator has to its CPU, per-direction — NVLink-C2C "
+    "on GB200, or a card's PCIe host port when no distinct C2C cell is stated "
+    "(`gpu_specs.host_link_gbps`), which H2D/D2H reads")
 
 ADDED["gpu.c2c_gbps"] = (
     "the host link one accelerator package has to its CPU, per-direction — "

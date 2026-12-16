@@ -236,6 +236,8 @@ def _sharedWalkResults(sweep: _CachedSweep, plan: Any) -> dict[int, Any]:
             "kv_block_size": knobs.kv_block_size,
             "prefill_chunk_size": plan.prefill_chunk_size,
             "ep_load_factor": knobs.ep_load_factor,
+            "overlap_mode": knobs.overlap_mode,
+            "overlap_features": knobs.overlap_features,
             "comm_latency_us": knobs.comm_latency_us,
             "launch_floor_us": knobs.launch_floor_us,
         }
@@ -472,12 +474,16 @@ def _sharedWalkResults(sweep: _CachedSweep, plan: Any) -> dict[int, Any]:
 #: that cloud states the one point-cloud vocabulary and keeps absent points.
 #: v6: a point is the serving projection's public vocabulary, and the direct
 #: estimate is normalized through the same owner as a StepLaw projection.
+#: v8: the request carries `overlap_mode`, which prices routed-MoE
+#: critical paths and keys every SOL answer.
+#: v9: the request carries `overlap_features`, so TP/CP
+#: overlap selections key every SOL answer too.
 #: v7: the payload's cloud key is `throughput_cloud` (it carries both
 #: phases, not decode alone), and its point SET changed — `estimate_records`
 #: now asks `fits`, so a point that is beyond the model's published context
 #: or whose weights do not fit is a capacity absence instead of a served
 #: point. Compare's cloud loses those points.
-_ESTIMATE_SWEEP_PAYLOAD = "estimate-sweep-v7"
+_ESTIMATE_SWEEP_PAYLOAD = "estimate-sweep-v9"
 
 #: The parallel answer's server-side point cloud changed to the one coordinate
 #: vocabulary and began keeping absent points, so its cached answers move once.
@@ -485,11 +491,15 @@ _ESTIMATE_SWEEP_PAYLOAD = "estimate-sweep-v7"
 #: chart point names its context and carries no decode fields), every mode's
 #: ladder starts at one GPU, and a context past the model's published length
 #: keeps its cloud points, flagged.
+#: v6: the request carries `overlap_mode`, which prices routed-MoE
+#: critical paths and keys every SOL answer.
+#: v7: the request carries `overlap_features`, so TP/CP
+#: overlap selections key every SOL answer too.
 #: v5: each `by_mode` point also carries the cell's max `sol` row, normalized
 #: through the serving-point owner. That is the model-level answer the panel
 #: slices locally; the per-selection row POST is no longer a warm
 #: artefact.
-_PARALLEL_SWEEP_PAYLOAD = "parallel-sweep-v5"
+_PARALLEL_SWEEP_PAYLOAD = "parallel-sweep-v7"
 
 
 def served_sweep_point(result: Any) -> Any:

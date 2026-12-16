@@ -49,6 +49,9 @@ from backend.measure.measure_matrix import (MeasureMatrix, stored_context,
                                            stored_key)
 from .row_roofline import (FloorForm, FloorTerm, StepSum, candidate_symbols,
                            floor_of, law_symbol)
+from .overlap import (OverlapStage, overlap_features,
+                        is_cp_ulysses_comm, overlap_time,
+                        row_stage)
 from .sol_data import walkRecordSchema as servingLawSchema
 from .calibration_overlay import point_keys
 from .speculative_draft import SpeculativeDraft
@@ -328,30 +331,38 @@ class LawGraph:
                    tuple((name, text) for name, text in value["definitions"]),
                    dict(value["outputs"]))
 
-    def termOutputs(self) -> tuple[str, ...]:
+    def termOutputs(self, terms: Sequence[int] | None = None
+                    ) -> tuple[str, ...]:
         """The step's term outputs (`term_0`, `term_1`, …), in term order:
-        each the term's share of `t_sol_s` (`StepSum.term_laws`)."""
+        each the term's share of `t_sol_s` (`StepSum.term_laws`). A subset
+        names the routed exchanges an overlap mode acts on."""
         count = sum(1 for name in self.outputs if name.startswith(_TERM))
         if not count:
             raise ValueError(
                 "the law names no step term: not a law of this schema")
-        return tuple(self.outputs[f"{_TERM}{k}"] for k in range(count))
+        if terms is None:
+            return tuple(self.outputs[f"{_TERM}{k}"] for k in range(count))
+        if any(k < 0 or k >= count for k in terms):
+            raise ValueError(f"term indices {terms} are outside 0..{count - 1}")
+        return tuple(self.outputs[f"{_TERM}{k}"] for k in terms)
 
     def floorForm(self, point: Mapping[str, Any],
-                  floorCard: "FloorCard") -> FloorForm:
+                  floorCard: "FloorCard", *,
+                  terms: Sequence[int] | None = None) -> FloorForm:
         """The step at `point` on a card as a function of the two floors,
         each step term kept apart under its index (`_FloorTerms`,
         `FloorForm.termwise`): the one form every floor is substituted
         into, and the one a measured term is swapped out of."""
         return _floorTerms(self.inputs, self.definitions,
-                           self.termOutputs()).form(
+                           self.termOutputs(terms)).form(
             point, floorCard.zero, floorCard.unit, self.inputs)
 
     def floorForm_batch(self, points: Sequence[Mapping[str, Any]],
-                        floorCard: "FloorCard") -> list["FloorForm"]:
+                        floorCard: "FloorCard", *,
+                        terms: Sequence[int] | None = None) -> list["FloorForm"]:
         """Every point's floor form in one numpy call pair."""
         return _floorTerms(self.inputs, self.definitions,
-                           self.termOutputs()).form_batch(
+                           self.termOutputs(terms)).form_batch(
             points, floorCard.zero, floorCard.unit, self.inputs)
 
     def evaluate(self, binding: Mapping[str, Any]) -> dict[str, Any]:
@@ -999,7 +1010,8 @@ def _draftDomain(pending: Any) -> WalkDomain:
 
 
 def _phase(rows: list[Mapping[str, Any]],
-           *, mla_absorbed: bool = False,
+           *, parallel: Any = None,
+           mla_absorbed: bool = False,
            draft_rows: Iterable[Mapping[str, Any]] = (),
            draft_forwards: int = 0,
            domain: WalkDomain = EVERYWHERE,
@@ -1022,7 +1034,26 @@ def _phase(rows: list[Mapping[str, Any]],
         "t_sol_s": sp.Add(*terms),
         **{f"{_TERM}{k}": term for k, term in enumerate(terms)},
     })
+    routedTerms = [k for k, row in enumerate((*rows, *draft_rows))
+                   if row.get("comm_route_fanout")]
+    combineTerms = [k for k, row in enumerate((*rows, *draft_rows))
+                    if row.get("comm_route_leg") == "combine"]
+    stageTerms = {stage.value: [] for stage in OverlapStage}
+    stageCommTerms = {stage.value: [] for stage in OverlapStage}
+    cpCommTerms = {stage.value: [] for stage in OverlapStage}
+    for k, row in enumerate((*rows, *draft_rows)):
+        stage = row_stage(row, parallel)
+        stageTerms[stage.value].append(k)
+        if float(row.get("t_comm_s") or 0.0) > 0.0:
+            stageCommTerms[stage.value].append(k)
+        if is_cp_ulysses_comm(row, parallel):
+            cpCommTerms[OverlapStage.ATTENTION.value].append(k)
     return {"law": graph.to_json(),
+            "routedTerms": routedTerms,
+            "combineTerms": combineTerms,
+            "stageTerms": stageTerms,
+            "stageCommTerms": stageCommTerms,
+            "cpCommTerms": cpCommTerms,
             "collectives": list(_collectives((*rows, *draft_rows))),
             "terms": len(rows) + len(draft_rows),
             "mla_absorbed": bool(mla_absorbed),
@@ -1146,11 +1177,13 @@ def servingLawRecord(environment: Mapping[str, Any], *, gpu_sku: str,
     phases = {
         "prefill": _phase(
             prefillRows,
+            parallel=preparation.parallel,
             mla_absorbed=bool(prefillWalk.step_eval.mla_absorbed),
             domain=prefillWalk.analysis.domain,
             card_domain=prefillWalk.analysis.rewrite.domain),
         "decode": _phase(
             decodeRows,
+            parallel=preparation.parallel,
             mla_absorbed=bool(decodeWalk.step_eval.mla_absorbed),
             draft_rows=draftRows,
             draft_forwards=draftForwards,
@@ -1399,7 +1432,8 @@ def servingLawPhaseView(record: Mapping[str, Any], name: str, *, batch: int,
                         time: float, context: int, outputTokens: int,
                         prefixCached: int, speculation: Speculation,
                         groups: int,
-                        num_gpus: int) -> dict[str, Any]:
+                        num_gpus: int,
+                        overlap: Mapping[str, Any] | None = None) -> dict[str, Any]:
     phaseBinding = phase_binding(
         phase=name, avg_input_tokens=context,
         avg_output_tokens=outputTokens, s_prefix_cached=prefixCached,
@@ -1434,6 +1468,13 @@ def servingLawPhaseView(record: Mapping[str, Any], name: str, *, batch: int,
         "time_unpublished_reason": "",
         "t_measured_s": None,
         "coverage": None,
+        "overlap": dict(overlap or {"mode": "none"}),
+        "stageTerms": dict(
+            record["phases"][name].get("stageTerms") or {}),
+        "stageCommTerms": dict(
+            record["phases"][name].get("stageCommTerms") or {}),
+        "cpCommTerms": dict(
+            record["phases"][name].get("cpCommTerms") or {}),
     }
     phase["throughput"] = phase_throughput(
         phase, unique_tokens_multiplier=groups, num_gpus=num_gpus)
@@ -1495,13 +1536,18 @@ def _capacityRecord(record: Mapping[str, Any],
 def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                      cardValues: Mapping[str, float],
                      floorCard: "FloorCard",
-                     precomputedForm: Optional[Any] = None,
+                     precomputedForm: Optional[tuple[Any, Any, Any]] = None,
                      graphs: Mapping[str, LawGraph], context: int,
                      outputTokens: int, decodeBatch: int | None,
                      prefillBatch: int | None, prefixCached: int,
                      speculation: Speculation,
-                     prefillTimes: dict[tuple[int, int, int, int], float],
-                     floorForms: bool = False) -> dict:
+                     prefillTimes: dict[tuple[int, int, int, int],
+                                         tuple[float, dict[str, float],
+                                               dict[str, float],
+                                               dict[str, float]]],
+                     floorForms: bool = False,
+                     overlapMode: str = "none",
+                     overlapFeatures: Any = None) -> dict:
     # The `max` sentinel resolves through the rung like every other max
     # shape (`max_batch_rung`): the point the panels draw is the rung,
     # the exact ceiling stays a capacity fact.
@@ -1530,32 +1576,96 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                     PrefillEndpointGeometry(
                         int(context), int(prefixCached), 1, max(1, batch)),
                     prefill_chunk_size=8192)
-                t = 0.0
+                serial = 0.0
+                stageTimes = {stage.value: 0.0 for stage in OverlapStage}
+                stageCommTimes = {stage.value: 0.0 for stage in OverlapStage}
+                cpCommTimes = {stage.value: 0.0 for stage in OverlapStage}
                 for chunk in schedule.chunks:
                     repeat = (schedule.endpoint_batch // chunk.launch_batch
                               if len(schedule.chunks) > 1 else 1)
-                    chunkTime = float(graph.evaluate({
+                    chunkValues = graph.evaluate({
                         **point, "B": chunk.launch_batch,
                         "s_input": chunk.end, "s_prefix": chunk.start,
-                    })["t_sol_s"])
-                    t += chunkTime * repeat
-                prefillTimes[key] = t
-            t = prefillTimes[key]
+                    })
+                    serial += float(chunkValues["t_sol_s"]) * repeat
+                    for stage, terms in (
+                            record["phases"][name].get("stageTerms")
+                            or {}).items():
+                        stageTimes[stage] += sum(
+                            float(chunkValues[f"{_TERM}{k}"])
+                            for k in terms) * repeat
+                    for stage, terms in (
+                            record["phases"][name].get("stageCommTerms")
+                            or {}).items():
+                        stageCommTimes[stage] += sum(
+                            float(chunkValues[f"{_TERM}{k}"])
+                            for k in terms) * repeat
+                    for stage, terms in (
+                            record["phases"][name].get("cpCommTerms")
+                            or {}).items():
+                        cpCommTimes[stage] += sum(
+                            float(chunkValues[f"{_TERM}{k}"])
+                            for k in terms) * repeat
+                prefillTimes[key] = (serial, stageTimes, stageCommTimes,
+                                     cpCommTimes)
+            serial, stageTimes, stageCommTimes, cpCommTimes = prefillTimes[key]
+            routed = (stageTimes.get("routed_dispatch", 0.0)
+                      + stageTimes.get("routed_combine", 0.0))
+            overlap = overlap_time(
+                serial, routed, overlapMode, stages=stageTimes,
+                stage_comm=stageCommTimes,
+                cp_comm=cpCommTimes.get(OverlapStage.ATTENTION.value, 0.0),
+                features=overlap_features(overlapFeatures))
+            t = overlap["t_sol_s"]
         else:
             # The decode step is its floor form at the request's floors:
             # one road to the time, whichever floors a reader substitutes.
+            # The routed terms have their own form, so an overlap mode can
+            # be substituted at the same floors without another walk.
+            routedTerms = record["phases"][name].get("routedTerms", ())
+            combineTerms = record["phases"][name].get("combineTerms", ())
             if precomputedForm is not None:
-                form = precomputedForm
+                form, routedForm, combineForm = precomputedForm
             else:
                 form = graph.floorForm(point, floorCard)
-            t = form.at(*floorCard.floors_s)
+                routedForm = graph.floorForm(
+                    point, floorCard, terms=routedTerms)
+                combineForm = graph.floorForm(
+                    point, floorCard, terms=combineTerms)
+            serial = form.at(*floorCard.floors_s)
+            routed = routedForm.at(*floorCard.floors_s)
+            combine = combineForm.at(*floorCard.floors_s)
+            stageTimes = {
+                stage: form.terms_at(
+                    *floorCard.floors_s, record["phases"][name].get(
+                        "stageTerms", {}).get(stage, ()))
+                for stage in (record["phases"][name].get("stageTerms") or {})
+            }
+            stageCommTimes = {
+                stage: form.terms_at(
+                    *floorCard.floors_s, record["phases"][name].get(
+                        "stageCommTerms", {}).get(stage, ()))
+                for stage in (record["phases"][name].get("stageCommTerms") or {})
+            }
+            cpCommTime = form.terms_at(
+                *floorCard.floors_s, record["phases"][name].get(
+                    "cpCommTerms", {}).get(
+                        OverlapStage.ATTENTION.value, ()))
+            overlap = overlap_time(
+                serial, routed, overlapMode, combine=combine,
+                stages=stageTimes, stage_comm=stageCommTimes,
+                cp_comm=cpCommTime,
+                features=overlap_features(overlapFeatures))
+            t = overlap["t_sol_s"]
         phases[name] = servingLawPhaseView(
             record, name, batch=batch, time=t, context=context,
             outputTokens=outputTokens, prefixCached=int(prefixCached),
             speculation=speculation,
-            groups=groups, num_gpus=num_gpus)
+            groups=groups, num_gpus=num_gpus, overlap=overlap)
         if name == "decode" and floorForms:
             phases[name]["floors"] = form.to_json()
+            phases[name]["routedFloors"] = routedForm.to_json()
+            phases[name]["combineFloors"] = combineForm.to_json()
     return {
         "avg_input_tokens": context,
         "avg_output_tokens": outputTokens,
@@ -1589,7 +1699,9 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                     draftTokens: int | None = None,
                     countDraft: bool = False,
                     acceptanceRate: float = 1.0,
-                    comm_latency_us: float, launch_floor_us: float) -> dict:
+                    comm_latency_us: float, launch_floor_us: float,
+                    overlapMode: str = "none",
+                    overlapFeatures: Any = None) -> dict:
     """One served point on `card`, derived from the law and the card's
     capacity facts. `card` must walk as the record's walk card does
     (`cardBinding`, the one place a card enters a law). `countDraft` counts
@@ -1614,7 +1726,8 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                 for name in ("prefill", "decode")},
         context=context, outputTokens=outputTokens, decodeBatch=decodeBatch,
         prefillBatch=prefillBatch, prefixCached=prefixCached,
-        speculation=speculation, prefillTimes={})
+        speculation=speculation, prefillTimes={}, overlapMode=overlapMode,
+        overlapFeatures=overlapFeatures)
 
 
 def servingLawCapacityFacts(record: Mapping[str, Any], *, card: Card,
@@ -1641,7 +1754,9 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                      acceptanceRate: float = 1.0,
                      comm_latency_us: float, launch_floor_us: float,
                      servedOnly: bool = False,
-                     floorForms: bool = False
+                     floorForms: bool = False,
+                     overlapMode: str = "none",
+                     overlapFeatures: Any = None
                      ) -> list[list[dict | None]]:
     """A context-by-batch projection of one serving-law record.
 
@@ -1677,7 +1792,10 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
     graphs = {name: LawGraph.from_json(record["phases"][name]["law"])
               for name in ("prefill", "decode")}
     capacityRecord = _capacityRecord(record, countDraft)
-    prefillTimes: dict[tuple[int, int, int, int], float] = {}
+    prefillTimes: dict[tuple[int, int, int, int],
+                       tuple[float, dict[str, float],
+                             dict[str, float],
+                             dict[str, float]]] = {}
     out: list[list[dict | None]] = []
     # Every decode point's floor form, the program run once per floor
     # setting for the whole grid (`floorForm_batch`), keyed by the point's
@@ -1708,7 +1826,16 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                 draftForwards=spec.draft_forwards))
     decodeForms = dict(zip(
         decodeKeys,
-        graphs["decode"].floorForm_batch(decodePoints, floorCard)
+        ((form, routedForm, combineForm)
+         for form, routedForm, combineForm in zip(
+            graphs["decode"].floorForm_batch(decodePoints, floorCard),
+            graphs["decode"].floorForm_batch(
+                decodePoints, floorCard,
+                terms=record["phases"]["decode"].get("routedTerms", ())),
+            graphs["decode"].floorForm_batch(
+                decodePoints, floorCard,
+                terms=record["phases"]["decode"].get("combineTerms", ())),
+            strict=True))
         if decodePoints else (), strict=True))
     for context_index, context in enumerate(contexts):
         prefixCached = int(prefixes[context_index])
@@ -1742,6 +1869,8 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                     prefixCached=prefixCached, speculation=spec,
                     prefillTimes=prefillTimes,
                     floorForms=floorForms,
+                    overlapMode=overlapMode,
+                    overlapFeatures=overlapFeatures,
                     precomputedForm=decodeForms[(context_index, i)])
             except AnotherWalk:
                 # Not this law's point: absent here, another walk's to

@@ -17,7 +17,7 @@ import {
   type ParSweepMode,
 } from "../parallel";
 import { gpuOptionLabel, skuOf } from "../gpu";
-import type { Deployment } from "../url";
+import { OVERLAP_FEATURES, type Deployment, type OverlapFeature } from "../url";
 import { MultiPick, OnePick, PICK_ROW, SEGMENT, SEGMENTED } from "../Picks";
 import type { Calibration, GpuItem } from "./PlanCard";
 import {
@@ -49,6 +49,11 @@ const BATCH_PAR_DEGREE = 8;
  *  post-fusion, framework-union boundary. The Plan card can still name a
  *  concrete framework; empty means this default, matching warm's request. */
 const DEFAULT_SWEEP_FRAMEWORK = "best_fusion";
+
+/** The public Scaling sweep opens with routed-MoE communication overlapped:
+ *  SBO, the single-batch mode. The Plan card can still price a direct
+ *  estimate serially (`none`) or with TBO. */
+const DEFAULT_OVERLAP_MODE = "sbo";
 
 
 /** The GPU-count ladder KV storage may be read at, as the backend declares
@@ -1970,6 +1975,14 @@ export function ScalingPanel(props: {
   outTok?: number;
   selectionMode?: string;
   framework?: string;
+  /** The Plan card's routed-MoE overlap choice. Undefined keeps this panel's
+   *  own SBO default; an explicit SBO/TBO overrides it. `none` is not sent:
+   *  the public sweep's default is SBO, not the direct estimate's serial
+   *  default. */
+  overlapMode?: "sbo" | "tbo";
+  /** Non-routed overlap mechanisms. Undefined keeps the public default:
+   *  both of them selected. */
+  overlapFeatures?: OverlapFeature[];
   /** The Inference page's paged-KV page choice, as a string; "" = not chosen.
    *  Inherited rather than chosen again here: the page is part of every
    *  cache-reading kernel's measurement key, so a sweep must read rows at the
@@ -2178,6 +2191,8 @@ export function ScalingPanel(props: {
       avg_output_tokens: props.outTok ?? SWEEP_OUTPUT_TOKENS,
       selection_mode: props.selectionMode || "envelope",
       framework: sweepFramework,
+      overlap_mode: props.overlapMode ?? DEFAULT_OVERLAP_MODE,
+      overlap_features: props.overlapFeatures ?? [...OVERLAP_FEATURES],
       ...(props.kvBlock ? { kv_block_size: Number(props.kvBlock) } : {}),
       ...(rho ? { ep_load_factor: rho } : {}),
       ...specBody,
@@ -2264,7 +2279,7 @@ export function ScalingPanel(props: {
           `sweep load failed: ${e instanceof Error ? e.message : String(e)}`, true));
       });
     return () => ctrl.abort();
-  }, [props.modelId, gpuReady, measuredCtx, props.precision, props.frac, props.commLatencyUs, props.launchFloorUs, props.outTok, props.selectionMode, props.framework, props.kvBlock, rho, holdKey, specBody, calibrateMine, showParMeas]);
+  }, [props.modelId, gpuReady, measuredCtx, props.precision, props.frac, props.commLatencyUs, props.launchFloorUs, props.outTok, props.selectionMode, props.framework, props.overlapMode, props.overlapFeatures, props.kvBlock, rho, holdKey, specBody, calibrateMine, showParMeas]);
 
   // The panel's status line, under its header: the one model-level sweep's —
   // every chart below, Throughput and KV alike, waits on it, and it carries

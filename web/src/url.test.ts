@@ -5,14 +5,15 @@
 import { afterEach, describe, expect, test, vi } from "vitest";
 
 import {
-  inferenceHref, linkableDeployment, mergeHash, playgroundCompareHref, playgroundSearch, readHash,
+  inferenceHref, linkableDeployment, mergeHash, OVERLAP_FEATURES,
+  parseOverlapFeatures, playgroundCompareHref, playgroundSearch, readHash,
   readPlaygroundState, RETIRED_PRECISION_KEYS, type InferHash, type PlaygroundPick,
 } from "./url";
 import { parallelOf } from "./parallel";
 
 const emptyInferHash = (): InferHash =>
   Object.fromEntries([
-    "model", "gpu", "selection", "framework", "kv_block", "in_tok", "out_tok", "frac",
+    "model", "gpu", "selection", "framework", "overlap_features", "kv_block", "in_tok", "out_tok", "frac",
     "comm_lat", "launch_floor", "tie_tp", "tp_attn", "tp_ffn", "tp_moe", "ep", "cp", "pp",
     "dp_attn", "dp_rep", "cp_scheme", "ep_load", "dec", "tp_attn_d", "tp_ffn_d", "tp_moe_d",
     "ep_d", "cp_d", "pp_d", "dp_attn_d", "dp_rep_d", "kv_bw", "prefix_len", "prefill_chunk", "dec_batch",
@@ -69,6 +70,21 @@ describe("mergeHash", () => {
   test("an empty value in the link reads as absent, not as the empty string", () => {
     vi.stubGlobal("window", { location: { hash: "#model=&gpu=H100" } });
     expect(readHash()).toEqual({ gpu: "H100" });
+  });
+});
+
+describe("overlap feature links", () => {
+  test("the canonical list round-trips and none stays explicit", () => {
+    expect(parseOverlapFeatures(undefined)).toEqual([...OVERLAP_FEATURES]);
+    expect(parseOverlapFeatures(OVERLAP_FEATURES.join(",")))
+      .toEqual([...OVERLAP_FEATURES]);
+    expect(parseOverlapFeatures("none")).toEqual([]);
+    expect(parseOverlapFeatures("cp_ulysses,tp_allreduce")).toEqual([
+      "tp_allreduce", "cp_ulysses",
+    ]);
+    expect(parseOverlapFeatures("async_tp,tp_allreduce")).toEqual([
+      "tp_allreduce",
+    ]);
   });
 });
 
@@ -154,12 +170,13 @@ describe("inferenceHref", () => {
 
   test("what the point was priced under rides along", () => {
     const p = linkParams(inferenceHref("m", { par }, {
-      out_tok: "256", comm_lat: "2", launch_floor: "1.5",
+      out_tok: "256", comm_lat: "2", launch_floor: "1.5", overlap: "sbo",
       spec_mode: "custom", spec_drafts: "7", spec_alpha: "0.8", spec_draft: "recursive",
     }));
     expect(p.get("out_tok")).toBe("256");
     expect(p.get("comm_lat")).toBe("2");
     expect(p.get("launch_floor")).toBe("1.5");
+    expect(p.get("overlap")).toBe("sbo");
     expect([p.get("spec_mode"), p.get("spec_drafts"), p.get("spec_alpha"), p.get("spec_draft")])
       .toEqual(["custom", "7", "0.8", "recursive"]);
   });

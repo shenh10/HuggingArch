@@ -13,7 +13,7 @@
     "perop_dec_tmin_sum": 0.02311995811103064,
     "perop_pre_tmin_sum": 0.590119122283571,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.590119122283571,
+    "prefill_t_sol": 0.5815117969857933,
     "weight_per_rank": 91868966496.0
   },
   "DeepSeek-V3-dpcpep@4096": {
@@ -30,7 +30,7 @@
     "perop_dec_tmin_sum": 0.02550678641667521,
     "perop_pre_tmin_sum": 0.04677938041139746,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.04677938041139746,
+    "prefill_t_sol": 0.04547946474917524,
     "weight_per_rank": 91868966496.0
   },
   "DeepSeek-V3@32768": {
@@ -47,7 +47,7 @@
     "perop_dec_tmin_sum": 0.022135721011383513,
     "perop_pre_tmin_sum": 0.41172811336240084,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.41172811336240084,
+    "prefill_t_sol": 0.3822424748201786,
     "weight_per_rank": 85140130848.0
   },
   "DeepSeek-V3@4096": {
@@ -64,7 +64,7 @@
     "perop_dec_tmin_sum": 0.02356082723119713,
     "perop_pre_tmin_sum": 0.044694807551396244,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.044694807551396244,
+    "prefill_t_sol": 0.04078510273361847,
     "weight_per_rank": 85140130848.0
   },
   "Kimi-K2.5@32768": {
@@ -149,7 +149,7 @@
     "perop_dec_tmin_sum": 0.021464698047495342,
     "perop_pre_tmin_sum": 0.23292218341230292,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.23292218341230292,
+    "prefill_t_sol": 0.23064522127896958,
     "weight_per_rank": 40255406048.0
   },
   "MiMo-V2.5@4096": {
@@ -166,7 +166,7 @@
     "perop_dec_tmin_sum": 0.04641991766925305,
     "perop_pre_tmin_sum": 0.030185125989700818,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.030185125989700818,
+    "prefill_t_sol": 0.02986550572303415,
     "weight_per_rank": 40255406048.0
   },
   "Step-3.7-Flash@32768": {
@@ -183,7 +183,7 @@
     "perop_dec_tmin_sum": 0.022714857842352172,
     "perop_pre_tmin_sum": 0.14292141102206074,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.14292141102206074,
+    "prefill_t_sol": 0.13020242307539406,
     "weight_per_rank": 49326454528.0
   },
   "Step-3.7-Flash@4096": {
@@ -200,7 +200,7 @@
     "perop_dec_tmin_sum": 0.023437898934828044,
     "perop_pre_tmin_sum": 0.022393200323117878,
     "prefill_batch": 1,
-    "prefill_t_sol": 0.022393200323117878,
+    "prefill_t_sol": 0.020635326829784546,
     "weight_per_rank": 49326454528.0
   },
   "gpt-oss-20b@32768": {

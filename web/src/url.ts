@@ -2,11 +2,30 @@
 
 import { EMPTY_PARALLEL, type Parallel } from "./parallel";
 
+/** Non-routed overlap features, in the backend's canonical order. */
+export const OVERLAP_FEATURES = [
+  "tp_allreduce", "cp_ulysses",
+] as const;
+
+export type OverlapFeature = (typeof OVERLAP_FEATURES)[number];
+
+/** Parse a shareable feature list; `none` keeps an explicit empty selection. */
+export function parseOverlapFeatures(text: string | undefined | null): OverlapFeature[] {
+  if (text == null || text === "") return [...OVERLAP_FEATURES];
+  if (text === "none") return [];
+  const wanted = new Set(text.split(",").map((x) => x.trim()).filter(Boolean));
+  return OVERLAP_FEATURES.filter((feature) => wanted.has(feature));
+}
+
 export type InferHash = {
   model: string;
   gpu: string;
   selection: string;
   framework: string;
+  /** Routed-MoE overlap mode: none, sbo, or tbo. */
+  overlap: string;
+  /** Non-routed overlap features, comma-separated; `none` means none. */
+  overlap_features: string;
   in_tok: string;
   out_tok: string;
   frac: string;
@@ -48,7 +67,7 @@ export type InferHash = {
 };
 
 const KEYS: (keyof InferHash)[] = [
-  "model", "gpu", "selection", "framework", "kv_block",
+  "model", "gpu", "selection", "framework", "overlap", "overlap_features", "kv_block",
   "in_tok", "out_tok", "frac", "comm_lat", "launch_floor", "tie_tp",
   "tp_attn", "tp_ffn", "tp_moe", "ep", "cp", "pp", "dp_attn", "dp_rep", "cp_scheme", "ep_load",
   "dec", "tp_attn_d", "tp_ffn_d", "tp_moe_d", "ep_d", "cp_d", "pp_d", "dp_attn_d", "dp_rep_d", "kv_bw",

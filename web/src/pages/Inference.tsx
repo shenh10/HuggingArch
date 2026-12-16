@@ -33,7 +33,10 @@ import {
 import { hasCommChoice } from "../comm";
 import { axis, EMPTY_PARALLEL, loadFactorError, parallelOf, parseLoadFactor, useParallelShape, type Parallel } from "../parallel";
 import { filterAndSortModels, ModelOptions, useSupportedModels } from "../supportedModels";
-import { readHash, RETIRED_PRECISION_KEYS, writeHash } from "../url";
+import {
+  OVERLAP_FEATURES, parseOverlapFeatures, readHash, RETIRED_PRECISION_KEYS,
+  writeHash, type OverlapFeature,
+} from "../url";
 import { AS_SHIPPED, mergePrecisionHash, PREDATES_PROFILES_NOTICE, precisionBody, readPrecisionHash } from "../precision";
 import { SPEC_ACCEPTANCE_DEFAULT, SPEC_DRAFT_TOKENS } from "../speculative";
 import { PrecisionApplied } from "../PrecisionPresets";
@@ -92,6 +95,10 @@ export function Inference() {
   // own kernel) is still read from a link that names it.
   const [selectionMode, setSelectionMode] = useState<"envelope" | "latest" | "theoretical_only">("envelope");
   const [framework, setFramework] = useState("");
+  const [overlapMode, setOverlapMode] = useState<"none" | "sbo" | "tbo">("none");
+  const [overlapFeatures, setOverlapFeatures] = useState<OverlapFeature[]>([
+    ...OVERLAP_FEATURES,
+  ]);
   const [frameworks, setFrameworks] = useState<Record<string, string>>({});
   // Paged-KV paging, entirely as `/fusion/registry` states it: the pages some
   // registered backend declares it can serve (`served`), each framework
@@ -215,7 +222,8 @@ export function Inference() {
     inTok, outTok, usePar, cpScheme,
     epLoadText, prefixLen, prefillChunk, specOn, specK,
     specAlpha, specCountDraft, includeAux, tablesOnHost, selectionMode,
-    framework.trim(), calibrateMine, decodeOn, decodeOn ? decPar : null,
+    framework.trim(), overlapMode, overlapFeatures, calibrateMine, decodeOn,
+    decodeOn ? decPar : null,
     decodeOn ? kvBw : null, mediaDraft, encodeBatch, decBatch, kvBlock,
   ]);
 
@@ -333,6 +341,12 @@ export function Inference() {
       setSelectionMode("latest");
     }
     if (h.framework) setFramework(h.framework);
+    if (h.overlap === "sbo" || h.overlap === "tbo" || h.overlap === "none") {
+      setOverlapMode(h.overlap);
+    }
+    if (h.overlap_features !== undefined) {
+      setOverlapFeatures(parseOverlapFeatures(h.overlap_features));
+    }
     if (h.kv_block) setKvBlock(h.kv_block);
     if (h.in_tok) setInTok(axis(Number(h.in_tok)));
     if (h.out_tok) setOutTok(Math.max(0, Number(h.out_tok) || 0));
@@ -412,6 +426,9 @@ export function Inference() {
       gpu: gpuSku,
       selection: selectionMode,
       framework: framework.trim(),
+      overlap: overlapMode,
+      overlap_features: overlapFeatures.length
+        ? overlapFeatures.join(",") : "none",
       kv_block: kvBlock,
       in_tok: String(inTok),
       out_tok: String(outTok),
@@ -452,7 +469,7 @@ export function Inference() {
       mergeSweep(hash, mode === "sweep" ? encodeSweep(rows, template) : null),
       mode === "sweep" ? icPhase : null,
     ), precPreset));
-  }, [hydrated, modelId, gpuSku, precPreset, selectionMode, framework, kvBlock, inTok, outTok, frac, commLatencyUs, launchFloorUs, tieTp, par, cpScheme, epLoadText, decodeOn, decPar, kvBw, prefixLen, prefillChunk, decBatch, specOn, specK, specAlpha, specCountDraft, includeAux, tablesOnHost, mode, rows, template, icPhase]);
+  }, [hydrated, modelId, gpuSku, precPreset, selectionMode, framework, kvBlock, inTok, outTok, frac, commLatencyUs, launchFloorUs, tieTp, par, cpScheme, epLoadText, decodeOn, decPar, kvBw, prefixLen, prefillChunk, decBatch, specOn, specK, specAlpha, specCountDraft, includeAux, tablesOnHost, mode, rows, template, icPhase, overlapMode, overlapFeatures]);
 
   useEffect(() => {
     fetchJson<GpusResponse>("/inference/gpus")
@@ -655,6 +672,8 @@ export function Inference() {
           avg_output_tokens: outTok,
           selection_mode: selectionMode,
           ...(fw ? { framework: fw } : {}),
+          overlap_mode: overlapMode,
+          overlap_features: overlapFeatures,
           // Omitted, never null, when the user chose no page: absent is what
           // the backend reads as "take the framework binding's default".
           ...(kvBlock ? { kv_block_size: Number(kvBlock) } : {}),
@@ -716,7 +735,7 @@ export function Inference() {
       setStatus(`Failed: ${why}`);
       setStatusKind("err");
     }
-  }, [modelId, gpuSku, frac, commLatencyUs, launchFloorUs, precPreset, inTok, outTok, par, cpScheme, epLoad, epLoadErr, prefixLen, prefillChunk, decBatch, specOn, specK, specAlpha, specCountDraft, draftAvail, includeAux, tablesOnHost, selectionMode, framework, kvBlock, calibrateMine, loadCalibration, decodeOn, decPar, kvBw, mediaSpec, mediaDraft, encodeBatch]);
+  }, [modelId, gpuSku, frac, commLatencyUs, launchFloorUs, precPreset, inTok, outTok, par, cpScheme, epLoad, epLoadErr, prefixLen, prefillChunk, decBatch, specOn, specK, specAlpha, specCountDraft, draftAvail, includeAux, tablesOnHost, selectionMode, framework, kvBlock, calibrateMine, loadCalibration, decodeOn, decPar, kvBw, mediaSpec, mediaDraft, encodeBatch, overlapMode, overlapFeatures]);
 
   useEffect(() => {
     // After hydrate, and once the caller's calibration is known (signed in,
@@ -877,6 +896,8 @@ export function Inference() {
           outTok={outTok}
           selectionMode={selectionMode}
           framework={framework}
+          overlapMode={overlapMode === "none" ? undefined : overlapMode}
+          overlapFeatures={overlapFeatures}
           kvBlock={kvBlock}
           moeEnabled={moeEnabled}
           epLoadFactor={epLoad}
@@ -909,6 +930,10 @@ export function Inference() {
           kvBlockServed={kvPaging.served}
           measured={selectionMode !== "theoretical_only"}
           onMeasured={(m) => setSelectionMode(m ? "envelope" : "theoretical_only")}
+          overlapMode={overlapMode}
+          onOverlapMode={setOverlapMode}
+          overlapFeatures={overlapFeatures}
+          onOverlapFeatures={setOverlapFeatures}
           calibration={calibration}
           precision={precPreset}
           onPrecision={(id) => { setPrecPreset(id); setPrecNotice(null); }}
