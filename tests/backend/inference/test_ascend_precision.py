@@ -86,5 +86,28 @@ class TestW8A8OnAscend(unittest.TestCase):
         self.assertGreater(ratio, 0.5)
 
 
+class TestFp8CheckpointOnAscend950DT(unittest.TestCase):
+    """On Ascend 950DT (A5, FP8/FP4 MMA), native FP8 checkpoints run W8A8-MXFP8."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.res = Deployment(
+            model_id="deepseek-ai/DeepSeek-V3",
+            gpu_sku="Ascend-950DT",
+            knobs={"framework": "vllm_ascend"},
+            parallel=ParallelConfig(tp_attention=16, tp_dense_ffn=16, ep_moe=16),
+        ).direct(avg_input_tokens=512, prefill_batch=1, decode_batch=4)
+        cls.rows = [r for k in ("per_op_timing", "per_op_timing_decode")
+                    for r in cls.res[k]]
+
+    def test_fp8_weights_compute_at_fp8_on_950dt(self):
+        fp8_peak = peak_flops_for_dtype(get_gpu("Ascend-950DT"), "F8_E4M3")
+        fp8_rows = [r for r in self.rows if r.get("weight_dtype") == "F8_E4M3"]
+        self.assertTrue(fp8_rows)
+        for r in fp8_rows:
+            self.assertEqual(r["act_dtype"], "F8_E4M3", r["op"])
+            self.assertEqual(r["peak_flops_per_sec_for_op"], fp8_peak, r["op"])
+
+
 if __name__ == "__main__":
     unittest.main()

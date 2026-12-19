@@ -151,7 +151,7 @@ these askers, each recording through the walk's serving build:
 |---|---|---|---|
 | point | the extents a dispatch condition reads lie in its values (`GraphCondition.dims`), when the walk left them laws: taken false | fusion match | 1a (done) |
 | point | a count the walk pins as a number equals that number | the walk's input (`Workload`) | 1b |
-| card | the card satisfies an entry's `device` / `min_compute_capability` / `below_compute_capability` (`DispatchCondition.card_predicate`), for an entry whose graph matched, a launch candidate, a required edge dtype | fusion match, launch filtering, edge dtypes | 2 |
+| card | the card satisfies an entry's `device` / `min_compute_capability` / `below_compute_capability` / `requires_peaks` (`DispatchCondition.card_predicate`), for an entry whose graph matched, a launch candidate, a required edge dtype | fusion match, launch filtering, edge dtypes | 2 |
 | card | the card lists a peak column for a family (`peak[f]`), for every family the resolver asks up to and including the one it picks | precision resolution (the weight-only / ladder choice moved there from `phases.compute_per_op_timing`) | 2 |
 
 **Owner:** the serving build of a walk (`build_serving_layers`), not the
@@ -264,7 +264,8 @@ a card while building):
 
 * a fusion entry's card keys — `DispatchCondition.card_predicate()`
   (`device` → `Eq(device_d, 1)`, `min_compute_capability` → `cc ≥ m`,
-  `below_compute_capability` → `0 < cc < b`) — asked by the matcher only
+  `below_compute_capability` → `0 < cc < b`,
+  `requires_peaks` → `Eq(peak_f, 1)`) — asked by the matcher only
   for a match whose graph part held, as one predicate with the extents it
   could not decide (`card ∧ dims`): one decision, one dependency;
   `FrameworkBinding.dispatched()` settles deployment keys only;

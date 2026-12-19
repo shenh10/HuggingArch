@@ -455,6 +455,10 @@ class DispatchCondition:
     device: Tuple[str, ...] = ()
     min_compute_capability: Optional[Tuple[int, int]] = None
     below_compute_capability: Optional[Tuple[int, int]] = None
+    #: MMA peak families (`gpu_specs.PEAK_COLUMNS`) the card must list
+    #: (`CardVocabulary.peak(f) == 1`): e.g. `requires_peaks: [fp8]` gates
+    #: Ascend 950 (A5, DaVinci3) FP8/MXFP kernels off Ascend 910C (A3).
+    requires_peaks: Tuple[str, ...] = ()
     unquantized_bf16_launch: Optional[bool] = None
     #: The dtype a kernel WRITES, when that is what decides which kernel it
     #: is. A quantise cell's activation slot is the WIDE input it reads
@@ -485,6 +489,7 @@ class DispatchCondition:
                       "device",
                       "kv_block_size", "tensor_parallel", "expert_parallel",
                       "min_compute_capability", "below_compute_capability",
+                      "requires_peaks",
                       "unquantized_bf16_launch",
                       "architectures",
                       "excluded_architectures", "head_dim",
@@ -497,12 +502,15 @@ class DispatchCondition:
     #: `card_predicate` is their one statement and `CardEnvironment` binds
     #: a card through exactly these columns: a `when:` key over a new card
     #: fact enters the environment by being classified here. A key classified in neither this nor
-    #: `DEPLOYMENT_KEYS` nor `GraphCondition`'s fields is refused at load
+    #: `CARD_PEAK_KEYS` nor `DEPLOYMENT_KEYS` nor `GraphCondition`'s fields is refused at load
     #: (`_check_dispatch_vocabulary`).
     CARD_KEYS: ClassVar[Mapping[str, str]] = MappingProxyType({
         "device": "device",
         "min_compute_capability": "compute_capability",
         "below_compute_capability": "compute_capability"})
+    #: Card keys decided by the sheet's MMA peak columns (`gpu_specs.PEAK_COLUMNS`,
+    #: already bound into `CardEnvironment.peaks` and `_card_walk_columns()`).
+    CARD_PEAK_KEYS: ClassVar[FrozenSet[str]] = frozenset({"requires_peaks"})
     #: The keys the DEPLOYMENT decides: the caller's server flags and the
     #: walk's activation dtype. Facts of a request, not of a card — two
     #: cards of one environment answer them alike by construction.
@@ -575,6 +583,9 @@ class DispatchCondition:
             # A card that states no capability (`cc` 0) is below nothing.
             parts.append(sp.And(cc > 0, cc < CardEnvironment.capability_of(
                 self.below_compute_capability)))
+        parts.extend(
+            sp.Eq(CardVocabulary.peak(family), 1)
+            for family in self.requires_peaks)
         return sp.And(*parts)
 
     def as_dict(self) -> Dict[str, Any]:
@@ -595,7 +606,8 @@ class DispatchCondition:
                            ("kv_block_size", self.kv_block_size),
                            ("tensor_parallel", self.tensor_parallel),
                            ("expert_parallel", self.expert_parallel),
-                           ("device", self.device)):
+                           ("device", self.device),
+                           ("requires_peaks", self.requires_peaks)):
             if value:
                 out[key] = list(value)
         if self.min_compute_capability is not None:
@@ -760,6 +772,13 @@ class DispatchCondition:
 
         minimum = bound("min_compute_capability")
         below = bound("below_compute_capability")
+        peaks = tuple(n.lower() for n in names("requires_peaks"))
+        unknown_peaks = sorted(set(peaks) - set(gpu_specs.PEAK_COLUMNS))
+        if unknown_peaks:
+            raise ValueError(
+                f"{where}: `when.requires_peaks` {unknown_peaks} name no MMA "
+                f"family in gpu_specs.PEAK_COLUMNS; known: "
+                f"{sorted(gpu_specs.PEAK_COLUMNS)}")
         return cls(
             server_flag=flag,
             activation_dtype=tuple(canonical(n).lower()
@@ -772,6 +791,7 @@ class DispatchCondition:
             device=tuple(n.lower() for n in names("device")),
             min_compute_capability=minimum,
             below_compute_capability=below,
+            requires_peaks=peaks,
             unquantized_bf16_launch=unquantized,
             graph=GraphCondition(architectures=names("architectures"),
                                  excluded_architectures=names(
@@ -814,7 +834,8 @@ def _check_dispatch_vocabulary() -> None:
             f"That list is what `kernel_dispatches` may ask of a walk with "
             f"no match (`_KERNEL_DISPATCH_WHEN`); a name that is not a "
             f"field answers nothing")
-    card_keys = set(DispatchCondition.CARD_KEYS)
+    card_keys = set(DispatchCondition.CARD_KEYS) | set(
+        DispatchCondition.CARD_PEAK_KEYS)
     classified = (card_keys | DispatchCondition.DEPLOYMENT_KEYS
                   | DispatchCondition.LAUNCH_KEYS | graph_keys)
     unclassified = sorted(DispatchCondition.KEYS - classified)
@@ -1887,6 +1908,7 @@ def _reject_overlapping_implementations(fname: str,
 #: listed again. Everything else is a fusion-match fact, not something a
 #: primitive row selector can answer.
 _KERNEL_DISPATCH_WHEN = (frozenset(DispatchCondition.CARD_KEYS)
+                         | DispatchCondition.CARD_PEAK_KEYS
                          | DispatchCondition.DEPLOYMENT_KEYS
                          | DispatchCondition.LAUNCH_KEYS
                          | frozenset(GraphCondition.PROGRAM_FIELDS))

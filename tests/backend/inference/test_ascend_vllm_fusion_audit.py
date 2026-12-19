@@ -1,9 +1,10 @@
-"""The v0.30.0 vLLM-Ascend fusion audit, as shipped facts.
+"""The v0.35.0rc vLLM-Ascend fusion audit (Ascend 910C/A3 and 950DT/A5).
 
 These tests pin the decisions that are easy to lose in a later audit: the
 one-launch candidates the plugin really has, the scopes that keep them from
-over-matching, and the compatibility wrappers that look fused by name but
-issue more than one launch.
+over-matching, the A5-only (`requires_peaks: [fp8]`) and opt-in flag gates,
+and the compatibility wrappers that look fused by name but issue more than
+one launch.
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from backend.inference.gpu_specs import get_gpu
 
 
 NPU = CardEnvironment.of(get_gpu("Ascend-910C-A3"))
+NPU_A5 = CardEnvironment.of(get_gpu("Ascend-950DT"))
 BF16_NPU = ServingDeployment.at(activation_dtype="BF16")
 
 
@@ -37,7 +39,7 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
         }
 
     def test_audited_one_launch_fusions_are_bound(self):
-        """Every high-confidence v0.30.0 launch reached the binding.
+        """Every high-confidence v0.35.0rc launch reached the binding.
 
         This is not a wishlist: each source anchor in the binding names the
         wrapper and the launch site in the audited commit. The NPU card is
@@ -75,6 +77,8 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
             "Qwen3VLMoeForConditionalGeneration",
             "Qwen3_5ForConditionalGeneration",
             "Qwen3_5MoeForConditionalGeneration",
+            "Qwen4ExpForConditionalGeneration",
+            "Qwen4ExpForCausalLM",
         ))
 
         mrope = binding.get("fused_qk_mrope").when
@@ -93,6 +97,8 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
         self.assertEqual(gated_mrope.graph.architectures, (
             "Qwen3_5ForConditionalGeneration",
             "Qwen3_5MoeForConditionalGeneration",
+            "Qwen4ExpForConditionalGeneration",
+            "Qwen4ExpForCausalLM",
         ))
 
         wide_projection = binding.get(
@@ -121,8 +127,45 @@ class TestVllmAscendFusionAudit(unittest.TestCase):
         self.assertNotIn("fused_q_kv_rmsnorm", bound)
         self.assertNotIn("mhc_fused_post_pre", bound)
         self.assertNotIn("fused_hc_head", bound)
-        self.assertNotIn("fused_rmsnorm_quant", bound)
-        self.assertNotIn("fused_engram_gate", bound)
+        self.assertNotIn("fused_recurrent_kda", bound)
+        self.assertNotIn("fused_kpool_compress_store", bound)
+        self.assertNotIn("flash_dsa_gated", bound)
+        self.assertNotIn("allreduce_fused_rmsnorm", bound)
+
+    def test_a5_only_fusions_gate_off_910c_and_fire_on_950dt(self):
+        """A5 (DaVinci3 / FP8-capable) ops stay off on 910C-A3 and fire on 950DT."""
+        dispatched = self._dispatched()
+        a5_only = (
+            "fused_rmsnorm_quant",
+            "fused_engram_gate",
+            "mhc_mega_post_pre",
+            "mhc_pre_big_fuse",
+            "silu_and_mul_with_clamp",
+        )
+        for op in a5_only:
+            with self.subTest(op=op):
+                self.assertIn(op, dispatched)
+                _condition, gated = dispatched[op]
+                self.assertFalse(Answers(NPU).decide(gated), f"{op} must stay off on 910C")
+                self.assertTrue(Answers(NPU_A5).decide(gated), f"{op} must fire on 950DT")
+
+    def test_flashmla_dsv41_is_opt_in_a5_tp1_only(self):
+        """FLASHMLA_MEGA_ATTN_DSV41 stays off on default CANN path and fires only when opted in at TP=1."""
+        default_dispatched = self._dispatched()
+        self.assertNotIn("fused_mla_norm_rope_attn_rope_cast", default_dispatched)
+
+        opt_in = get_binding("vllm_ascend").deployed(
+            ServingDeployment.at(
+                activation_dtype="BF16",
+                server_flags={"attention_backend": "FLASHMLA_MEGA_ATTN_DSV41"},
+            )
+        )
+        opt_map = {op: (cond, gated) for op, cond, _i, gated in opt_in.dispatched()}
+        self.assertIn("fused_mla_norm_rope_attn_rope_cast", opt_map)
+        cond, gated = opt_map["fused_mla_norm_rope_attn_rope_cast"]
+        self.assertEqual(cond.world_local, ("tp_attention", "n_heads", (64,)))
+        self.assertFalse(Answers(NPU).decide(gated))
+        self.assertTrue(Answers(NPU_A5).decide(gated))
 
 
 if __name__ == "__main__":

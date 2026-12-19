@@ -668,6 +668,20 @@ class TestShippedBindingsLoad(unittest.TestCase):
         with self.assertRaises(ValueError):
             DispatchCondition.parse({"below_compute_capability": 9}, "t")
 
+    def test_requires_peaks_is_load_checked(self):
+        """`requires_peaks` gates on MMA peak columns (`gpu_specs.PEAK_COLUMNS`)
+        through `CardVocabulary.peak(f) == 1` and rejects unknown families."""
+        from backend.inference.framework_bindings import DispatchCondition
+        when = DispatchCondition.parse({"requires_peaks": ["fp8"]}, "t")
+        self.assertEqual(when.requires_peaks, ("fp8",))
+        self.assertEqual(when.as_dict(), {"requires_peaks": ["fp8"]})
+        bf16 = ServingDeployment.at(activation_dtype="BF16")
+        self.assertFalse(_holds_on(when, bf16, _card("Ascend-910C-A3")))
+        self.assertTrue(_holds_on(when, bf16, _card("Ascend-950DT")))
+        self.assertTrue(_holds_on(when, bf16, _card("H100-SXM")))
+        with self.assertRaisesRegex(ValueError, "requires_peaks"):
+            DispatchCondition.parse({"requires_peaks": ["not_a_peak"]}, "t")
+
     def test_routed_is_a_load_checked_bool(self):
         """`routed` asks whether the match sits in the dispatch zone; it is
         a bool and states itself back."""

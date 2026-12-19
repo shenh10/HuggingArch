@@ -1,10 +1,12 @@
 # vLLM-Ascend framework binding — the vLLM hardware plugin for Huawei Ascend
 # NPUs. Every entry is read at `audited_at` in the plugin's own source
 # (prefill and decode checked separately), never copied from vllm.yaml,
-# whose kernels are CUDA's. The audit is for Ascend 910C (the A3 hardware
-# profile; A2 identical): vllm_ascend/device/hardware_profile.py:246-309.
-# Ascend 950 (A5) lacks the custom ops and worker patches these entries rest
-# on (vllm_ascend/device/hardware_profile.py:333-360) and is not covered.
+# whose kernels are CUDA's. Covers both Ascend 910C (A3 hardware profile;
+# A2 identical: vllm_ascend/device/hardware_profile.py:415-485) and Ascend
+# 950 (A5 hardware profile, DaVinci3 with native FP8/MXFP4 MMA:
+# vllm_ascend/device/hardware_profile.py:536-611). Entries gated on
+# `requires_peaks: [fp8]` fire on Ascend 950 (A5) only and stay off on
+# Ascend 910C (A3).
 #
 # Only entries whose one-launch claim was confirmed are bound. An op left
 # unbound is priced unfused (its own launch and HBM round trip), which can
@@ -13,9 +15,10 @@
 
 framework: vllm_ascend
 audited_at:
+  # Branch `releases/v0.35.0rc` at the pinned commit.
   repo: vllm-project/vllm-ascend
-  tag: v0.30.0
-  commit: c09d3e20b9c45c80b34ae3781440d90904a44023
+  tag: v0.35.0rc
+  commit: 90c1b2a9ae7f2f19c4354e6b04d0f1ab0198ac1b
 
 # The plugin runs on Ascend NPUs only (`gpu_specs.csv` `device: npu`).
 devices: [npu]
@@ -43,10 +46,10 @@ ssm_chunk_size:
 
 # The plugin reads the Sinkhorn round count the hyper-connection pre-mix
 # kernel is handed from the checkpoint config, first field present wins:
-# `Glm5NextConfig` folds `hc_sinkhorn_iters` into `mhc_sinkhorn_iterations`
-# (vllm_ascend/models/glm5next/config.py:89) and the model hands that to
-# `npu_hc_pre_v2` as its fifth argument
-# (vllm_ascend/models/glm5next/model.py:505). The count is an axis of the
+# `Glm5NextDecoderLayer` reads `config.hc_sinkhorn_iters` into
+# `self.mhc_sinkhorn_iterations` (vllm_ascend/models/glm5next/model.py:396)
+# and passes that to `npu_hc_pre_v2`
+# (vllm_ascend/models/glm5next/model.py:554). The count is an axis of the
 # `mhc_pre` cell on the device's own numbers: at T=1024 the same launch
 # takes 119.2 us at 20 rounds and 164.0 us at 100.
 hc_sinkhorn_iters:
@@ -55,6 +58,34 @@ hc_sinkhorn_iters:
 # The launches the plugin selects for a quantised matmul, first viable wins
 # (a candidate whose `mma_dtypes` all have peak columns on the card).
 precision_launches:
+  # Ascend 950 (A5) native W4A8-MXFP4 (`mxfp4-dot-suffix` routed experts,
+  # e.g. DeepSeek-V4.1-Flash): dynamic group-32 UE8M0 MXFP8 activation with
+  # MXFP4 weights. Skipped on Ascend 910C (no FP8/FP4 peak column).
+  mxfp4_dot_suffix_w4a8_a5:
+    schemes: [mxfp4-dot-suffix]
+    requested_activation_formats:
+      - fp8_token_group128_ue8m0
+      - fp8_token_group32_ue8m0
+    launch:
+      activation: fp8_token_group32_ue8m0
+      compute_dtype: F8_E4M3
+      mma_dtypes: [F8_E4M3, MXFP4]
+    source_anchor: "AscendW4A8MXFPDynamicFusedMoEMethod requires native MXFP4 weights on A5 (vllm_ascend/quantization/methods/w4a8/w4a8_mxfp4.py:169-188, vllm_ascend/device/hardware_profile.py:562) and runs dynamic group-32 MXFP8 activation quantisation into grouped matmul (vllm_ascend/quantization/methods/w4a8/w4a8_mxfp4.py:537-550)"
+  # Ascend 950 (A5) native W8A8-MXFP8 for block-FP8 checkpoints (`fp8`):
+  # re-quantises block-FP8 weights to group-32 UE8M0 MXFP8 and runs FP8 MMA
+  # linear and MoE alike. Skipped on Ascend 910C (no FP8 peak column), which
+  # falls through to `fp8_block_dequantised_bf16` below.
+  fp8_block_mxfp8_a5:
+    schemes: [fp8]
+    requested_activation_formats:
+      - fp8_token_group128
+      - fp8_token_group128_ue8m0
+      - fp8_token_group32_ue8m0
+    launch:
+      activation: fp8_token_group32_ue8m0
+      compute_dtype: F8_E4M3
+      mma_dtypes: [F8_E4M3]
+    source_anchor: "On Ascend 950 (A5), the fp8 block linear and MoE methods build AscendW8A8MXFP8DynamicLinearMethod / AscendW8A8MXFP8DynamicFusedMoEMethod with group_size=32 UE8M0 MXFP8 activations and FP8 E4M3 MMA (vllm_ascend/quantization/methods/w8a8/fp8_block.py:70, vllm_ascend/quantization/methods/w8a8/fp8_block.py:249, vllm_ascend/quantization/methods/w8a8/fp8_block.py:429)"
   # msModelSlim W8A8_DYNAMIC: the activation is quantised to INT8 per token
   # and one INT8 x INT8 matmul runs, linear and MoE alike.
   modelslim_w8a8_dynamic_int8:
@@ -68,27 +99,14 @@ precision_launches:
   # A native block-FP8 checkpoint (`quant_method: fp8`) off Ascend 950: the
   # FP8 tiles are expanded once after loading into the model dtype and the
   # ordinary unquantised GEMM serves them, linear and MoE alike — no
-  # activation is quantised. Ascend 950 re-quantises to MXFP8 instead; that
-  # candidate belongs FIRST here, priced on an FP8 column, once a 950 row
-  # exists on the sheet.
+  # activation is quantised. On Ascend 950, `fp8_block_mxfp8_a5` above wins.
   #
-  # Weight memory for a native FP8 checkpoint on this card is billed at ONE
+  # Weight memory for a native FP8 checkpoint on 910C is billed at ONE
   # BYTE per weight, which is the production figure: a 910C deployment does
   # not serve the FP8 tiles as they ship. It converts them to the equivalent
   # W8A8 INT8 (msModelSlim, offline or at load) and serves that, and both
   # formats are one byte per weight, so the resident footprint the walk
   # reports is the one the card holds.
-  #
-  # The path this entry prices is the OTHER one: a checkpoint served without
-  # that conversion, where the plugin expands each tile into the model dtype
-  # after loading and the unquantised GEMM runs. Its COMPUTE is what this
-  # launch states (BF16, no activation quantised); its resident weight is
-  # then two bytes, which the walk does not bill, because a binding cannot
-  # declare a resident width today (docs/inference_cost_model.md, "The width
-  # a framework LOADS a resident tensor at: still unmodelled"). Deliberately
-  # left: the modelled byte figure matches the deployment anyone runs, and
-  # the unconverted path is a transitional one. To see that path's true
-  # footprint, serve the model under an explicit BF16 weight profile.
   fp8_block_dequantised_bf16:
     schemes: [fp8]
     requested_activation_formats:
@@ -99,7 +117,7 @@ precision_launches:
       activation: none
       compute_dtype: BF16
       mma_dtypes: [BF16]
-    source_anchor: "The plugin's `fp8` quant method serves block-FP8 linears and MoE through the block scheme (vllm_ascend/quantization/configs/fp8_config.py:93-108); off Ascend 950 no MXFP8 method is built (vllm_ascend/quantization/methods/w8a8/fp8_block.py:181, vllm_ascend/quantization/methods/w8a8/fp8_block.py:280), so the tiles are resolved into the model dtype after loading (vllm_ascend/quantization/methods/w8a8/fp8_block.py:17-31, vllm_ascend/quantization/methods/w8a8/fp8_block.py:199-226, vllm_ascend/quantization/methods/w8a8/fp8_block.py:357-366) and the unquantised GEMM / BF16 MoE method runs (vllm_ascend/quantization/methods/w8a8/fp8_block.py:250-259, vllm_ascend/quantization/methods/w8a8/fp8_block.py:399-416)"
+    source_anchor: "The plugin's `fp8` quant method serves block-FP8 linears and MoE through the block scheme (vllm_ascend/quantization/configs/fp8_config.py:93-125); off Ascend 950 no MXFP8 method runs and the tiles are dequantised into BF16 for the unquantised GEMM / BF16 MoE method (vllm_ascend/quantization/methods/w8a8/fp8_block.py:36, vllm_ascend/quantization/methods/w8a8/fp8_block.py:438-445)"
 
 # Every entry: custom ops are on for every standard profile
 # (`custom_ops = ["all"]`, vllm_ascend/platform.py:1375-1377), so vLLM's
@@ -110,25 +128,39 @@ precision_launches:
 #   * fused_q_kv_rmsnorm — the NPU compatibility wrapper issues TWO
 #     npu_rms_norm launches, not one (patch/worker/patch_triton.py:89-104).
 #   * mhc_fused_post_pre / fused_hc_head — the plugin composes them from
-#     HcPost + HcPre or ordinary torch kernels, several launches.
+#     HcPost + HcPre or ordinary torch kernels (A5 DS-V4.1 uses the wider
+#     `mhc_mega_post_pre` below).
 #   * fused_qk_norm_partial_rope — MiniMax-M3's direct kernel is eligible
-#     only through 262,144 tokens (minimax_m3.py:129, :482-501), and the
-#     binding vocabulary has no token-count fact to exclude the public
-#     1,048,576-token grid.
+#     only through 262,144 tokens, and the binding vocabulary has no
+#     token-count fact to exclude the public 1,048,576-token grid.
 #   * fused_norm_rope — the one-launch torch_npu call is the default cache
 #     path only; fp8/int8/TurboQuant take separate norm, rope, and quant
 #     launches (sfa_v1.py:1284-1324), and the vocabulary has no cache-format
 #     fact.
-#   * fused_recurrent_kda — GLM's pure-decode path follows the AscendC
-#     recurrence with a separate Triton output writeback when an output
-#     buffer is supplied (glm5next/ops/kda.py:34-51), so it is not one
-#     launch under the current plan boundary.
-#   * the DeepSeek-V4 cache-store compressor family — aclnnCompressor
-#     returns the compressed row; the paged cache scatter is a later launch.
-#   * fused_rmsnorm_quant — the W8A8 pass fuses the ADD + norm + quant form
-#     into `fused_add_rmsnorm`; it has no bare-norm W8A8 pattern on 910C.
-#   * fused_engram_gate — the call is gated to the ENGRAM_UNROTATED_GATE
-#     capability, which this 910C/A3 file does not cover.
+#   * fused_recurrent_kda — AscendC `recurrent_kda` / `chunk_kda_fwd` exist
+#     in v0.35.0rc, but GLM decode appends Triton `write_recurrent_output`
+#     when `output_buffer` is passed (models/glm5next/ops/kda.py:71-73) and
+#     GLM prefill runs `raw_beta.float().sigmoid()` + `scatter_states` outside;
+#     Kimi decode computes `beta.float().sigmoid()` outside (ops/kimi_kda.py:752)
+#     and prefill runs separate `l2norm_fwd` (ops/kda.py:86-87) — not one launch.
+#   * fused_kpool_compress_store — GLM-5.3-Flash's Triton fast path
+#     (ops/triton/glm5_next_kpool_tail_compress.py:5-16) uses two ordered
+#     launches and operates on BF16 without Hadamard rotation.
+#   * flash_dsa_gated — neither CANN `npu_generic_block_sparse_attention`
+#     (models/qwen4_exp/gbsa.py:220-237) nor `hisparse` fuses the output gate
+#     inside sparse attention (BF16 runs a separate `sigmoid_gate_mul` kernel).
+#   * fused_dsa_q_rope_quant / fused_fwht128_quant — DS-V3.2, GLM-5.3, and
+#     DS-V4-Flash still split query RoPE, Hadamard, and dynamic quant.
+#   * fused_indexer_q_rope_quant_split — DS-V4.1 `indexer_prologue_qw`
+#     (models/deepseek_v41/indexer.py:100-110) requires an external wheel not
+#     shipped in vllm-ascend and fuses `wq_b + weights_proj` (different span).
+#   * situ_and_mul — fused on A5 W4A8_MXFP4 only (`situ_mx_quant` /
+#     `grouped_matmul_situ_quant_weight_nz`), whereas Kimi-K3's published
+#     checkpoint is W4A16_MXFP4 (`w4a16_mxfp4.py:62` `fused_activations =
+#     frozenset()`) and dense layers have no `AscendSituAndMul`.
+#   * Gemma-4 fusions (`gelu_and_mul`, `gemma_rmsnorm_residual_scalar`,
+#     `gemma_qkv_rmsnorm`) — none shipped on A5; `GRAPH_QKV_NORM_ROPE_FUSION`
+#     is omitted from A5 hardware capabilities (hardware_profile.py:556-610).
 #   * allreduce_fused_rmsnorm — no such fusion exists in the plugin.
 #
 # W8A8_DYNAMIC: on the default compiled path AddRMSNormQuantFusionPass
@@ -308,7 +340,7 @@ kernel_dispatches:
   # `DeviceCommunicatorBase.all_reduce` — `dist.all_reduce` on the device
   # group, which is HCCL (`vllm/distributed/device_communicators/
   # base_device_communicator.py:231-233`). There is no custom all-reduce
-  # bypass to pick between: nothing in the v0.30.0-a3 plugin matches
+  # bypass to pick between: nothing on the default v0.35.0rc path enables
   # `custom_all_reduce` / `should_custom_ar`, and the only other
   # communicator it ships (`pyhccl`) is HCCL as well.
   #
@@ -363,7 +395,7 @@ op_implementations:
   # Kimi's Attention-Residual point is one native op on NPU: the residual
   # add, the AttnRes combine and the next sublayer norm, both phases.
   add_attn_res_combine_norm:
-    source_anchor: "KimiK3DecoderLayer.prepare_attn_residual / forward_attn_residual -> torch.ops._C_ascend.attn_res_fwd (vllm_ascend/models/kimi_k3.py:742-766, vllm_ascend/models/kimi_k3.py:796-809; exit vllm_ascend/models/kimi_k3.py:1102-1111)"
+    source_anchor: "KimiK3DecoderLayer.prepare_attn_residual / forward_attn_residual -> torch.ops._C_ascend.attn_res_fwd (vllm_ascend/models/kimi_k3/kimi_k3.py:1002-1045, vllm_ascend/models/kimi_k3/kimi_k3.py:1082; exit vllm_ascend/models/kimi_k3/kimi_k3.py:1427-1477)"
     when:
       architectures: [KimiK3ForConditionalGeneration]
       device: [npu]
@@ -388,12 +420,14 @@ op_implementations:
                       Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration]
       device: [npu]
 
-  # The same Qwen3.5 op in its wider form: q/gate split, both per-head
-  # norms, partial MRoPE and the raw gate copy, one launch.
+  # Qwen3.5 & Qwen3.8 (Qwen4Exp) attention prologue: q/gate split, both
+  # per-head norms, partial MRoPE and raw gate copy in one Triton launch.
   fused_qk_rmsnorm_rope_gate:
-    source_anchor: "AscendQwen3NextAttention._uses_multimodal_rope -> torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(..., has_gate=True) (vllm_ascend/patch/worker/patch_qwen3_5.py:46-77); the kernel normalises q/k, applies partial rope and stores the raw gate at vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py:145-279"
+    source_anchor: "AscendQwen3NextAttention._uses_multimodal_rope -> torch.ops.vllm.triton_split_qkv_rmsnorm_mrope(..., has_gate=True) (vllm_ascend/patch/worker/patch_qwen3_5.py:46-77, vllm_ascend/ops/triton/linearnorm/split_qkv_rmsnorm_mrope.py:145-279); Qwen4Exp BF16 QSA hotpath -> triton_split_qkv_indexer_qk_rmsnorm_mrope_with_gate_out (vllm_ascend/models/qwen4_exp/qsa.py:2427)"
     when:
-      architectures: [Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration]
+      architectures: [Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
+                      Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      activation_dtype: [bf16, fp16]
       device: [npu]
 
   # Step3.5's prologue is patched directly (the generic graph pass is not
@@ -435,80 +469,246 @@ op_implementations:
   # MoE routers: one moe_gating_top_k (aclnnMoeGatingTopK) does the norm,
   # the (grouped) top-k, the gather and the renormalisation, both phases.
   moe_topk_softmax:
-    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 0 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:140-241) -> DeviceOperator.moe_gating_top_k (vllm_ascend/device/device_op.py:257-284)"
+    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 0 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:311-337) -> DeviceOperator.moe_gating_top_k (vllm_ascend/device/device_op.py:257-284)"
   moe_topk_sigmoid:
-    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 1, group_count 1 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:156-158, vllm_ascend/ops/fused_moe/router/fused_topk_router.py:224-239) -> one aclnnMoeGatingTopK (csrc/moe/moe_gating_top_k/op_host/moe_gating_top_k_tiling.cpp:559-560)"
+    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 1, group_count 1 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:311-337) -> one aclnnMoeGatingTopK (csrc/moe/moe_gating_top_k_hash/op_kernel/moe_gating_top_k_hash_generalized.h:181)"
   moe_topk_softmax_bias:
-    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 0 with bias_opt=e_score_correction_bias (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:224-239) -> DeviceOperator.moe_gating_top_k, one aclnnMoeGatingTopK that biases selection and gathers the unbiased score (vllm_ascend/device/device_op.py:257-284)"
+    source_anchor: "AscendFusedTopKRouter._compute_routing, norm_type 0 with bias_opt=e_score_correction_bias (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:315-337) -> DeviceOperator.moe_gating_top_k, one aclnnMoeGatingTopK that biases selection and gathers the unbiased score (vllm_ascend/device/device_op.py:257-284)"
   moe_fused_gate:
-    source_anchor: "AscendFusedTopKRouter._compute_routing with group_select_mode=1 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:227-239) -> one aclnnMoeGatingTopK, grouped top2-sum selection (csrc/moe/moe_gating_top_k/op_kernel/moe_gating_top_k_generalized.h:285)"
+    source_anchor: "AscendFusedTopKRouter._compute_routing with group_select_mode=1 (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:320-335) -> one aclnnMoeGatingTopK, grouped top2-sum selection (csrc/moe/moe_gating_top_k_hash/op_kernel/moe_gating_top_k_hash_generalized.h:531)"
   moe_topk_sqrtsoftplus:
-    source_anchor: "AscendFusedTopKRouter._compute_routing, scoring_func=sqrtsoftplus (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:159-223) -> torch.ops._C_ascend.moe_gating_top_k_hash(..., norm_type=2), one launch that forms the scores, applies bias and selects top-k"
+    source_anchor: "AscendFusedTopKRouter._compute_routing, scoring_func=sqrtsoftplus (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:290-305) -> torch.ops._C_ascend.moe_gating_top_k_hash(..., norm_type=2), one launch that forms the scores, applies bias and selects top-k"
   moe_topk_hash_sqrtsoftplus:
-    source_anchor: "AscendFusedTopKRouter._compute_routing with tid2eid and scoring_func=sqrtsoftplus (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:159-223) -> torch.ops._C_ascend.moe_gating_top_k_hash(..., input_ids, tid2eid, norm_type=2), one launch for table routing and scoring"
+    source_anchor: "AscendFusedTopKRouter._compute_routing with tid2eid and scoring_func=sqrtsoftplus (vllm_ascend/ops/fused_moe/router/fused_topk_router.py:290-305) -> torch.ops._C_ascend.moe_gating_top_k_hash(..., input_ids, tid2eid, norm_type=2), one launch for table routing and scoring"
+
+  # Opt-in DeepGEMM MegaGate on Ascend 950 (A5) (`--moe-backend deep_gemm_mega_moe`).
+  moe_mega_gate_sqrtsoftplus:
+    source_anchor: "deep_gemm.bf16_mega_gate (vllm_ascend/ops/fused_moe/deepgemm_mega_moe.py:297-349), opt-in via --moe-backend deep_gemm_mega_moe on Ascend 950 (A5)"
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+      server_flag: { name: moe_backend, default: default, value: deep_gemm_mega_moe }
+
+  # Ascend 950 (A5) bare RMSNorm + MXFP8 dynamic quantisation pass
+  # (DYNAMIC_MX_QUANT_FUSION; off on 910C/A3 which has no FP8 MMA).
+  fused_rmsnorm_quant:
+    source_anchor: "AddRMSNormQuantFusionPass registers RMSNormDynamicMXQuantPattern when profile.supports(HardwareCapability.DYNAMIC_MX_QUANT_FUSION) (vllm_ascend/compilation/passes/norm_quant_fusion_pass.py:364, vllm_ascend/compilation/passes/norm_quant_fusion_pass.py:458-460)"
+    when:
+      device: [npu]
+      requires_peaks: [fp8]
+
+  # Ascend 950 (A5) DeepSeek-V4.1 unrotated Engram post-wkv gate in one
+  # Triton/TileKernels launch (ENGRAM_UNROTATED_GATE; A3 lacks unrotated gate).
+  fused_engram_gate:
+    source_anchor: "AscendEngram.forward -> fused_engram_gate when rotation is None and profile.supports(HardwareCapability.ENGRAM_UNROTATED_GATE) (vllm_ascend/models/deepseek_v41/engram/layer.py:87-95)"
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+
+  # Ascend 950 (A5) DeepSeek-V4.1 W4A8-MXFP4 routed expert clamped SwiGLU
+  # (fused via npu_swiglu_group_quant with clamp_value). Dense layers and
+  # standalone W8A8-MXFP8 shared experts still fall back to eager PyTorch on
+  # A5 (device_op.py:1563-1575, shared_experts.py:1341-1354), and W8A8-MXFP8
+  # plain SILU routed experts pass no clamp_value to npu_grouped_matmul_swiglu_quant_v2.
+  silu_and_mul_with_clamp:
+    source_anchor: "AscendW4A8MXFPDynamicFusedMoEMethod -> npu_swiglu_group_quant(..., clamp_value=mlp_compute_input.swiglu_limit) (vllm_ascend/quantization/methods/w4a8/w4a8_mxfp4.py:527-535)"
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+      routed: true
 
   # The three short convolutions over packed q|k|v are one AscendC launch.
   # The default SD conv-state layout is contiguous, so the GLM wrapper's
   # staging branch is not taken (vllm/model_executor/layers/mamba/mamba_utils.py:35-50).
   causal_conv1d_packed:
-    source_anchor: "GLM: causal_conv1d -> fla_npu.ops.ascendc.causal_conv1d_fn / causal_conv1d_update, one launch (vllm_ascend/models/glm5next/ops/causal_conv1d.py:12-73, caller vllm_ascend/models/glm5next/kda.py:466-508); Kimi: _run_causal_conv1d -> the same pair (vllm_ascend/ops/kimi_kda.py:383-425); Qwen GDN: one call over mixed_qkv (vllm_ascend/ops/gdn.py:560-648)"
+    source_anchor: "GLM: causal_conv1d -> fla_npu.ops.ascendc.causal_conv1d_fn / causal_conv1d_update, one launch (vllm_ascend/models/glm5next/ops/causal_conv1d.py:12-73, caller vllm_ascend/models/glm5next/kda.py:466-508); Kimi: _run_causal_conv1d -> the same pair (vllm_ascend/ops/kimi_kda.py:383-425); Qwen GDN: one call over mixed_qkv (vllm_ascend/attention/gdn.py:913-985)"
     when:
       architectures: [Glm5NextForConditionalGeneration, KimiK3ForConditionalGeneration,
                       Qwen3NextForCausalLM, Qwen3VLMoeForConditionalGeneration,
-                      Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration]
+                      Qwen3_5ForConditionalGeneration, Qwen3_5MoeForConditionalGeneration,
+                      Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
       device: [npu]
 
-  # Gated DeltaNet gates: one Triton launch for g and beta over the whole
-  # batch, both phases. beta is written at the input dtype while the plan
-  # bills fp32 — an over-statement of bytes, left as is.
-  # The hyper-connection seam, both halves, one launch each. GLM-5.3-Flash
-  # and DeepSeek-V4 run it.
-  #
-  # `mhc_pre` takes the WHOLE pre-mix, the Sinkhorn split included — which
-  # is where this binding differs from the CUDA ones. There the split stays
-  # a billed node between `mhc_pre_gemm` and `mhc_pre_big_fuse`
-  # (`fusion_plans/mhc_pre_big_fuse.yaml` states that residual); here the
-  # kernel does all of it, and the profiler agrees: one `HcPre` per seam,
-  # 126.6 us at 1024 tokens against a launch floor near 35, where the
-  # seven primitives would be seven launches.
-  #
-  # The sublayer RMSNorm is NOT absorbed: the plugin calls `npu_rms_norm`
-  # on the launch's output (vllm_ascend/models/glm5next/model.py:513) and the trace shows its own
-  # `RmsNorm` kernel beside `HcPre`. It stays a node, as the plan does.
+  # Depthwise causal conv1d + SiLU in one launch:
+  #   * dilation == 1 (GDN / KDA): fla_npu.ops.ascendc.causal_conv1d_fn /
+  #     causal_conv1d_update (prefill and decode alike);
+  #   * Qwen4Exp PLE dilated conv: 1-launch Triton `ple_conv_decode` in
+  #     decode (ops/triton_ple.py:631-681); prefill uses 2 launches
+  #     (_ple_conv_kernel + _ple_conv_writeback_kernel, ops/triton_ple.py:546-628).
+  causal_conv1d:
+    source_anchor: "GDN/KDA (dilation 1): fla_npu.ops.ascendc.causal_conv1d_fn / causal_conv1d_update (vllm_ascend/attention/gdn.py:913, vllm_ascend/attention/gdn.py:937); Qwen4Exp PLE decode: ple_conv_decode (vllm_ascend/ops/triton_ple.py:631-681, patched via vllm_ascend/models/qwen4_exp/ple.py:38-51)"
+    when:
+      - device: [npu]
+        dims: { dilation: [1] }
+      - architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+        device: [npu]
+        phase: [decode]
+
+  # Gated DeltaNet decode step in one AscendC launch: q/k L2 norm, forget
+  # gate, beta sigmoid and delta-rule recurrence (FLA_GDN_RECURRENT_FUSION on
+  # A2/A3/A5). Prefill runs fused_gdn_gating separately before chunk32 fwd.
+  fused_recurrent_gated_delta_rule:
+    source_anchor: "AscendGatedDeltaNetAttention -> fla_npu.ops.ascendc.recurrent_gated_delta_rule with use_qk_l2norm_in_kernel=True, use_gate_in_kernel=True, use_beta_sigmoid_in_kernel=True (vllm_ascend/attention/gdn.py:275-290, vllm_ascend/attention/gdn.py:1365-1379)"
+    when:
+      device: [npu]
+      phase: [decode]
+
+  # Qwen3.8 (Qwen4Exp) PLE gate & Hyper-Connection kernels (A2/A3/A5):
+  #   * ple_gate: inherits upstream Triton `_ple_gate_kernel` on Triton-Ascend;
+  #   * hc_silu / hc_gate_mix: 1-launch Triton in decode (rows <= 256) or CANN
+  #     `text_gated_residual` in prefill (rows > 256);
+  #   * hc_combine_norm: fused 1-launch Triton `_hc_combine_final_norm` ONLY in
+  #     decode (rows <= 256, hc_fused.py:57, :310-323); prefill (> 256 rows)
+  #     splits `combine_final` and `text_gated_residual`.
+  ple_gate:
+    source_anchor: "Qwen4ExpPLELayer inherits upstream Triton _ple_gate_kernel natively on Triton-Ascend (vllm_ascend/models/qwen4_exp/ple.py:29, vllm_ascend/models/qwen4_exp/ple.py:349-410)"
+    when:
+      activation_dtype: [bf16, fp16]
+      device: [npu]
+  hc_silu:
+    source_anchor: "AscendTextGatedResidual -> _hc_down_silu_inject (decode <=256 rows) / cann_ops_transformer.text_gated_residual (prefill) (vllm_ascend/models/qwen4_exp/hc_fused.py:92-93, vllm_ascend/models/qwen4_exp/hc_fused.py:290-302)"
+    when:
+      architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      device: [npu]
+  hc_gate_mix:
+    source_anchor: "AscendTextGatedResidual -> _hc_gate_mix (decode <=256 rows) / cann_ops_transformer.text_gated_residual (prefill) (vllm_ascend/models/qwen4_exp/hc_fused.py:98-99, vllm_ascend/models/qwen4_exp/hc_fused.py:290-302, vllm_ascend/ops/triton/qwen4_exp/hc.py:333-362)"
+    when:
+      architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      device: [npu]
+  hc_combine_norm:
+    source_anchor: "AscendTextGatedResidual -> _hc_combine_final_norm in decode/ACLGraph (rows <= 256); prefill (>256 rows) splits combine_final and text_gated_residual (vllm_ascend/models/qwen4_exp/hc_fused.py:57, vllm_ascend/models/qwen4_exp/hc_fused.py:310-323)"
+    when:
+      architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      device: [npu]
+      phase: [decode]
+
+  # Qwen3.8 (Qwen4Exp) QSA indexer prologue & BF16 K compress+store (A2/A3/A5):
+  qsa_index_q_norm_rope:
+    source_anchor: "BF16 hotpath triton_split_qkv_indexer_qk_rmsnorm_mrope_with_gate_out / standalone triton_qsa_rmsnorm_mrope (vllm_ascend/models/qwen4_exp/qsa.py:660, vllm_ascend/models/qwen4_exp/qsa.py:2427, vllm_ascend/ops/triton/qwen4_exp/qsa_rmsnorm_mrope.py:28-188)"
+    when:
+      architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      activation_dtype: [bf16]
+      device: [npu]
+      dims: { d_indexer_head: [128], d_rope: [64] }
+  qsa_index_k_compress_store:
+    source_anchor: "BF16 1-launch try_qsa_compress_groups_norm_rope_store (vllm_ascend/models/qwen4_exp/qsa.py:929-964); quantized KV paths take 3 launches"
+    when:
+      architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+      activation_dtype: [bf16]
+      device: [npu]
+      dims: { d_indexer_head: [128], d_rope: [64] }
+
+  # Output sigmoid gate * attention output in one Triton launch:
+  #   * Qwen4Exp (BF16 only; quantized KV falls back to super().forward);
+  #   * Kimi-K3 (Prefill + Decode via flash_attention_gate).
+  sigmoid_gate_mul:
+    source_anchor: "Qwen4Exp BF16: qwen4_exp_ascend_qsa_sigmoid_mul_ (vllm_ascend/models/qwen4_exp/qsa.py:2238, vllm_ascend/ops/triton/qwen4_exp/gate.py:48-98); Kimi-K3: flash_attention_gate (vllm_ascend/attention/sfa_v1.py:2411-2415, vllm_ascend/ops/triton/flash_attention_output.py:21-220)"
+    when:
+      - architectures: [Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
+        activation_dtype: [bf16]
+        device: [npu]
+        roles: { gated: [attention] }
+      - architectures: [KimiK3ForConditionalGeneration]
+        device: [npu]
+        roles: { gated: [attention] }
+
+  # Ascend 950 (A5) DeepSeek-V4.1 Mega-MHC: DeepGEMM `mega_mhc` fuses
+  # hc_post + hc_pre + sublayer RMSNorm across interior Attn->FFN and
+  # FFN->next-Attn (non-Engram) seams in one launch, Prefill and Decode alike.
+  # In the single-layer block graph, `mhc_mega_post_pre` matches the intra-layer
+  # Attn->FFN seam and `mhc_pre_big_fuse` below covers the cross-layer
+  # FFN->next-Attn reduce + input_layernorm half that `_try_fuse_attention_input`
+  # fuses into `mega_mhc` on all non-Engram layers (58/61 layers on V4.1-Flash).
+  # Layer-0 entry, Engram layers, last-layer exit, and 910C/A3 fall through to
+  # `mhc_pre` / `mhc_pre_gemm_stream` / `mhc_post`.
+  mhc_mega_post_pre:
+    crosses: component
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+      dims: { n_hidden_copies: [4] }
+    source_anchor: "DeepseekV41DecoderLayer._forward_ffn / _try_fuse_attention_input -> mega_mhc (deep_gemm.mega_mhc) when DEEPGEMM_MEGA_MHC is supported on A5 (vllm_ascend/models/deepseek_v41/model.py:1218-1224, vllm_ascend/models/deepseek_v41/model.py:1314-1372, vllm_ascend/models/deepseek_v41/mega_mhc.py:22-109)"
+
+  mhc_pre_big_fuse:
+    crosses: component
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+    source_anchor: "DeepseekV41DecoderLayer._try_fuse_attention_input fuses the cross-layer FFN->next-Attn pre-mix reduce + input_layernorm into mega_mhc on A5 (vllm_ascend/models/deepseek_v41/model.py:1353-1372, vllm_ascend/models/deepseek_v41/mega_mhc.py:22-109)"
+
+  # Ascend 950 (A5) opt-in FlashMLA mega-attention for DeepSeek-V4.1:
+  # `--attention-backend FLASHMLA_MEGA_ATTN_DSV41` (requires TP=PP=PCP=DCP=1,
+  # block_size=128 — this binding's default page — and external Ascend
+  # FlashMLA/DeepGEMM/TileLang wheels). `world_local` on `n_heads` (`local_in:
+  # [64]`) restricts this entry to TP_attention=1 on V4.1-Flash's 64 heads.
+  # Default CANN path (`AscendDSAV41Impl`) leaves RoPE and cast unfused.
+  fused_mla_norm_rope_attn_rope_cast:
+    source_anchor: "AscendDSAV41FlashMLAImpl._decode / _prefill -> fused_norm_rope_attn_rope_cast (vllm_ascend/attention/dsa_v41_flashmla.py:627-637, vllm_ascend/attention/dsa_v41_flashmla.py:756-763, vllm_ascend/third_party/flashmla/fused_norm_rope_attn_rope_cast.py:15-198), opt-in via --attention-backend FLASHMLA_MEGA_ATTN_DSV41 (vllm_ascend/models/deepseek_v41/model.py:1018-1025)"
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+      requires_peaks: [fp8]
+      server_flag: { name: attention_backend, default: default, value: FLASHMLA_MEGA_ATTN_DSV41 }
+      world_local: { world: tp_attention, dim: n_heads, local_in: [64] }
+
+  # DeepSeek-V4.1 pre-mix projection over the flattened residual stream on
+  # boundary seams (and on 910C where DEEPGEMM_MEGA_MHC is absent).
+  mhc_pre_gemm_stream:
+    when:
+      architectures: [DeepseekV41ForCausalLM]
+      device: [npu]
+    source_anchor: "DeepseekV41DecoderLayer.hc_pre -> torch.ops._C_ascend.npu_hc_pre_v3 (vllm_ascend/models/deepseek_v41/model.py:1273-1284)"
+
+  # The hyper-connection seam, both halves, one launch each. GLM-5.3-Flash,
+  # DeepSeek-V4, and DeepSeek-V4.1 (boundary seams / A3) run it.
   mhc_pre:
     crosses: component
     when:
-      architectures: [DeepseekV4ForCausalLM, Glm5NextForConditionalGeneration]
+      architectures: [DeepseekV4ForCausalLM, DeepseekV41ForCausalLM, Glm5NextForConditionalGeneration]
       device: [npu]
-    source_anchor: "Glm5NextDecoderLayer.hc_pre -> torch.ops._C_ascend.npu_hc_pre_v2(x, hc_fn, hc_scale, hc_base, n, mhc_sinkhorn_iterations, rms_norm_eps, hc_eps) (vllm_ascend/models/glm5next/model.py:499-507); DeepseekV4DecoderLayer.hc_pre -> the same op (vllm_ascend/models/deepseek_v4/model.py:745-749); registered npu_hc_pre_v2_npu -> run_hc_pre_fusion (csrc/torch_binding.cpp:3255-3264); called once per sublayer seam from the GLM layer's forward (vllm_ascend/models/glm5next/model.py:425-446) and through hc_post_pre (vllm_ascend/models/glm5next/model.py:536-545)"
+    source_anchor: "Glm5NextDecoderLayer.hc_pre -> torch.ops._C_ascend.npu_hc_pre_v2 (vllm_ascend/models/glm5next/model.py:538-560); DeepseekV4DecoderLayer.hc_pre -> npu_hc_pre_v2 (vllm_ascend/models/deepseek_v4/model.py:745-749); DeepseekV41DecoderLayer.hc_pre -> npu_hc_pre_v3 (vllm_ascend/models/deepseek_v41/model.py:1273-1284)"
   mhc_post:
     crosses: component
     when:
-      architectures: [DeepseekV4ForCausalLM, Glm5NextForConditionalGeneration]
+      architectures: [DeepseekV4ForCausalLM, DeepseekV41ForCausalLM, Glm5NextForConditionalGeneration]
       device: [npu]
-    source_anchor: "Glm5NextDecoderLayer.hc_post -> torch.ops._C_ascend.npu_hc_post(x, residual, post, comb) (vllm_ascend/models/glm5next/model.py:523-525); DeepseekV4DecoderLayer.hc_post -> the same op (vllm_ascend/models/deepseek_v4/model.py:751-755); registered npu_hc_post_npu -> EXEC_NPU_CMD(aclnnHcPost) (csrc/torch_binding.cpp:1434); the GLM last layer materialises its own (vllm_ascend/models/glm5next/model.py:484) and every other defers it into the next layer's pre (vllm_ascend/models/glm5next/model.py:536)"
+    source_anchor: "Glm5NextDecoderLayer.hc_post -> torch.ops._C_ascend.npu_hc_post (vllm_ascend/models/glm5next/model.py:565-575); DeepseekV4DecoderLayer.hc_post -> npu_hc_post (vllm_ascend/models/deepseek_v4/model.py:751-755); DeepseekV41DecoderLayer.hc_post -> npu_hc_post (vllm_ascend/models/deepseek_v41/model.py:1286-1292)"
 
-  # DSA's sparse main attention is ONE AscendC launch, not the three ops
-  # the naive plan spells it as. `sparse_mla` gathers the top-K KV entries
-  # inside the kernel — no score or softmax tensor reaches HBM — so the
-  # span is `flash_dsa`'s whole chain, exactly as it is on CUDA.
-  # Unbound, the three members priced separately and stayed `unplaced`
-  # (`missing_signature`) at 215 ms a step, larger than the attention
-  # class they belong to.
+  # Sparse main attention in ONE AscendC/CANN launch (no score/softmax in HBM):
+  #   * DSA / DeepSeek-V3.2 / GLM-5.3 / GLM-5.3-Flash / DS-V4: npu_sparse_flash_attention
+  #   * DeepSeek-V4.1: mixed_quant_sparse_flash_mla
+  #   * Qwen3.8 (Qwen4Exp): generic_block_sparse_attention (output gate stays outside)
   flash_dsa:
     when:
-      architectures: [Glm5NextForConditionalGeneration]
+      architectures: [Glm5NextForConditionalGeneration, GlmMoeDsaForCausalLM,
+                      DeepseekV32ForCausalLM, DeepseekV4ForCausalLM,
+                      DeepseekV41ForCausalLM,
+                      Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
       device: [npu]
-    source_anchor: "sparse_mla -> torch.ops._C_ascend.npu_sparse_flash_attention(query, key=cache, value=cache, sparse_indices, sparse_mode=3, attention_mode=2) (vllm_ascend/attention/sfa_v1.py:172-245, the call at vllm_ascend/attention/sfa_v1.py:228); the profiler names it SparseFlashAttention"
+    source_anchor: "sparse_mla -> torch.ops._C_ascend.npu_sparse_flash_attention (vllm_ascend/attention/sfa_v1.py:187-285); DeepSeek-V4.1: mixed_quant_sparse_flash_mla (vllm_ascend/models/deepseek_v41/mixed_quant_attention.py:272); Qwen4Exp: generic_block_sparse_attention (vllm_ascend/models/qwen4_exp/gbsa.py:220, vllm_ascend/ops/gbsa.py:90)"
 
-  # DeepSeek's lightning indexer on 910C. The native op also performs the
-  # top-k / candidate selection; this plan's logits boundary is the strict
-  # part, so the graph's top-k node stays billed rather than being silently
-  # widened into the op.
-  indexer_logits:
-    source_anchor: "DeepseekV4Indexer.select_topk -> torch.ops._C_ascend.npu_quant_lightning_indexer_v2 (vllm_ascend/models/deepseek_v4/indexer.py:229-258); V4.1 -> npu_quant_lightning_indexer_v3 (vllm_ascend/models/deepseek_v41/indexer.py:181-286, the call at vllm_ascend/models/deepseek_v41/indexer.py:275); csrc/torch_binding.cpp:1155-1196 and csrc/attention/quant_lightning_indexer_v2/README.md:16-23"
+  # Sink-bearing sparse attention (sinks passed into npu_sparse_flash_attention /
+  # mixed_quant_sparse_flash_mla).
+  flash_dsa_sink:
     when:
-      architectures: [DeepseekV4ForCausalLM, DeepseekV41ForCausalLM]
+      architectures: [Glm5NextForConditionalGeneration, DeepseekV4ForCausalLM,
+                      DeepseekV41ForCausalLM]
+      device: [npu]
+    source_anchor: "sparse_mla with sinks -> npu_sparse_flash_attention (vllm_ascend/attention/sfa_v1.py:187-311); DeepSeek-V4.1: mixed_quant_sparse_flash_mla(..., sinks=...) (vllm_ascend/models/deepseek_v41/mixed_quant_attention.py:285)"
+
+  # Lightning indexer logits across DSA / V4 / V4.1 / GLM / Qwen4Exp QSA.
+  indexer_logits:
+    source_anchor: "DeepseekV4Indexer.select_topk -> npu_quant_lightning_indexer_v2 (vllm_ascend/models/deepseek_v4/indexer.py:229-258); V4.1 -> npu_quant_lightning_indexer_v3 (vllm_ascend/models/deepseek_v41/indexer.py:181-286); GLM5Next -> glm5_next_lightning_indexer_triton (vllm_ascend/models/glm5next/sparse_attn_indexer_kpool.py:166); Qwen4Exp -> quant_lightning_indexer / lightning_indexer (vllm_ascend/models/qwen4_exp/lightning_indexer.py:209-222, vllm_ascend/models/qwen4_exp/lightning_indexer.py:440-462)"
+    when:
+      architectures: [DeepseekV4ForCausalLM, DeepseekV41ForCausalLM,
+                      DeepseekV32ForCausalLM, GlmMoeDsaForCausalLM,
+                      Glm5NextForConditionalGeneration,
+                      Qwen4ExpForConditionalGeneration, Qwen4ExpForCausalLM]
       device: [npu]
 
   # MiniMax-M3's block-score indexer: the AscendC score op writes one max
@@ -528,4 +728,4 @@ op_implementations:
       device: [npu]
 
   fused_gdn_gating:
-    source_anchor: "fused_gdn_gating_patch (vllm_ascend/ops/triton/fused_gdn_gating.py:59-99, kernel vllm_ascend/ops/triton/fused_gdn_gating.py:14-56) via DeviceOperator.fused_gdn_gating (vllm_ascend/device/device_op.py:940-942), from AscendGatedDeltaNetAttention._forward_core (vllm_ascend/ops/gdn.py:680)"
+    source_anchor: "fused_gdn_gating_patch (vllm_ascend/ops/triton/fused_gdn_gating.py:59-99, kernel vllm_ascend/ops/triton/fused_gdn_gating.py:14-56) via DeviceOperator.fused_gdn_gating (vllm_ascend/device/device_op.py:1080-1087, vllm_ascend/device/device_op.py:2159-2166), from AscendGatedDeltaNetAttention (vllm_ascend/attention/gdn.py:1063-1240)"
