@@ -142,7 +142,7 @@ def test_fix_prompt_carries_load_refusals_before_the_review():
 
 
 def _component(bias: str, comment: str = "") -> str:
-    return (f"{comment}role: attention\nparams:\n  inner: component\n"
+    return (f"{comment}role: attention\ninput_kinds: [activation]\nparams:\n  inner: component\n"
             f"graph:\n  out:\n    op: inner\n    in: x\n    dims:\n"
             f"      bias: \"{bias}\"\noutputs: [out]\n")
 

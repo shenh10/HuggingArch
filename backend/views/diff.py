@@ -36,7 +36,7 @@ import sympy
 from backend.arch.law_text import read_law
 from backend.arch.op_names import is_view_name
 from backend.rendering.kv_marks import merge_kv
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.views.abstraction import Sums, _producers, _scope_holders, _value
 
 #: How a pair was found (payload `basis`), one word per rule of the walk.
@@ -127,13 +127,20 @@ class Entry:
             # What identifies an operand: the part it plays where the
             # declaration names one, else the position it holds in the
             # declared signature. Both ride ON the operand, so a fold in
-            # front of it moves neither (`rendering._operands`).
+            # front of it moves neither (`backend.operands`).
             self.ins[nid] = {}
             for op, src in zip(operands.of(n), _producers(n, holders),
                                strict=True):
                 if src not in self.nodes:
                     continue
-                port = op.get("role") or op["position"]
+                if "role" in op:
+                    port = op["role"]
+                elif "position" in op:
+                    port = op["position"]
+                else:
+                    raise DiffRefused(
+                        f"node {nid!r} reads an operand with neither a role "
+                        "nor a declared position")
                 if port in self.ins[nid]:
                     raise DiffRefused(f"node {nid!r} reads operand {port!r} twice")
                 self.ins[nid][port] = src

@@ -13,6 +13,8 @@
 
 description: "CSA2 shared compressed latent: the rows the nearest kv-source layer published, read where a Compressor would stand. No weights, no cache."
 reads: [compress_kv]
+read_kinds: { compress_kv: cache }
+input_kinds: [activation]
 graph:
   rows: { op: identity, in: compress_kv, formula: "shared_attn.compress_kv   (source/model.py:748 publishes the kv source's buffer; this layer has no compressor of its own, source/model.py:744-746)" }
 outputs: [rows]

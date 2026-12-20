@@ -12,6 +12,7 @@
 
 role: ffn_dense
 description: "SwiGLU with fused gate_up_proj (single linear → 2I). Some inference-fused checkpoints."
+input_kinds: [activation]
 graph:
   gate_up_proj:
     op: linear

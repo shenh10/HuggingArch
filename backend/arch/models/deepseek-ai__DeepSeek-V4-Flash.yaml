@@ -76,7 +76,7 @@ model:
     inputs: [hc_expand, input_ids]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       # Two orthogonal axes (both index-based; the compress_ratios array's
       # pattern is 0,0,4 then alternating 128/4 for indices >=3):
@@ -115,7 +115,7 @@ model:
     inputs: [layers, embed, input_ids]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - { name: mtp, template: dsv4_mtp_block, inputs: [layers, embed, input_ids] }
       # The MTP logits use the main head (inference/model.py: MTPBlock.forward -> self.head, the Transformer's ParallelHead; vLLM deepseek_v4/nvidia/mtp.py compute_logits).

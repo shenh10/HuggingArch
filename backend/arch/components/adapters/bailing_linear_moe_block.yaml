@@ -4,6 +4,7 @@
 role: block
 description: "Bailing-MoE V2.5 linear-attention MoE layer: pre-norm + GLA attention + moe_ffn_gate_expert_bias, naming its attention `attention` as the checkpoint does."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

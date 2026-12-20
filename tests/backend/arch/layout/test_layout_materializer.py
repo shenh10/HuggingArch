@@ -566,6 +566,19 @@ class TestUnknownCollectivesRefuse(unittest.TestCase):
         self.assertEqual(
             len({node.uid for node in post_nodes}), len(post_nodes)
         )
+        before_inputs = {
+            node.uid: tuple(ref.raw for ref in node.inputs_obj or ())
+            for node in materialized.program.nodes()
+        }
+        after_inputs = {
+            node.uid: tuple(ref.raw for ref in node.inputs_obj or ())
+            for node in post_nodes
+        }
+        for uid in set(before_inputs) & set(after_inputs):
+            self.assertEqual(
+                before_inputs[uid], after_inputs[uid],
+                f"surviving node {uid} changed its authored input spelling",
+            )
 
         timing = compute_per_op_timing(
             materialized.program,
@@ -1334,11 +1347,13 @@ dims:
   n_deepstack: "3"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: add, in: [x, n], dim: d_model }
     outputs: [o]
   tap:
+    input_kinds: [activation]
     graph:
       fc1: { op: linear, in: x, dims: { in: d_model, out: d_ffn },
              weight_axes: [{ world: dense_ffn, parts: d_ffn, fit: exact }, { replicated: true }] }
@@ -1352,7 +1367,7 @@ model:
       dims: { n_vocab: d_model, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, repeat: n_layers, template: blk, inputs: [embed],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: d_model }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }

@@ -25,6 +25,7 @@ dims:
   n_spatial_merge: "2"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -51,7 +52,7 @@ model:
           weight_axes: [{{ replicated: true }}, {{ replicated: true }}], inputs: [vis.fold] }}
   - {{ name: merge, op: {op}, inputs: [embed, vis.proj],
       prompt_slots: {{ domain: pixel_values, defines: true, source_anchor: "a test merge" }} }}
-  - {{ name: layers, repeat: n_layers, streams: {{ hidden: {{ carries: true }} }}, template: blk, inputs: [merge] }}
+  - {{ name: layers, repeat: n_layers, streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: blk, inputs: [merge] }}
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers],
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

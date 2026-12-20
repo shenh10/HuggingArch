@@ -38,6 +38,7 @@ role: block
 description: "Pre-norm decoder block with independent Hyper-Connections (iHC): sigmoid-gated n_hidden_copies→1 pre-reduce and 1→n_hidden_copies post-spread around attn and ffn, no sinkhorn/comb. Hy4."
 
 inputs: [x]
+input_kinds: [activation]
 
 params:
   attn: { kind: component }

@@ -5,6 +5,7 @@
 role: ffn_moe
 description: "moe_ffn_router_expert_bias_shared with the router linear stored as router.gate, as the hy_v3 checkpoint names it."
 
+input_kinds: [activation]
 graph:
   ffn:
     module: null

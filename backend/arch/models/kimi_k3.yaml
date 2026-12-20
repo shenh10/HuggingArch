@@ -119,6 +119,7 @@ view:
 #                        a segment start, so out = attn + mlp as well.
 blocks:
   block_kda_dense_first:
+    input_kinds: [activation]
     graph:
       # Layer 0: `block_residual` is empty, so attention reads `x` directly;
       # the layer's self_attention_res_* weights are stored and never read
@@ -140,6 +141,8 @@ blocks:
   block_kda_moe_start:
     description: "AttnRes block start: the layer's input joins the history and the MLP's prefix sum restarts from the attention output"
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -158,6 +161,8 @@ blocks:
 
   block_kda_moe:
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -175,6 +180,8 @@ blocks:
 
   block_mla_moe:
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -226,10 +233,11 @@ model:
   - name: language_model.model.layers
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       # The AttnRes history: the entry of layers 0, Kar, 2·Kar, …, read by
       # the layers after each (`read: all`) and by `output_attn_res`.
       block_residual:
+        edge_kind: activation
         from: hidden
         before: { every: Kar }
         read: all

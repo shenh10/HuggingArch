@@ -28,7 +28,7 @@ from backend.views.diff import (
     OUTPUT, SAME_SLOT, Alignment, DiffRefused, Entry, GraphDiff,
 )
 from backend.rendering._node_build import declaration_card
-from backend.rendering import _operands as operands
+from backend import operands
 from tests.stamped_nodes import declared_operands, declared_roles
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
@@ -126,6 +126,16 @@ def test_a_custom_op_is_its_declaration_not_its_name():
     r = next(c for c in other["classes"] if c["members"] == ["r", "r"])
     assert r["basis"] == [{"pair": [0, 1], "basis": SAME_SLOT}] and r["because"]["declaration"]
     assert r["diff"]["op"] == ["rec", "rec"]
+
+
+def test_a_preserving_source_is_part_of_the_declared_signature():
+    """The wire card carries the source declaration, not only the boolean
+    that says the output follows it."""
+    with_source = _recurrence(preserving_sources=[0])
+    without_source = _recurrence()
+    a = declaration_card(with_source, "custom_recurrence")
+    b = declaration_card(without_source, "custom_recurrence")
+    assert a["sigma"] != b["sigma"]
 
 
 def test_refuses_a_leaf_with_no_declaration():
@@ -737,7 +747,7 @@ def test_the_diff_reads_no_component_op_or_node_names():
         "chain", "sums", "group", "present", "delta", "regrouped", "output_kind",
         # declaration-card keys
         "identity", "sigma",
-        # what a node reads: one operand each (`rendering._operands`)
+        # what a node reads: one operand each (`backend.operands`)
         "operands", "producer", "role", "position",
         # CustomOpSpec.layout_family's closed vocabulary
         "geometry",

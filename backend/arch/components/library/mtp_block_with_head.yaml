@@ -23,6 +23,7 @@ role: aux_block
 description: "MTP head with private token embedding + private head linear. DSv3, V3.2."
 
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 
 params:
   inner:    { kind: component }

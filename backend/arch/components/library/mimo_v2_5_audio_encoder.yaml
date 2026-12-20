@@ -12,6 +12,7 @@
 # s_audio_window; reads the clip length `s_audio` the encode phase binds.
 role: aux_block
 description: "MiMo-V2.5 audio encoder: speech-bank sum + n_audio_layers transformer blocks + norm + 2-layer projection to text d_model. Singleton — bare HF paths (audio_encoder.*)."
+input_kinds: [activation]
 graph:
   # vLLM mimo_audio.py MimoAudioEncoder.apply_speech_embeddings:
   # `_audio_embeddings = torch.zeros(...)`, then

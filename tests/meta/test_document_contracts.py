@@ -175,6 +175,7 @@ def test_explicit_default_block_input_is_accepted():
         "blocks": {
             "block": {
                 "inputs": ["x"],
+                "input_kinds": ["activation"],
                 "graph": {"norm": {"op": "rmsnorm", "in": "x", "dim": "d_model"}},
                 "outputs": ["norm"],
             },
@@ -190,6 +191,13 @@ def test_explicit_default_block_input_is_accepted():
         ],
     }, "inline.yaml")
     assert doc.blocks["block"].inputs == ["x"]
+
+
+def test_model_layer_refuses_role_on_non_op_forms():
+    with pytest.raises(ValidationError, match="role"):
+        ModelLayer(name="layers", template="block", role="attention")
+    with pytest.raises(ValidationError, match="role"):
+        ModelLayer(name="grp", group=True, layers=[], role="ffn_moe")
 
 
 def test_tied_weight_target_must_be_an_earlier_layer():

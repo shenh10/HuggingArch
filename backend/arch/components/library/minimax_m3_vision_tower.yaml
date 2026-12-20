@@ -14,6 +14,7 @@
 # Required dims: d_vis_model, n_vis_heads, d_vis_head, d_vis_ffn, n_vis_layers, n_vis_channels, s_patch_temporal, s_patch, n_spatial_merge, d_model, d_vis_proj.
 role: aux_block
 description: "MiniMax-M3 CLIP vision tower + multimodal projector + patch-merge MLP. Singleton wrapper — bare HF tensor paths."
+input_kinds: [activation]
 graph:
   vision_tower.vision_model.embeddings.patch_embedding: { op: linear, in: x, dims: { in: "n_vis_channels * s_patch_temporal * s_patch * s_patch", out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   vision_tower.vision_model.pre_layrnorm:               { op: layernorm, in: vision_tower.vision_model.embeddings.patch_embedding, dim: d_vis_model, weight_axes: [{ replicated: true }] }

@@ -48,10 +48,10 @@ attn_variant: DSA
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_slice, kind: rope_key, dtype: BF16 }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_slice, kind: rope_key, dtype: BF16 }
     # index_rope_dim = 0: the cached indexer key is the LayerNorm output itself.
-    - { node: indexer.k_norm, kind: index_key }
+    - { edge_kind: cache, node: indexer.k_norm, kind: index_key }
 decode_variant: mla_nope_dsa_output_gate_attention_absorbed
 # Ordinary prefill is dense MHA, and the fused indexer op is told this layer's
 # prefill is dense MHA (dsa.py:685-686 `indexer.dense_mha_metadata_layer_name
@@ -62,6 +62,7 @@ decode_variant: mla_nope_dsa_output_gate_attention_absorbed
 # this prefill graph; only decode runs the real scoring, in the absorbed form.
 variant_phases: [decode]
 
+input_kinds: [activation]
 graph:
   # --- MLA Q / KV path, NoPE ---
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

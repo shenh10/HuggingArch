@@ -234,6 +234,7 @@ class TestLoaderReadThrough:
             "  n_layers: config.num_hidden_layers\n"
             "blocks:\n"
             "  layer:\n"
+            "    input_kinds: [activation]\n"
             "    graph:\n"
             "      y: { op: linear, in: x, dims: { in: d_model, out: d_model } }\n"
             "    outputs: [y]\n"

@@ -30,7 +30,7 @@ import sympy
 
 from backend.arch.law_text import read_law
 from backend.arch.ops_base import INPUT_ROLES
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.rendering.kv_marks import merge_kv
 
 @dataclass
@@ -141,7 +141,7 @@ def is_anchor(node: Mapping[str, Any]) -> bool:
     operands; an anchor is one whose operands are told apart — which is
     the same property the boxes below are built from, so it is read off
     the parts rather than declared twice. An op saying an operand is
-    metadata about a tensor says that with `input_kinds`, not with a
+    metadata about a tensor says that with `input_usages`, not with a
     part, so saying it does not make the op an anchor."""
     return any(role is not None for role in _roles(node))
 

@@ -43,8 +43,8 @@ attn_variant: DSA
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
 decode_variant: mla_dsa_gated_sink_attention_shared_absorbed
 # A query reads its top-k rows of the cached latent, so serving prefills
 # it absorbed too, through the sparse MLA kernel decode uses.
@@ -53,13 +53,15 @@ variant_phases: [prefill, decode]
 # threaded across the stack as the `dsa_topk` stream; `qk_score` consumes it as
 # its third input.
 reads: [dsa_topk]
+read_kinds: { dsa_topk: mask }
 # A caller that borrows this layer's cached latent/rope key (Hy4's DFly draft)
 # may read them cross-stack; stacks that do not declare the streams ignore
 # these exports.
 stream_out:
   mla_latent: kv_a_layernorm
   mla_rope_key: k_pe_rope
-
+stream_out_kinds: { mla_latent: cache, mla_rope_key: cache }
+input_kinds: [activation]
 graph:
   # --- sigmoid output gate (gated_mla), computed from the block input ---
   linear_gate:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_v_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }

@@ -158,6 +158,7 @@ blocks:
     params:
       attn: { kind: component }
       norm: { kind: component, default: rmsnorm }
+    input_kinds: [activation]
     graph:
       input_layernorm:          { op: <norm>, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attn:                { op: <attn>, in: input_layernorm }
@@ -184,6 +185,7 @@ blocks:
   # tensors (`step3p5_mtp_block`).
   step5_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: step3p5_mtp_block, in: [x, inputs_embeds], module: null,
                params: { inner: { template: pre_norm, params: { attn: swa_qknorm_gated_full_rope_attention, ffn: swiglu_ffn_silu_clamped } } },
@@ -259,7 +261,7 @@ model:
     inputs: [embed_merge]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # MoE layers (`moe_layer_list` = 3..90) split by attention class:
@@ -293,7 +295,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: step5_mtp_block

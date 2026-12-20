@@ -244,9 +244,17 @@ class _BlockSynthesis:
             # A registered op is a template too: a one-node block running it.
             if template not in OP_REGISTRY:
                 raise self.unknown(template, f"block {name!r}")
+            primitive = OP_REGISTRY[template]
+            # A primitive's operand-0 kind — explicit or the activation
+            # default — is the wrapper's formal kind. A preserving view is
+            # polymorphic by declaration, so its wrapper stays unstated;
+            # a declared source alone does not make the view preserving.
+            input_kinds = (None if primitive.preserves_input_kind
+                           else [primitive.input_kind(0)])
             node = GraphNode(op=template, inputs=["x"], params=dict(resolved))
             self.synthesized[name] = BlockGraph(
-                inputs=["x"], graph={"layer": node}, outputs=["layer"],
+                inputs=["x"], input_kinds=input_kinds,
+                graph={"layer": node}, outputs=["layer"],
             )
             return name
 

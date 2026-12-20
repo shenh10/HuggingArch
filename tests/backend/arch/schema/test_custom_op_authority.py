@@ -104,7 +104,7 @@ def _yaml_component_missing_dim(op_name: str = "linear", inputs: list[str] | Non
     """Valid component YAML mapping whose sole defect is missing required dims."""
     in_list = inputs or ["x"]
     return {
-        "graph": {
+        "input_kinds": ["activation"], "graph": {
             "proj": {"op": op_name, "in": list(in_list)},
         },
         "outputs": ["proj"],
@@ -124,7 +124,7 @@ def _yaml_component_complete(
         **(extra_dims or {"dims": {"in": "d_model", "out": "d_model"}}),
     }
     return {
-        "graph": {"proj": node},
+        "input_kinds": ["activation"], "graph": {"proj": node},
         "outputs": ["proj"],
     }
 
@@ -134,7 +134,7 @@ def _pydantic_block_missing_dim(op_name: str = "linear", inputs: list[str] | Non
     defect is missing required dim bindings on `op_name`."""
     in_list = inputs or ["x"]
     return {
-        "graph": {
+        "input_kinds": ["activation"], "graph": {
             "proj": {"op": op_name, "inputs": list(in_list)},
         },
         "outputs": ["proj"],
@@ -143,7 +143,7 @@ def _pydantic_block_missing_dim(op_name: str = "linear", inputs: list[str] | Non
 
 def _pydantic_valid_block() -> dict:
     return {
-        "graph": {
+        "input_kinds": ["activation"], "graph": {
             "proj": {
                 "op": "linear",
                 "inputs": ["x"],
@@ -693,7 +693,7 @@ def test_spec_loader_rejects_bad_library_and_draft_custom_ops_atomically(
         "drafts": ["bad_draft_comp"],
         "blocks": {
             "block": {
-                "graph": {"c": {"op": "bad_draft_comp", "in": ["x"]}},
+                "input_kinds": ["activation"], "graph": {"c": {"op": "bad_draft_comp", "in": ["x"]}},
                 "outputs": ["c"],
             }
         },
@@ -729,6 +729,7 @@ def test_all_op_resolvers_give_op_registry_sole_authority(prim_name):
         out_key="out",
         couples_on=[],
         secondary_outputs={"shadow_port": ["B", "S", "D"]},
+        secondary_output_kinds={"shadow_port": "activation"},
     ))
     novel = CustomOpSpec(**_custom_op_raw(
         signature={"a": ["B", "S", "D"], "b": ["B", "S", "D"]},
@@ -736,6 +737,7 @@ def test_all_op_resolvers_give_op_registry_sole_authority(prim_name):
         out_key="out",
         couples_on=[],
         secondary_outputs={"aux": ["B", "S", "D"]},
+        secondary_output_kinds={"aux": "activation"},
     ))
     custom_ops = {prim_name: shadow, "novel_op": novel}
 
@@ -800,6 +802,7 @@ def test_arch_spec_arity_and_callsites_prefer_op_registry_over_shadow_custom_op(
     shadow_two_input = CustomOpSpec(**_custom_op_raw(
         signature={"a": ["B", "S", "D"], "b": ["B", "S", "D"]},
         secondary_outputs={"shadow_port": ["B", "S", "D"]},
+        secondary_output_kinds={"shadow_port": "activation"},
     ))
     novel_two_input = CustomOpSpec(**_custom_op_raw(
         signature={"a": ["B", "S", "D"], "b": ["B", "S", "D"]},
@@ -1068,7 +1071,7 @@ def test_novel_custom_op_end_to_end_component_and_model_pipeline(tmp_path):
     )
     comp_raw = {
         "custom_ops": {"novel_mixer_op": novel_raw},
-        "graph": {
+        "input_kinds": ["activation"], "graph": {
             "mix": {"op": "novel_mixer_op", "in": ["x"]},
         },
         "outputs": ["mix"],
@@ -1113,7 +1116,7 @@ def test_novel_custom_op_end_to_end_component_and_model_pipeline(tmp_path):
         "custom_ops": {"novel_scale_op": model_novel_raw},
         "blocks": {
             "block": {
-                "graph": {
+                "input_kinds": ["activation"], "graph": {
                     "mix": {"op": "novel_mixer_comp", "in": ["x"]},
                     "scale": {"op": "novel_scale_op", "in": ["mix"]},
                 },

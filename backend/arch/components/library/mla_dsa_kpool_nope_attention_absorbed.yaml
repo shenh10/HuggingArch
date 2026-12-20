@@ -36,7 +36,7 @@ attn_variant: DSA
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
     # The indexer's cache, as vLLM and sglang keep it: one pooled key per
     # complete pool of compress_ratio tokens, plus the pending pool's raw K /
     # gate ring — both declared by the `index_kpool` sub-component
@@ -44,8 +44,9 @@ cache:
     # instead (:806, :813) and re-pools the whole cache every step (:827); the
     # pooled keys are bit-identical once a pool is complete. Same resolution
     # as the latent entry above.
-    - { node: index_kpool, kind: index_key }
+    - { edge_kind: cache, node: index_kpool, kind: index_key }
 
+input_kinds: [activation]
 graph:
   # ===================== MLA, NoPE, absorbed =====================
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

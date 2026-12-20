@@ -136,7 +136,7 @@ from backend.inference.phase_formulas import (
     enrich_module_breakdown,
 )
 from backend.inference.module_rows import physical_module_rows, served_rows
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.rendering.builders import build_block_graph_data
 from backend.rendering._compute_graph import serialize_post_tree
 from backend.rendering.kv_marks import KVMarks
@@ -1736,6 +1736,8 @@ def _unwrap_isolated_serving_graph(graph: Dict[str, Any]) -> Dict[str, Any]:
                     # labels an edge it draws itself.
                     "port_label": operand.get("role") or "",
                 })
+                if operands.port_of(operand):
+                    edges[-1]["src_port"] = operands.port_of(operand)
     else:
         # A leaf component has no wrapper to unwrap; keep its direct nodes.
         nodes = children

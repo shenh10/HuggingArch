@@ -10,7 +10,12 @@ import backend.arch.roles as roles
 from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.law_text import literal_int
 from backend.arch.op_names import may_only_cover, op_names
-from backend.arch.ops_base import DISPATCH_OP
+from backend.arch.ops_base import (
+    DISPATCH_OP, EDGE_KIND_VOCABULARY, declared_secondary_output_kind,
+    edge_kinds_compatible, is_preserving_view_source,
+    resolve_declared_output_kind,
+    secondary_output_kinds_declaration_gap,
+)
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
                       model_validator)
 
@@ -651,34 +656,44 @@ def resolve_block_input_ports(
     graph: "BlockGraph",
     custom_ops: Optional[Dict[str, "CustomOpSpec"]] = None,
     components: Optional[Dict[str, "BlockGraph"]] = None,
-) -> None:
-    """Walk every node in `graph` and populate `node.resolved_inputs`
-    via `parse_input_ref`. One-shot precomputation done at
-    SpecLoader assembly time, replacing the engine's per-eval
-    `parse_input_ref` call. Mutates each `GraphNode` in place.
+) -> "BlockGraph":
+    """Return `graph` with every node's `resolved_inputs` projected.
+
+    The projection is pure: the argument (which may be a shared library
+    component) and its nodes are left untouched. An ``ArchSpec`` installs the
+    returned graphs on itself, so a component loaded once can be consumed by
+    many specs without one resolution writing into the object another spec
+    holds.
 
     Idempotent: running twice with the same context yields the same
     result, so a library component populated at component-load time
     can be re-resolved at model-load time when richer custom_ops /
-    components context becomes available.
+    components context becomes available. Because projection no longer
+    mutates the source, that richer context is expressed by taking a new
+    projection rather than by overwriting the old one.
 
     Two checks need the same context and run here: a ref that is both a
     sibling's name and a port of another sibling (`split.post` beside a
     `split` whose op outputs `post`) is refused as ambiguous, and the graph
     must have a dependency order (no cycle) under the edges resolved."""
+    nodes: Dict[str, GraphNode] = {}
     for name, node in graph.graph.items():
-        node.resolved_inputs = tuple(
+        resolved_inputs = tuple(
             parse_input_ref(inp, graph.graph, custom_ops, components)
             for inp in node.inputs
         )
-        for ref, (parent, port) in zip(node.inputs, node.resolved_inputs,
+        nodes[name] = node.model_copy(
+            update={"resolved_inputs": resolved_inputs})
+        for ref, (parent, port) in zip(node.inputs, resolved_inputs,
                                        strict=True):
             if port != "out" and ref in graph.graph:
                 raise ValueError(
                     f"node {name!r} reads {ref!r}, which names both the node "
                     f"{ref!r} and output {port!r} of node {parent!r}. Rename "
                     f"one of them so the edge has one reading.")
-    graph.dependency_order()
+    projected = graph.model_copy(update={"graph": nodes})
+    projected.dependency_order()
+    return projected
 
 
 
@@ -720,6 +735,12 @@ class BlockGraph(BaseModel):
     # model-level `inputs:`, and — for a stack that carries a stream — the
     # stream's current value on formal 0.
     inputs: List[str] = ["x"]
+    # What each formal carries, in `inputs:` order. The loader's formal-kind
+    # guard refuses an unstated formal (a trailing position past this list,
+    # or the whole field omitted) unless a preserving output chain makes it
+    # the caller's edge kind to state.
+    input_kinds: Optional[List[str]] = Field(
+        default=None, exclude_if=lambda kinds: kinds is None)
     graph: Dict[str, GraphNode]                  # name → node
     outputs: List[str] = Field(
         json_schema_extra={"boundary_output": True})  # output node names
@@ -963,6 +984,123 @@ class BlockGraph(BaseModel):
                     pending.append(callee)
         return False
 
+    def input_kind(self, position: int) -> Optional[str]:
+        """The edge kind formal `position` receives, or None unstated."""
+        kinds = self.input_kinds or ()
+        if 0 <= position < len(kinds):
+            return kinds[position]
+        return None
+
+    def input_usage(self, position: int) -> str:
+        """A formal is the tensor itself, never metadata about one."""
+        return "value"
+
+    def _node_output_kind(
+        self,
+        name: str,
+        custom_ops: Optional[Dict[str, CustomOpSpec]],
+        components: Optional[Dict[str, "BlockGraph"]],
+        *,
+        port: str = "",
+        node_seen: Tuple[str, ...] = (),
+        component_seen: frozenset[int] = frozenset(),
+        _path: Tuple[str, ...] = (),
+        cycle_prefix: str = "graph output-kind cycle",
+    ) -> Optional[str]:
+        """The kind one graph node's output port carries.
+
+        Both the component boundary walk and the full edge-kind check ask this
+        same question. This method owns the graph-node traversal; the
+        declaration-side rule is owned by `resolve_declared_output_kind`.
+        """
+        target = self.graph.get(name)
+        if target is None:
+            return None
+        if name in node_seen:
+            raise ValueError(
+                cycle_prefix + ": " + " -> ".join((*node_seen, name)))
+        component = (components or {}).get(target.op)
+        if component is not None:
+            return component.output_kind(
+                components, custom_ops, seen=component_seen, port=port,
+                _path=_path)
+        resolved = resolve_op_declaration(target.op, custom_ops)
+        if resolved is None:
+            return None
+        declaration = resolved.spec
+
+        def source_kind(position: int) -> Optional[str]:
+            refs = target.source_names
+            if position >= len(refs):
+                return None
+            producer, source_port = parse_input_ref(
+                refs[position], self.graph, custom_ops, components)
+            if producer in self.graph:
+                return self._node_output_kind(
+                    producer, custom_ops, components, port=source_port,
+                    node_seen=(*node_seen, name),
+                    component_seen=component_seen, _path=_path,
+                    cycle_prefix=cycle_prefix)
+            if producer in self.inputs:
+                return self.input_kind(self.inputs.index(producer))
+            return None
+
+        return resolve_declared_output_kind(
+            declaration, source_kind, port=port, where=f"node {name!r}")
+
+    def output_kind(
+        self,
+        components: Optional[Dict[str, "BlockGraph"]] = None,
+        custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
+        *,
+        seen: frozenset[int] = frozenset(),
+        port: str = "",
+        _path: Tuple[str, ...] = (),
+    ) -> Optional[str]:
+        """The kind one of this component's output ports carries.
+
+        Follows the output root's declaration; a preserving view follows the
+        operand its declaration selects back to a formal (or another
+        producer). A component call inside the output graph is followed with
+        the same component table, so the boundary is not opaque to the
+        caller's edge-kind check.
+        """
+        marker = id(self)
+        if marker in seen:
+            here = f"component@{marker}"
+            raise ValueError(
+                "component output-kind cycle: "
+                + " -> ".join((*_path, here)))
+        seen = seen | {marker}
+        if not self.outputs:
+            return None
+        output = self.outputs[0]
+
+        if port and port != "out":
+            # The boundary contract is explicit. Validation requires one kind
+            # per secondary port; an in-memory graph that bypassed validation
+            # answers "unstated" rather than inferring it from the target.
+            return declared_secondary_output_kind(self, port)
+
+        return self._node_output_kind(
+            output, custom_ops, components, port=port,
+            component_seen=seen,
+            _path=(*_path, f"component@{marker}"))
+
+    def output_kind_of(
+        self,
+        name: str,
+        components: Optional[Dict[str, "BlockGraph"]] = None,
+        custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
+    ) -> Optional[str]:
+        """The kind a named output node carries.
+
+        The walk uses this after it has selected the live output a binding
+        actually publishes, so the copied primary-output kind and
+        ``output_names`` cannot describe two different nodes.
+        """
+        return self._node_output_kind(name, custom_ops, components)
+
     def alias_target(
         self, resolve: Callable[[str], Optional["BlockGraph"]],
     ) -> Optional["BlockGraph"]:
@@ -1038,6 +1176,10 @@ class BlockGraph(BaseModel):
     # back out to the call site, breaking source-parity encapsulation.
     secondary_outputs: Dict[str, str] = Field(
         default={}, json_schema_extra={"boundary_output": True})
+    # What each secondary output port carries. Keys must be exactly the
+    # `secondary_outputs` keys; an omitted port is not silently activation.
+    secondary_output_kinds: Dict[str, str] = Field(
+        default={}, exclude_if=lambda kinds: not kinds)
     # Param slots accepted by this block when invoked as a compound op.
     # Maps param_name → ParamSpec (kind=component|dim, optional default).
     params: Dict[str, ParamSpec] = {}
@@ -1126,6 +1268,9 @@ class BlockGraph(BaseModel):
     #                    exactly like a named block input.
     #   • `stream_out` — {stream: node} this component PRODUCES; the node's
     #                    value is what this layer writes to the stream.
+    # Both interfaces state the edge kind they expect / publish, exactly as
+    # a formal's `input_kinds` and a secondary port's kind do. The model
+    # stack's stream declaration and these two maps must agree.
     # Which layer's write a reader reads is the reader's declaration
     # (`reads_from` on the assignment that selects it), not the component's.
     # The stack (the repeated model group) lists each stream name via
@@ -1140,8 +1285,14 @@ class BlockGraph(BaseModel):
     # readers adopt that entry's KV length as `s_kv`; they do not declare
     # the cache. Other streams stay topology (drawable edge).
     reads: List[str] = []
+    #: The edge kind each `reads:` stream carries, keyed by stream name.
+    read_kinds: Dict[str, str] = Field(
+        default={}, exclude_if=lambda kinds: not kinds)
     stream_out: Dict[str, str] = Field(
         default={}, json_schema_extra={"boundary_output": True})
+    #: The edge kind each `stream_out:` stream carries, keyed by stream name.
+    stream_out_kinds: Dict[str, str] = Field(
+        default={}, exclude_if=lambda kinds: not kinds)
 
     # What this component keeps between decode steps — see CacheSpec. When
     # set, the inference engine treats it as the source of truth for "which
@@ -1433,13 +1584,15 @@ class BlockGraph(BaseModel):
         for node in self.graph.values():
             for ref in node.source_names:
                 uses[parse_input_ref(ref, self.graph)[0]] += 1
+        for output in self.outputs:
+            uses[parse_input_ref(output, self.graph)[0]] += 1
         for target in self.secondary_outputs.values():
             uses[parse_input_ref(target, self.graph)[0]] += 1
         port_read = set()
         for node in self.graph.values():
             for ref in node.source_names:
                 pname, port = parse_input_ref(ref, self.graph)
-                if port:
+                if port and port != "out":
                     port_read.add(pname)
         for target in self.secondary_outputs.values():
             pname, _port = parse_input_ref(target, self.graph)
@@ -1483,6 +1636,46 @@ class BlockGraph(BaseModel):
     @model_validator(mode="after")
     def validate_graph_connectivity(self) -> "BlockGraph":
         """Ensure all node inputs reference existing nodes or block inputs."""
+        if self.input_kinds is not None and not self.input_kinds:
+            raise ValueError(
+                "input_kinds: [] declares no formal kinds; omit the field "
+                "when the contract is unstated")
+        unknown_kinds = sorted(set(self.input_kinds or ())
+                               - EDGE_KIND_VOCABULARY)
+        if unknown_kinds:
+            raise ValueError(
+                f"input_kinds: unknown kind(s) {unknown_kinds}; valid: "
+                f"{sorted(EDGE_KIND_VOCABULARY)}")
+        if len(self.input_kinds or ()) > len(self.inputs):
+            raise ValueError(
+                f"input_kinds: {len(self.input_kinds or ())} kind(s) for "
+                f"{len(self.inputs)} formal input(s)")
+        secondary_gap = secondary_output_kinds_declaration_gap(self)
+        if secondary_gap is not None:
+            raise ValueError(secondary_gap)
+        unknown_read_kinds = sorted(
+            set(self.read_kinds.values()) - EDGE_KIND_VOCABULARY)
+        if unknown_read_kinds:
+            raise ValueError(
+                f"read_kinds: unknown kind(s) {unknown_read_kinds}; valid: "
+                f"{sorted(EDGE_KIND_VOCABULARY)}")
+        if set(self.read_kinds) != set(self.reads):
+            raise ValueError(
+                f"read_kinds keys {sorted(self.read_kinds)} do not match "
+                f"reads {sorted(self.reads)}; every stream a component "
+                "reads states its edge kind")
+        unknown_stream_out_kinds = sorted(
+            set(self.stream_out_kinds.values()) - EDGE_KIND_VOCABULARY)
+        if unknown_stream_out_kinds:
+            raise ValueError(
+                f"stream_out_kinds: unknown kind(s) "
+                f"{unknown_stream_out_kinds}; valid: "
+                f"{sorted(EDGE_KIND_VOCABULARY)}")
+        if set(self.stream_out_kinds) != set(self.stream_out):
+            raise ValueError(
+                f"stream_out_kinds keys {sorted(self.stream_out_kinds)} "
+                f"do not match stream_out {sorted(self.stream_out)}; every "
+                "stream a component publishes states its edge kind")
         self._check_node_contracts()
         self._check_outputs_exist()
         self._check_edge_kinds()
@@ -1647,7 +1840,11 @@ class BlockGraph(BaseModel):
             if out not in self.graph:
                 raise ValueError(f"Output {out!r} not found in graph nodes")
 
-    def _check_edge_kinds(self) -> None:
+    def _check_edge_kinds(
+        self,
+        custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
+        components: Optional[Dict[str, "BlockGraph"]] = None,
+    ) -> None:
         """Every edge's producer output kind equals the consumer's expectation
         at that input position."""
         # Edge-kind check (7.1): for every edge, the producer's declared
@@ -1655,30 +1852,95 @@ class BlockGraph(BaseModel):
         # position. Shape says how big a tensor is; kind says what it is —
         # a top-k index list is int32[B,Sq,K]-shaped like an activation,
         # and only the kind stops it being wired where an activation
-        # belongs. Component invocations are opaque here (their boundary
-        # op is not a primitive); they are checked inside their own
-        # BlockGraph when that component loads.
-        from backend.arch.ops import OP_REGISTRY as _OPS
-        for name, node in self.graph.items():
-            consumer_spec = _OPS.get(node.op)
-            if consumer_spec is None:
+        # belongs. A component's formals and primary output carry the same
+        # contract when the caller supplies its component table. A
+        # preserving view answers from the edge it re-indexes, exactly as
+        # the model-spine twin does.
+        components = components or {}
+
+        def declaration(op: str) -> Optional[Any]:
+            resolved = resolve_op_declaration(op, custom_ops)
+            return None if resolved is None else resolved.spec
+
+        def produced_kind(
+            name: str,
+            seen: Tuple[str, ...] = (),
+            port: str = "",
+        ) -> Optional[str]:
+            """The kind one of this node's output ports carries, following
+            a preserving view back to the edge that owns the answer."""
+            return self._node_output_kind(
+                name, custom_ops, components, port=port, node_seen=seen,
+                cycle_prefix="edge-kind cycle through graph nodes")
+
+        # A boundary kind is a declaration, but it is not free text: it must
+        # agree with the internal edge the secondary port hands to callers.
+        # Unresolved custom/component targets are checked once the enclosing
+        # spec supplies their tables; an unknown target is reported elsewhere.
+        for port, declared in (self.secondary_output_kinds or {}).items():
+            target = (self.secondary_outputs or {}).get(port)
+            if target is None:
                 continue
+            producer, producer_port = parse_input_ref(
+                target, self.graph, custom_ops, components)
+            if producer in self.graph:
+                inferred = produced_kind(producer, port=producer_port)
+            elif producer in self.inputs:
+                inferred = self.input_kind(self.inputs.index(producer))
+            else:
+                continue
+            if inferred is not None and inferred != declared:
+                raise ValueError(
+                    f"secondary output {port!r} declares kind {declared!r}, "
+                    f"but its target {target!r} carries {inferred!r}")
+
+        # A published stream's kind is the component boundary declaration.
+        # It is not inferred from the producing node: a cached node may be
+        # published through an identity read (`compress_read`) or a wrapper
+        # whose primitive has no reason to restate the cache fact. The model
+        # check compares this boundary declaration with the stack's stream
+        # declaration; the read half below compares it with the consuming op.
+
+        for name, node in self.graph.items():
+            consumer_component = components.get(node.op)
+            consumer_spec = declaration(node.op)
+            if consumer_component is None and consumer_spec is None:
+                continue
+            consumer_declaration = (
+                consumer_component if consumer_component is not None
+                else consumer_spec)
             for pos, src in enumerate(node.source_names):
-                parsed_node, _port = parse_input_ref(src, self.graph)
-                if parsed_node not in self.graph:
-                    continue        # unknown refs are reported above
-                producer_spec = _OPS.get(self.graph[parsed_node].op)
-                if producer_spec is None:
+                if is_preserving_view_source(consumer_declaration, pos):
+                    # The preserving-source declaration owns this exception;
+                    # the edge out of the view is checked against the next
+                    # consumer.
                     continue
-                p_kind = producer_spec.output_kind
-                c_kind = consumer_spec.input_kind(pos)
-                if p_kind != c_kind:
+                parsed_node, port = parse_input_ref(
+                    src, self.graph, custom_ops, components)
+                if parsed_node in self.graph:
+                    p_kind = produced_kind(parsed_node, port=port)
+                elif parsed_node in self.reads:
+                    p_kind = self.read_kinds.get(parsed_node)
+                elif parsed_node in self.inputs:
+                    p_kind = self.input_kind(self.inputs.index(parsed_node))
+                else:
+                    continue        # unknown refs are reported above
+                if p_kind is None:
+                    continue
+                if consumer_component is not None:
+                    c_kind = consumer_component.input_kind(pos)
+                else:
+                    c_kind = consumer_spec.input_kind(pos)
+                if c_kind is None:
+                    continue
+                if not edge_kinds_compatible(
+                        consumer_declaration, pos, p_kind, c_kind):
                     raise ValueError(
                         f"Edge {parsed_node!r} → {name!r}: kind mismatch "
                         f"({p_kind!r} feeds a slot expecting {c_kind!r}). "
-                        f"A {p_kind} edge is not an activation — rewire, "
-                        f"or declare the op's kinds if it genuinely "
-                        f"consumes one."
+                        f"An edge carrying {p_kind!r} cannot feed a slot "
+                        f"expecting {c_kind!r} — rewire, or declare the "
+                        f"op's kinds if it genuinely consumes one."
                     )
 
     def _check_node_weight_guards(self) -> None:

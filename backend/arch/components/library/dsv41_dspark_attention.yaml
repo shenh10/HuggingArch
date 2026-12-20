@@ -49,6 +49,7 @@
 role: attention
 description: "DSv4.1 DSpark MTP attention: actual draft rows over (sliding window of main-model latents ∪ at most one draft block), per-head sink, shared wkv/kv_norm applied to both streams, grouped o-LoRA."
 inputs: [x, main_x]
+input_kinds: [activation, activation]
 cache:
   family: SWA
   # `main_kv_concat` is the ring buffer of main-model latents (one slot per
@@ -58,7 +59,7 @@ cache:
   # step and live only inside the one `sparse_attn` call (`kv_live`, read and
   # not stored).
   entries:
-    - { node: main_kv_concat, kind: kv }
+    - { edge_kind: cache, node: main_kv_concat, kind: kv }
 graph:
   # ---- the shared wkv / kv_norm, applied to BOTH streams --------------------
   # `main_kv = self.kv_norm(self.wkv(main_x))` (source/model.py:1040) and

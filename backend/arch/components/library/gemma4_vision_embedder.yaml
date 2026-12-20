@@ -25,6 +25,7 @@
 # Required dims: d_patch_in, d_vis_model, n_vis_pos_per_axis, d_model.
 role: aux_block
 description: "Gemma-4 vision embedder: patch LN/dense/LN + factorized 2-D position table (add_pe) + norm + projection to text d_model. Singleton — bare HF paths (vision_embedder.*, embed_vision.*)."
+input_kinds: [activation]
 graph:
   vision_embedder.patch_ln1:         { op: layernorm, in: x, dim: d_patch_in, weight_axes: [{ replicated: true }] }
   vision_embedder.patch_dense:       { op: linear, in: vision_embedder.patch_ln1, dims: { in: d_patch_in, out: d_vis_proj, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_proj, fit: exact }, { replicated: true }] }

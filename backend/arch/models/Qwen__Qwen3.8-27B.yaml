@@ -98,7 +98,7 @@ model:
     inputs: [model.language_model.embed_merge]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # full_attention every 4th layer (config.text_config.full_attention_interval=4),
@@ -140,7 +140,7 @@ model:
     inputs: [model.language_model.norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - { name: mtp.pre_fc_norm_embedding, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [model.language_model.embed_tokens] }
       - { name: mtp.pre_fc_norm_hidden, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [model.language_model.norm] }

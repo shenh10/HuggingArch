@@ -73,7 +73,7 @@ def _minimal_spec(blocks: dict, *, extra_dims: dict | None = None,
         "name": "layers",
         "inputs": ["embed"],
         "repeat": "n_layers",
-        "streams": {"hidden": {"carries": True}},
+        "streams": {"hidden": {"edge_kind": "activation", "carries": True}},
     }
     if per_layer is not None:
         layer_entry["per_layer"] = per_layer
@@ -140,7 +140,7 @@ class TestGateG1CustomOpGhostDims(unittest.TestCase):
         raw = _minimal_spec(
             blocks={
                 "blk": {
-                    "graph": {
+                    "input_kinds": ["activation"], "graph": {
                         "proj": {
                             "op": "rel_contract",
                             "in": "x",
@@ -168,7 +168,7 @@ class TestGateG1CustomOpGhostDims(unittest.TestCase):
         raw = _minimal_spec(
             blocks={
                 "blk": {
-                    "graph": {
+                    "input_kinds": ["activation"], "graph": {
                         "proj": {
                             "op": "rel_contract",
                             "in": "x",
@@ -194,7 +194,7 @@ class TestGateG1CustomOpGhostDims(unittest.TestCase):
 
     def test_model_layer_ghost_dim_is_rejected(self):
         raw = _minimal_spec(
-            blocks={"blk": {"graph": {"id": {"op": "silu", "in": "x", "dim": "d_model"}}, "outputs": ["id"]}},
+            blocks={"blk": {"input_kinds": ["activation"], "graph": {"id": {"op": "silu", "in": "x", "dim": "d_model"}}, "outputs": ["id"]}},
             extra_dims={
                 "n_heads": "config.num_attention_heads",
                 "d_rel_logits": "config.d_rel",
@@ -220,7 +220,7 @@ class TestGateG1CustomOpGhostDims(unittest.TestCase):
             "custom_ops": self._CUSTOM_OP,
             "role": "attention",
             "inputs": ["x"],
-            "graph": {
+            "input_kinds": ["activation"], "graph": {
                 "proj": {
                     "op": "rel_contract",
                     "in": "x",
@@ -253,7 +253,7 @@ class TestGateG3DeadEndWeightedProjection(unittest.TestCase):
     def test_unwired_linear_projection_is_flagged(self):
         raw = _minimal_spec(blocks={
             "blk": {
-                "graph": {
+                "input_kinds": ["activation"], "graph": {
                     "main_proj": {
                         "op": "linear",
                         "in": "x",
@@ -286,7 +286,7 @@ class TestGateG3DeadEndWeightedProjection(unittest.TestCase):
         """
         raw = _minimal_spec(blocks={
             "blk": {
-                "graph": {
+                "input_kinds": ["activation"], "graph": {
                     "main_proj": {
                         "op": "linear",
                         "in": "x",
@@ -325,7 +325,7 @@ class TestGateG3DeadEndWeightedProjection(unittest.TestCase):
     def test_wired_projection_and_output_head_exempt_pass(self):
         raw = _minimal_spec(blocks={
             "blk": {
-                "graph": {
+                "input_kinds": ["activation"], "graph": {
                     "main_proj": {
                         "op": "linear",
                         "in": "x",
@@ -378,7 +378,7 @@ class TestSliceOffsetGateOwnership(unittest.TestCase):
             extra_dims={"d_ffn": "config.intermediate_size"},
             blocks={
                 "blk": {
-                    "graph": {
+                    "input_kinds": ["activation"], "graph": {
                         "fused": {
                             "op": "linear",
                             "in": "x",
@@ -442,7 +442,7 @@ class TestLibraryComponentsBI1(unittest.TestCase):
                 },
                 blocks={
                     "blk": {
-                        "graph": {
+                        "input_kinds": ["activation"], "graph": {
                             "gate": {"op": comp_name, "in": "x"},
                             "pass_x": {"op": "add", "in": ["x", "x"], "dim": "d_model"},
                         },
@@ -505,7 +505,7 @@ class TestLibraryComponentsBI1(unittest.TestCase):
                 },
                 blocks={
                     "blk": {
-                        "graph": {
+                        "input_kinds": ["activation"], "graph": {
                             "pe": {
                                 "op": "perception_encoder_block",
                                 "in": "x",
@@ -550,10 +550,11 @@ class TestLibraryComponentsBI1(unittest.TestCase):
             },
             blocks={
                 "blk_local": {
-                    "graph": {"attn": {"op": "inkling_local_attention", "in": "x"}},
+                    "input_kinds": ["activation"], "graph": {"attn": {"op": "inkling_local_attention", "in": "x"}},
                     "outputs": ["attn"],
                 },
                 "blk_global": {
+                    "input_kinds": ["activation"],
                     "graph": {"attn": {"op": "inkling_global_attention", "in": "x"}},
                     "outputs": ["attn"],
                 },

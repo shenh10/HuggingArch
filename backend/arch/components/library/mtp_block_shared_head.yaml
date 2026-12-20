@@ -20,6 +20,7 @@ role: aux_block
 description: "MTP head sharing the main backbone's embed + lm_head (no private copies). GLM-MoE-DSA."
 
 inputs: [x, inputs_embeds]
+input_kinds: [activation, activation]
 
 params:
   inner: { kind: component }

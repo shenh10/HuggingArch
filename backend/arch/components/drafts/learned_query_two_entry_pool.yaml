@@ -14,6 +14,7 @@
 role: hyper_connection
 description: "Two-entry learned-query softmax pool over an RMS-normalized block entry and final hidden state; the caller binds one query row per output stream."
 inputs: [block_entry, hidden, query]
+input_kinds: [activation, activation, activation]
 graph:
   block_row:    { op: broadcast, in: block_entry, axis: -2, dims: { width: "1" } }
   hidden_row:   { op: broadcast, in: hidden, axis: -2, dims: { width: "1" } }

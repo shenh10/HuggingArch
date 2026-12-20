@@ -11,6 +11,7 @@
 role: block
 description: "LongCat-Flash decoder layer: 2-iteration loop with MLA + dense SwiGLU per iteration, plus a parallel MoE shortcut branch."
 
+input_kinds: [activation]
 graph:
   # ---- Iteration 0 ----
   input_layernorm.0:          { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }

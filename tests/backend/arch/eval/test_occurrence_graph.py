@@ -56,12 +56,15 @@ def _recording():
             self.bound: Dict[int, List[Any]] = {}
             seen.append(self)
 
-    # Patched where the walk names it: `Deployment._walk` in `transforms`.
-    original = transforms_mod.Evaluator
+    # Patched where the walk names it: `Deployment._walk` in `transforms_deployment`.
+    from backend.arch.eval import transforms_deployment as deployment_mod
+    original = deployment_mod.Evaluator
+    deployment_mod.Evaluator = Recording
     transforms_mod.Evaluator = Recording
     try:
         yield seen
     finally:
+        deployment_mod.Evaluator = original
         transforms_mod.Evaluator = original
 
 

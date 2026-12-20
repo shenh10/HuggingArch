@@ -33,6 +33,7 @@
 
 role: aux_block
 description: "Step-5 Perception-Encoder ViT tower: patch conv + interpolated learned position grid + ln_pre + n_vis_layers LayerScale/2-D-RoPE blocks + two 3x3 stride-2 downsampler convs + projector to the text width. Singleton wrapper — flat HF tensor paths."
+input_kinds: [activation]
 graph:
   # `(hidden**-0.5) * randn(posemb_grid_size**2, hidden)` (:457-462): one row
   # per patch slot of the 728 view's 52x52 grid, bilinearly resampled for any

@@ -26,6 +26,7 @@
 
 role: ffn_moe
 description: "MoE with softmax top-k routing, packed fused expert projections + wide shared expert with a sigmoid scalar gate. Qwen3.5-MoE backbone."
+input_kinds: [activation]
 graph:
   # Routing: Qwen3_5MoeTopKRouter / Qwen3NextTopKRouter — linear → softmax
   # over the experts → top-k → renormalize the k weights (see

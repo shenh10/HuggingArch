@@ -30,6 +30,7 @@ role: ffn_moe
 description: "Routed expert bank of gated FFNs (gate_proj, up_proj, act, down_proj), every weight [n_expert_copies, out, in] over the [n_expert_copies, M, d_model] dispatch buffer. Qwen3-MoE, DeepSeek, Kimi, GLM, MiniMax experts."
 params:
   act: { kind: component, default: silu }
+input_kinds: [activation]
 graph:
   gate_proj: { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }
   up_proj:   { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }

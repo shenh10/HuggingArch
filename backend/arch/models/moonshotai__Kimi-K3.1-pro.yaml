@@ -148,6 +148,7 @@ view:
 #                        history is the one entry `x`.
 blocks:
   block_kda_dense_first:
+    input_kinds: [activation]
     graph:
       # Layer 0: `block_residual` is empty, so attention reads `x` directly;
       # the layer's self_attention_res_* weights are stored and never read.
@@ -169,6 +170,8 @@ blocks:
 
   block_kda_moe_start:
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -189,6 +192,8 @@ blocks:
 
   block_kda_moe:
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -207,6 +212,8 @@ blocks:
   # Gated DSA layer: K3's block_mla_moe with the attention swapped.
   block_dsa_moe:
     reads: [block_residual]
+    read_kinds: { block_residual: activation }
+    input_kinds: [activation]
     graph:
       self_attention_res_norm.weight:   { op: parameter_vector, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attention_res_proj.weight:   { op: parameter_tensor, shape: ["1", d_model], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -249,7 +256,7 @@ model:
   - name: language_model.model.layers
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       # The AttnRes history: the entry of layers 0, Kar, 2·Kar, …. The append
       # is the block write of the pre-attention combine — vllm/models/kimi_k3/
       # nvidia/model.py:934 `self.is_block_write_layer = layer_idx %
@@ -261,6 +268,7 @@ model:
       # recorded forward source for this checkpoint (configuration_kimi_k3.py),
       # whose field sets the cadence; vLLM is the implementation evidence.
       block_residual:
+        edge_kind: activation
         from: hidden
         before: { every: Kar }
         read: all

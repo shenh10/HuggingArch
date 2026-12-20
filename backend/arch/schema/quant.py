@@ -500,7 +500,7 @@ class QuantContext(BaseModel):
         scheme registry to validate.
         """
         methods = {e.method for e in self.per_role.values()
-                   if e.method != _QUANT_METHOD_NONE}
+                   if e.method and e.method != _QUANT_METHOD_NONE}
         methods |= {e.method for e in self.overrides
                     if e.method and e.method != _QUANT_METHOD_NONE}
         return methods

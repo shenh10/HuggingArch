@@ -341,7 +341,7 @@ model:
         segment: temporal_patch
         source_anchor: "transformers 5.17 glm5_next/image_processing_glm5_next.py:59-121 smart_resize to a multiple of factor = patch_size * merge_size * patch_expand_factor (:250, patch_expand_factor 1 :135-140); :185-215 patchify, block-major (:205); modeling_glm5_next.py:1840 cu_seqlens one segment per temporal patch"
       - { name: model.visual.patch_embed.proj, inputs: [model.visual.patchify], op: linear, dims: { in: "n_vis_channels * s_patch_temporal * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
-      - { name: model.visual.blocks, template: vit_qknorm_clamped_swiglu_block, repeat: n_vis_layers, inputs: [model.visual.patch_embed.proj], streams: { hidden: { carries: true } } }
+      - { name: model.visual.blocks, template: vit_qknorm_clamped_swiglu_block, repeat: n_vis_layers, inputs: [model.visual.patch_embed.proj], streams: { hidden: { edge_kind: activation, carries: true } } }
       # Glm5NextRMSNorm(hidden_size) — weight only, no bias (:1816).
       - { name: model.visual.post_layernorm, op: rmsnorm, dim: d_vis_model, weight_axes: [{ replicated: true }], inputs: [model.visual.blocks] }
       # :1855-1859 — the token axis is folded into (merge, merge) 2x2 blocks,
@@ -391,7 +391,7 @@ model:
   - name: model.language_model.layers
     repeat: n_layers
     inputs: [hc_expand]
-    streams: { hidden: { carries: true } }
+    streams: { hidden: { edge_kind: activation, carries: true } }
     # Three block kinds from two config axes, both read from the config so no
     # layer index is typed here:
     #   attention: config.text_config.layer_types — 34 `linear_attention` (KDA)
@@ -439,7 +439,7 @@ model:
     checkpoint: { prefix: model.language_model.layers, index: { after: backbone } }
     inputs: [model.language_model.norm]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: { hidden: { edge_kind: activation, carries: true } }
     layers:
       - name: mtp
         template: mtp_block_shared_head

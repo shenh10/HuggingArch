@@ -17,7 +17,7 @@ remains supported for compatibility.
 Spec-gen chains propose→review in the same job (`chain.run_propose_review`)
 when the agent writes a gap.json. Ready envelopes continue spec-gen with
 `HA_PENDING_OP_PATCH` in the agent subprocess only. The generation record
-stores the proposal package (not spliced `ops_registry.py`); opening the PR
+stores the proposal package (not spliced `ops_declarations.py`); opening the PR
 splices into canonical files. New dim symbols are in-scope when
 the proposal's `dims.yaml` fragment declares them. The generate job never
 opens a PR and never writes the serving checkout.

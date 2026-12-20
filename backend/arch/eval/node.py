@@ -66,6 +66,9 @@ class InputRef(Protocol):
     #: the scope formal a read across a layer seam enters through ("" for
     #: any other read): the edge drawn for it is that formal's
     crosses: str
+    #: the authored spelling the reader's declaration used; a rewrite may
+    #: replace `src`, but not silently re-spell this edge
+    raw: str
 
 
 @runtime_checkable

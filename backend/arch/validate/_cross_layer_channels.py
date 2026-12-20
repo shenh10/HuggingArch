@@ -231,7 +231,7 @@ def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
     # declaration, not by a component, and who reads it is
     # `Program.stream_pairings`' to pair; only its anchor is checked here.
     # Which layer a reader reads is its `reads_from`, resolved where the IR
-    # is built (`spec_tree.build._StreamTable`).
+    # is built (`spec_tree.stream_table._StreamTable`).
     #
     # Whether a stack wires a writer and a reader is a question about the
     # stack's declarations: the components it binds, in every assignment

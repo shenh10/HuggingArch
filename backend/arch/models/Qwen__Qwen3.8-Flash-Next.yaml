@@ -171,7 +171,7 @@ model:
   - name: model.language_model.layers
     repeat: n_layers
     inputs: [hc_expand, input_ids]
-    streams: { hidden: { carries: true } }
+    streams: { hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         # A layer's attention kind (layer_types, :1261) and its PLE n-gram bank
@@ -253,7 +253,7 @@ model:
       # HC block, Qwen4ExpDecoderLayer(layer_type="qwen_sparse_attention")
       # (mtp.py:210-217), bound to the backbone's own template; weight identity
       # keys on stack + template + path.
-      - { name: mtp.layers, template: qwen_hc_full_block, in: [mtp.fuse, input_ids], repeat: n_mtp_layers, streams: { hidden: { carries: true } } }
+      - { name: mtp.layers, template: qwen_hc_full_block, in: [mtp.fuse, input_ids], repeat: n_mtp_layers, streams: { hidden: { edge_kind: activation, carries: true } } }
       # --- MTP exit: the final mixer, GatedResidual(use_combine=False) with
       # hc_per_branch_norm (mtp.py:230-243), the same module as the backbone's
       # exit mixer, then the target's lm_head (mtp.py:425-428) ---

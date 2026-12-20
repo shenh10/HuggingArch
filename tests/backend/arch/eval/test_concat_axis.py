@@ -39,6 +39,7 @@ dims:
   d_model: config.hidden_size
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       first: {{ op: slice, in: x, axis: 1, dims: {{ in: s_ctx, out: "1" }} }}
       cat: {{ op: concat, in: [first, x, first], axis: {axis} }}

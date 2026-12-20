@@ -362,6 +362,11 @@ PRICES_ONLY = {
     "not that the launch is there": (
         "comm_latency_us", "launch_floor_us",
     ),
+    "communication-overlap scheduling over already-built launches: changes "
+    "how compute and collective times hide behind one another on the "
+    "critical path, not which launches exist or their shapes": (
+        "overlap_mode", "overlap_features",
+    ),
     "a deployment choice that reaches only the kernel IDENTITY a row is "
     "looked up by (`kernel_dispatches`' `when: kv_block_size`), which is a "
     "measured fact; the launches and their shapes are the same": (

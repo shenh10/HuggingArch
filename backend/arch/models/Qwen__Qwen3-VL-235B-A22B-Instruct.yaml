@@ -107,8 +107,8 @@ model:
         repeat: n_vis_layers
         inputs: [visual.pos_add]
         streams:
-          hidden: { carries: true }
-          deepstack: { from: hidden, after: config.vision_config.deepstack_visual_indexes,
+          hidden: { edge_kind: activation, carries: true }
+          deepstack: { edge_kind: activation, from: hidden, after: config.vision_config.deepstack_visual_indexes,
                        index: block, src: "if layer_num in self.deepstack_visual_indexes:" }
       - {name: visual.merger.norm, op: layernorm, dim: d_vis_model,
          inputs: [visual.blocks], weight_axes: [{replicated: true}]}
@@ -134,7 +134,7 @@ model:
         checkpoint: {prefix: model.visual.deepstack_merger_list, index: local}
         inputs: [deepstack]
         streams:
-          deepstack_feat: { from: out, after: every, index: block,
+          deepstack_feat: { edge_kind: activation, from: out, after: every, index: block,
                             src: "deepstack_feature_lists.append(deepstack_feature)" }
   # The videos, through the same tower with the same weights in a call of
   # their own (vLLM v0.30.0 qwen3_vl.py:2903-2918), one attention segment per
@@ -157,13 +157,13 @@ model:
     repeat: n_layers
     inputs: [language_model.embed_merge]
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       # DeepStack adds onto the image's own prompt positions (the same
       # `is_multimodal` mask), defining none.
-      deepstack_feat: { read: each,
+      deepstack_feat: { edge_kind: activation, read: each,
                         prompt_slots: {domain: pixel_values, defines: false,
                                        source_anchor: "vLLM qwen3_vl.py:2863-2902 _compute_deepstack_embeds on the is_multimodal positions; qwen3_vl.py:1675-1681 added in the first decoder layers"} }
-      deepstack_feat_video: { read: each,
+      deepstack_feat_video: { edge_kind: activation, read: each,
                               prompt_slots: {domain: pixel_values_videos, defines: false,
                                              source_anchor: "vLLM v0.30.0 qwen3_vl.py:2922-2961 _compute_deepstack_embeds splits every multimodal embedding, the videos' included, onto their is_multimodal positions"} }
     per_layer:

@@ -5,6 +5,7 @@ import { setPrecisionQuery } from "../precision";
 import { textHtml, type BlockEdge, type BlockNode } from "./BlockDag";
 import { GraphShell } from "./Structure";
 import type { Estimate } from "./ResultSummary";
+import type { ServingGraph, Stage } from "../wire";
 
 // The inference page's serving graph (comm injected, kernels fused), drawn by
 // the same renderer as the Inspector: the backend sends the real edges at every
@@ -17,8 +18,8 @@ export type GraphResp = {
   framework_audited_at?: string;
   phase?: string;
   parallel?: Partial<Parallel>;
-  stage?: { rank?: number; pp?: number; layers?: number[] };
-  graph?: { nodes?: BlockNode[]; edges?: BlockEdge[] };
+  stage?: Stage | null;
+  graph?: ServingGraph;
 };
 
 /** The fused compound a per-op row priced — its children are the pre-fusion
@@ -90,7 +91,14 @@ export function compactFusedSubgraph(
     const key = `${src}->${dst}`;
     if (seen.has(key) || src === dst) return;
     seen.add(key);
-    edges.push({ src, dst, tensor: extra?.tensor, shape: extra?.shape, port_label: extra?.port_label, kind: extra?.kind });
+    edges.push({
+      src,
+      dst,
+      tensor: extra?.tensor,
+      shape: extra?.shape,
+      port_label: extra?.port_label,
+      kind: extra?.kind,
+    });
   };
 
   for (const e of compound.child_edges || []) {

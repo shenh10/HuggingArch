@@ -9,6 +9,7 @@
 
 role: ffn_dense
 description: "Plain 2-linear GELU FFN (no gating). OPT, GPT-2 era."
+input_kinds: [activation]
 graph:
   up_proj:   { op: linear, in: x, dims: { in: d_model, out: d_ffn, bias: Fb }, weight_axes: [{ placement_by_symbol: { d_ffn: { world: dense_ffn, parts: d_ffn, fit: exact }, d_vis_ffn: { world: dense_ffn, parts: d_ffn, fit: exact }, d_audio_ffn: { replicated: true } } }, { replicated: true }] }
   gelu:      { op: gelu, in: up_proj, dim: d_ffn }

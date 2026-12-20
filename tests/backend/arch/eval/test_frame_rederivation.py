@@ -49,6 +49,7 @@ CONFIG = {
 PRIMITIVE_REBINDS = """\
 role: ffn_moe
 description: "Synthetic: moe_ffn whose permute rebinds n_experts in its own dims."
+input_kinds: [activation]
 graph:
   gate:          { op: router_softmax_topk, in: x }
   permute:       { op: permute, in: [x, gate], dims: { n_experts: n_draft_experts } }
@@ -79,24 +80,28 @@ dim_symbols:
 blocks:
   call_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: moe_ffn, in: x, dims: { n_experts: n_draft_experts, d_ffn_expert: d_draft_ffn } }
       o: { op: add, in: [x, ffn], dim: d_model }
     outputs: [o]
   identity_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: moe_ffn, in: x, dims: { n_experts: n_experts } }
       o: { op: add, in: [x, ffn], dim: d_model }
     outputs: [o]
   plain_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: moe_ffn, in: x }
       o: { op: add, in: [x, ffn], dim: d_model }
     outputs: [o]
   prim_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: frames_toy_primitive_rebinds, in: x }
       o: { op: add, in: [x, ffn], dim: d_model }
@@ -108,15 +113,15 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: call_layers, repeat: "1", template: call_blk, inputs: [embed_tokens],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: prim_layers, repeat: "1", template: prim_blk, inputs: [call_layers],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: identity_layers, repeat: "1", template: identity_blk, inputs: [prim_layers],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - name: assigned_layers
     inputs: [identity_layers]
     repeat: "2"
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: a, rest: true }

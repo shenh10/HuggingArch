@@ -228,7 +228,7 @@ def _bundle_files(model_id: str, spec_yaml: str,
     """repo-relative path → file text. spec + drafts + snapshot + op proposal.
 
     Proposal packages stay as incremental files under ops_proposals/. Splice
-    into ops_registry.py / dims.yaml happens here, at Open PR, not in
+    into ops_declarations.py / dims.yaml happens here, at Open PR, not in
     the generate job. So does the promotion of the spec's own `dim_symbols`
     into `registry` (main's dims.yaml): the library model binds rows of
     dims.yaml and declares none of its own.

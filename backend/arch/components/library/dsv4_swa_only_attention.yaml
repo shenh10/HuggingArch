@@ -22,7 +22,8 @@ description: "DSv4-family attention without compressor (compress_ratio=0): pure 
 cache:
   family: SWA
   entries:
-    - { node: kv_concat, kind: kv }
+    - { edge_kind: cache, node: kv_concat, kind: kv }
+input_kinds: [activation]
 graph:
   wq_a:          { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_norm:        { op: rmsnorm, in: wq_a, dim: d_q_lora, weight_axes: [{ replicated: true }] }

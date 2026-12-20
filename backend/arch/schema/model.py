@@ -8,10 +8,11 @@ from typing import (Any, Callable, Dict, List, Literal, Optional,
                     Tuple, Union)
 
 from pydantic import (BaseModel, ConfigDict, Field, field_validator,
-                      model_validator)
+                      model_serializer, model_validator)
 
 import backend.arch.dims as dim_registry
 import backend.arch.roles as roles
+from backend.arch.ops_base import EDGE_KIND_VOCABULARY
 
 from .weights import (StoredSplitSpec, StoredWithoutGraphReaderSpec, WeightAxisSpec,
                       ExpertWeight, check_stored_axes, check_stored_split)
@@ -825,6 +826,21 @@ class ModelInputSpec(BaseModel):
                 f"workload's")
         return self
 
+    @property
+    def edge_kind(self) -> str:
+        """What flows on an edge from this input into the graph.
+
+        Text token ids and an audio input whose frames are codebook ids are
+        `tokens`; an image, video, or width-carrying audio feature is an
+        activation to its encoder. `kind` remains the modality question;
+        this is the dataflow question an edge-kind check asks.
+        """
+        if self.kind == "tokens":
+            return "tokens"
+        if self.kind == "audio" and self.width is None:
+            return "tokens"
+        return "activation"
+
 
 class PromptSlots(BaseModel):
     """Which prompt positions an edge from an encoder into the language model
@@ -982,6 +998,10 @@ class StreamSpec(BaseModel):
                of the `concat`.
       seed   — an inner stream's value before the first layer writes it:
                the name of an earlier `op:` layer, as `inputs:` names one.
+      edge_kind — what the stream's edge carries: activation, tokens,
+                  state, mask, or cache. It is the stream-side twin of an
+                  op's `output_kind`; the component interfaces and the
+                  model stack must answer with the same kind.
       shape  — optional publish-gate of an inner stream vs the `stream_out`
                producer node's evaluated shape, e.g.
                `[B, s_query, n_topk_keys]`. Resolved per assignment
@@ -996,33 +1016,60 @@ class StreamSpec(BaseModel):
     # `from` is a Python keyword; the field keeps its YAML name in a dump.
     model_config = ConfigDict(extra="forbid", serialize_by_alias=True)
 
-    # Left out of the dump while unset, so a stream dumps as it did before
-    # the field existed.
-    carries: bool = Field(default=False, exclude_if=lambda v: not v)
-    restart_each_pass: bool = Field(
-        default=False, exclude_if=lambda v: not v)
+    #: What flows on the stream. A stream is topology plus an edge kind;
+    #: neither may silently imply the other.
+    edge_kind: str
+
+    # These fields are omitted by the serializer below while unset, so a
+    # stream dumps as it did before each field existed.
+    carries: bool = Field(default=False)
+    restart_each_pass: bool = Field(default=False)
     from_: Optional[str] = Field(default=None, alias="from",
-                                 exclude_if=lambda v: v is None)
+    )
     after: Optional[Union[List[Union[int, str]], str, Dict[str, Any]]] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
     before: Optional[Union[List[Union[int, str]], str, Dict[str, Any]]] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
     index: Optional[Literal["block", "hidden_states"]] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
     read: Optional[Literal["each", "all", "concat"]] = Field(
-        default=None, exclude_if=lambda v: v is None)
-    axis: Optional[int] = Field(default=None, exclude_if=lambda v: v is None)
+        default=None)
+    axis: Optional[int] = Field(default=None)
     order: Optional[Literal["declared"]] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
     slice: Optional[StreamSlice] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
     shape: Optional[List[str]] = None
-    seed: Optional[str] = Field(default=None, exclude_if=lambda v: v is None)
+    seed: Optional[str] = Field(default=None)
     src: str = ""
     #: On a `read:` entry whose stream an encoder group appends: the prompt
     #: positions its elements land on (`PromptSlots`).
     prompt_slots: Optional[PromptSlots] = Field(
-        default=None, exclude_if=lambda v: v is None)
+        default=None)
+
+    @model_serializer(mode="wrap")
+    def _omit_unset_fields(self, handler):
+        data = handler(self)
+        if not isinstance(data, dict):
+            return data
+
+        # Pydantic's wrap serializer reports field names even when the model
+        # is configured to serialize by alias. Normalize that here, and use
+        # the validated field set so an explicit `false` survives a dump while
+        # an unset default does not.
+        serialized = {}
+        set_fields = self.model_fields_set
+        for key, value in data.items():
+            field_name = "from_" if key == "from" else key
+            field = self.model_fields.get(field_name)
+            if field is None:
+                serialized[key] = value
+                continue
+            if field_name not in set_fields and not field.is_required():
+                continue
+            output_key = field.serialization_alias or field.alias or field_name
+            serialized[output_key] = value
+        return serialized
 
     @field_validator("shape")
     @classmethod
@@ -1033,6 +1080,16 @@ class StreamSpec(BaseModel):
             return value
         if not value or any(not str(axis).strip() for axis in value):
             raise ValueError("stream `shape` must contain non-empty axis expressions")
+        return value
+
+    @field_validator("edge_kind")
+    @classmethod
+    def _known_edge_kind(cls, value: str) -> str:
+        if value not in EDGE_KIND_VOCABULARY:
+            raise ValueError(
+                f"stream `edge_kind: {value!r}` is not one of "
+                f"{sorted(EDGE_KIND_VOCABULARY)}. Declare what the stream "
+                "carries, not only its topology.")
         return value
 
     @field_validator("after", "before")
@@ -1720,7 +1777,7 @@ class ModelLayer(BaseModel):
 
         form = selected[0]
         contextual = {
-            "boundary_role", "dims", "dim", "axis", "shape",
+            "role", "boundary_role", "dims", "dim", "axis", "shape",
             "weight_axes", "expert_weight", "stored_axes", "stored_split",
             "stored_without_graph_reader", "host_offload", "params",
             "tied_weight", "layers", "aux_kind", "checkpoint", "quant_metadata", "streams",
@@ -1728,7 +1785,7 @@ class ModelLayer(BaseModel):
         }
         allowed = {
             "op": {
-                "boundary_role", "dims", "dim", "axis", "shape",
+                "role", "boundary_role", "dims", "dim", "axis", "shape",
                 "weight_axes", "expert_weight", "stored_axes", "stored_split",
                 "stored_without_graph_reader", "host_offload", "tied_weight",
                 "quant_metadata", "checkpoint",

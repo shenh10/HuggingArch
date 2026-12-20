@@ -28,7 +28,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.program import Program
 from tests.snapshots import shared_loader
-from backend.arch.spec_tree import SpecIRNode
+from backend.arch.spec_tree import SpecIRNode, SpecIRTree
+from backend.arch.spec_tree.finalization import RawSpecIRTree
 
 pytestmark = pytest.mark.regression  # walks every snapshot
 
@@ -121,11 +122,17 @@ class TestProgramStructure(unittest.TestCase):
             uid=1,
         )
         resolved = SimpleNamespace(
-            spec=SimpleNamespace(custom_ops={}),
+            spec=SimpleNamespace(
+                custom_ops={}, model=[],
+                stream_names=lambda: SimpleNamespace(produced=set()),
+            ),
+            site=None,
         )
+        ir = RawSpecIRTree(
+            SpecIRTree(top_level=[outer]), resolved).finalize()
         program = Program(
             resolved=resolved,
-            ir=SimpleNamespace(),
+            ir=ir,
         )
 
         self.assertEqual(program.output_leaf(outer), (dotted, "out"))

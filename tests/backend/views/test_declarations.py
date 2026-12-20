@@ -21,7 +21,7 @@ from backend.rendering._compute_graph import serialize_post_tree
 from backend.rendering.kv_marks import KVMarks
 from backend.inference import declaration_groups
 from backend.inference.declaration_groups import declaration_terms
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.views import declarations
 from tests.backend.arch.test_prefix_streams import _resolved
 from tests.snapshots import resolve_snapshot, snapshot_config

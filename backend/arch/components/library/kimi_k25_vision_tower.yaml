@@ -21,6 +21,7 @@
 role: aux_block
 description: "Kimi-K2.5 MoonViT vision tower + PatchMerger projector. Singleton wrapper — emits flat HF tensor paths (vision_tower.*, mm_projector.*)."
 
+input_kinds: [activation]
 graph:
   vision_tower.patch_embed.proj:             { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   vision_tower.patch_embed.pos_emb.weight:          { op: parameter_tensor, shape: ["PeH * PeW", d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }] }

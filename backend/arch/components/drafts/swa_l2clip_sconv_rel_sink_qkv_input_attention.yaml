@@ -33,9 +33,10 @@ attn_variant: hybrid_sliding
 cache:
   family: SWA
   entries:
-    - { node: k_clip, kind: kv }
-    - { node: v_norm, kind: kv }
+    - { edge_kind: cache, node: k_clip, kind: kv }
+    - { edge_kind: cache, node: v_norm, kind: kv }
 inputs: [xq, xk, xv]
+input_kinds: [activation, activation, activation]
 graph:
   wq_du:           { op: linear, in: xq, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   q_view:          { op: view_split, in: wq_du, axis: -1, dims: { in: "n_heads * d_head", n_heads: n_heads, d_head: d_head } }

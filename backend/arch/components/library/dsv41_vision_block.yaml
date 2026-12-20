@@ -33,6 +33,7 @@
 
 role: block
 description: "DSv4.1 DeepSeek-ViT encoder layer: pre-RMSNorm, BIASED fused QKV + biased wo, 2-D half-split RoPE on q/k, non-causal SDPA, bias-free fused-gate SwiGLU MLP."
+input_kinds: [activation]
 graph:
   norm1:         { op: rmsnorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   # `self.wqkv(x).chunk(3, dim=-1)` then `.view(n, n_heads, head_dim)` each.

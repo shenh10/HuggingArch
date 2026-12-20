@@ -105,11 +105,13 @@ dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size, n_shared_experts: "0" }}
 blocks:
   inner:
+    input_kinds: [activation]
     graph:
       w: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }},
            weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
     outputs: [w]
   prod:
+    input_kinds: [activation]
     graph:
       body: {{ op: inner, in: x, {keyword}: "{count}"{active} }}
     outputs: [body]
@@ -120,7 +122,7 @@ model:
       boundary_role: input_embedding,
       dims: {{ n_vocab: n_vocab, d_model: d_model }} }}
   - {{ name: layers, inputs: [embed], repeat: n_layers, template: prod,
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: n_vocab }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

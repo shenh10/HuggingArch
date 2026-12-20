@@ -323,6 +323,25 @@ class TestAPointKeepsItsOwnReadings(unittest.TestCase):
         self.assertEqual(Point({"B": 2}).read(BATCH * 3), 6)
         self.assertIsNot(analysis.at(Point({"B": 1})), analysis.at(one))
 
+    def test_a_point_does_not_share_caches_across_structure_boundaries(self):
+        """The same object can be structure in one reading and a record in
+        another. Those readings have different rules, so their copies cannot
+        come from one `_PointReading` cache."""
+        from dataclasses import dataclass
+        from backend.arch.eval.analysis import Point
+
+        @dataclass
+        class Tree:
+            law: object
+
+        point = Point({"B": 2})
+        tree = Tree(BATCH * 3)
+        self.assertIs(point.read(tree, structure=(Tree,)), tree)
+
+        read = point.read(tree)
+        self.assertIsNot(read, tree)
+        self.assertEqual(read.law, 6)
+
 
 class TestAPointIsInTheCountsDomain(unittest.TestCase):
     """The walk's laws hold where its counts are declared: the batch and the

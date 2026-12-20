@@ -167,7 +167,7 @@ def assert_kda_a_log_per_head_contract(
     assert exp_a.dim == n_heads
     assert exp_a.inputs_obj[0].src.uid == a_log_heads.uid
     assert _int_shape(shapes[exp_a.uid].out) == (n_heads,)
-    assert int(value_of(costs[exp_a.uid].flops)) == 2 * n_heads
+    assert int(value_of(costs[exp_a.uid].flops)) == n_heads
 
     if bounded:
         assert "neg_exp_A" not in by_name
@@ -275,6 +275,7 @@ def _write_counterfactual_overlay(
         "blocks": {
             "kda_layer": {
                 "inputs": ["x"],
+                "input_kinds": ["activation"],
                 "graph": {
                     "self_attn": {"op": draft_name, "in": "x"},
                 },

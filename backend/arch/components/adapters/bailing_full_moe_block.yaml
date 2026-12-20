@@ -12,6 +12,7 @@
 role: block
 description: "Bailing-MoE V2.5 full-attention layer: pre-norm + mla_attention_dense + moe_ffn_gate_expert_bias, naming its attention `attention` as the checkpoint does."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

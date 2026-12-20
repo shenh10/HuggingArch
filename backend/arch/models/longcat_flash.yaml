@@ -53,7 +53,7 @@ checkpoint: { root: model }
 
 model:
   - { name: embed_tokens, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
-  - { name: layers, template: longcat_block, repeat: n_layers, inputs: [embed_tokens], streams: { hidden: { carries: true } }}
+  - { name: layers, template: longcat_block, repeat: n_layers, inputs: [embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
   - { name: norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [layers]}
   - { name: lm_head, op: linear, checkpoint: { path: lm_head }, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] , inputs: [norm]}
   # Speculative MTP head: its own embedding table (enorm reads it; vLLM
@@ -72,7 +72,7 @@ model:
     inputs: [norm]
     layers:
       - { name: mtp.embed_tokens, inputs: [input_ids], op: embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
-      - { name: mtp.layers, template: longcat_mtp_block, repeat: n_mtp_layers, inputs: [norm, mtp.embed_tokens], streams: { hidden: { carries: true } }}
+      - { name: mtp.layers, template: longcat_mtp_block, repeat: n_mtp_layers, inputs: [norm, mtp.embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
       - { name: mtp.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [mtp.layers]}
       # MTP logits use the main lm_head; the checkpoint has no MTP head (vLLM longcat_flash_mtp.py compute_logits).
       - { name: mtp_logits, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: lm_head } , inputs: [mtp.norm]}

@@ -18,6 +18,7 @@
 role: hyper_connection
 description: "Reduce [B,s_ctx,n_hidden_copies,d_model] over the n_hidden_copies axis using per-token [B,s_ctx,n_hidden_copies] weights → [B,s_ctx,d_model]. Used by HC pre-block and HC head."
 inputs: [x_hc, w]
+input_kinds: [activation, activation]
 graph:
   w_expanded: { op: broadcast, in: w, axis: -1, dims: { width: d_model } }       # [B,s_ctx,n_hidden_copies] → [B,s_ctx,n_hidden_copies,d_model]
   weighted:   { op: mul, in: [x_hc, w_expanded], dim: d_model }              # [B,s_ctx,n_hidden_copies,d_model]

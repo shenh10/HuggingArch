@@ -60,6 +60,7 @@ dims:
 {"quant_context:" + chr(10) + quant if quant else ""}
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [n]
@@ -70,7 +71,7 @@ model:
       dims: {{ n_vocab: n_vocab, d_model: d_model }},
       weight_axes: [{{ world: attention, parts: n_vocab, fit: pad }}, {{ replicated: true }}] }}
   - {{ name: layers, template: blk, repeat: "1", inputs: [table],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [layers], weight_axes: [{{ replicated: true }}] }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [norm],
       dims: {{ in: d_model, out: n_vocab }},

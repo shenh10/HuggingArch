@@ -26,7 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from backend.api import app
-from backend.rendering import _operands as operands
+from backend import operands
 
 # -- the endpoint's answer, once per distinct request ----------------------
 #
@@ -509,7 +509,7 @@ class TestComputeGraphEndpoint(unittest.TestCase):
 
     def test_view_absorption_keeps_the_port_an_operand_reads(self):
         # An operand names the producer and which of its outputs it reads
-        # (`rendering._operands`). When `_absorb_view_ops` rewrites a host
+        # (`backend.operands`). When `_absorb_view_ops` rewrites a host
         # to read the absorbed views' own producers, it moves the operands,
         # so the port rides along. It used to rebuild two parallel arrays,
         # and the port on the absorbed view's source — e.g.
@@ -558,8 +558,8 @@ class TestComputeGraphEndpoint(unittest.TestCase):
     def test_an_operand_says_what_its_reader_declared_for_that_slot(self):
         """Second route onto the stamp: take the drawn operands and ask the
         registry what the node's op declares at that position. The parts
-        (q / k / select / routing …) and the kinds (a `mask` operand is
-        metadata about a tensor, not the tensor) must be the declaration's,
+        (q / k / select / routing …), the edge kinds, and the usages
+        (value / shape) must be the declaration's,
         since the renderer is only projecting it. A node that absorbed
         something is excluded: its operands' answers come from the
         absorption rule, which is what `test_compute_graph_absorption.py`
@@ -569,17 +569,19 @@ class TestComputeGraphEndpoint(unittest.TestCase):
 
         data = self._graph(model_id="deepseek-ai/DeepSeek-V3",
                            tp_attention=8, tp_dense_ffn=8).json()
-        checked = {"role": 0, "kind": 0}
+        checked = {"role": 0, "kind": 0, "usage": 0}
         for n in self._all_nodes(data):
             spec = OP_REGISTRY.get(n["op"])
             if spec is None or n.get("children"):
                 continue
             for operand in operands.of(n):
                 at = operand["position"]
-                for field, declared in (
-                        ("role", spec.input_roles), ("kind", spec.input_kinds)):
+                for field, declared, default in (
+                        ("role", spec.input_roles, None),
+                        ("kind", spec.input_kinds, "activation"),
+                        ("usage", spec.input_usages, "value")):
                     says = declared[at] if at < len(declared) else None
-                    says = None if says in (None, "activation") else says
+                    says = None if says in (None, default) else says
                     self.assertEqual(
                         operand.get(field), says,
                         f"{n['id']}: operand {at} {field} is "
@@ -589,6 +591,50 @@ class TestComputeGraphEndpoint(unittest.TestCase):
         # keys and values against a query, and its router gathers by a mask.
         self.assertGreater(checked["role"], 0, "no operand played a declared part")
         self.assertGreater(checked["kind"], 0, "no operand carried a declared kind")
+
+    def test_a_custom_op_operand_says_its_usage(self):
+        """A spec-scoped custom op's operands carry its declared usages.
+
+        The registry route above covers only primitives; a custom
+        unpad-like op owes the same value / shape answer to the renderer,
+        because view absorption asks the operand which tensor it reads."""
+        from backend.arch.spec_tree import iter_tree
+        from backend.rendering._consts import STYLE_BY_OP, STYLE_BY_ROLE
+        from backend.rendering._node_build import NodeBuilder
+        from tests.snapshots import resolve_snapshot
+
+        resolved = resolve_snapshot("openai/gpt-oss-20b")
+        declared = resolved.spec.custom_ops["mxfp4_fused_linear"]
+        counterfactual = declared.model_copy(update={
+            "input_usages": ("value", "shape"),
+            "input_kinds": ("tokens", "activation"),
+            "output_kind": "mask",
+        })
+        resolved.spec.custom_ops["mxfp4_fused_linear"] = counterfactual
+        try:
+            tree = iter_tree(resolved)
+
+            def walk(nodes):
+                for node in nodes:
+                    yield node
+                    yield from walk(node.children or [])
+
+            node = next(
+                ir
+                for _meta, roots in tree.blocks
+                for ir in walk(roots)
+                if ir.op == "mxfp4_fused_linear")
+            drawn = NodeBuilder(
+                resolved, STYLE_BY_OP, STYLE_BY_ROLE).build_roots([node])[0]
+            read = operands.of(drawn)
+            self.assertEqual(len(read), 2)
+            self.assertNotIn("usage", read[0])
+            self.assertEqual(read[1].get("usage"), "shape")
+            self.assertEqual(read[0].get("kind"), "tokens")
+            self.assertNotIn("kind", read[1])
+            self.assertEqual(drawn.get("output_kind"), "mask")
+        finally:
+            resolved.spec.custom_ops["mxfp4_fused_linear"] = declared
 
     def test_broadcast_absorbed_into_concat(self):
         # DSv3 MLA: the k_pe head-broadcast (GQA-MQA KV expansion) is

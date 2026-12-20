@@ -162,6 +162,7 @@ view:
 blocks:
   dfly_correction_step:
     inputs: [hidden_row, previous_id]
+    input_kinds: [activation, tokens]
     # HYV4DFlyHiddenCorrection (vLLM dfly.py:111-147), followed by the shared
     # target lm_head and the typed sampler boundary (dfly_speculator.py:93-97).
     # The template is ONE stored body; `step_loop` supplies the runtime K.
@@ -309,17 +310,20 @@ model:
     # compute the top-K; "shared" layers reuse the nearest earlier full
     # layer's selection (prev_topk_indices threading, :1285-1295).
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       dsa_topk:
+        edge_kind: mask
         shape: [B, s_query, n_topk_keys]
         src: "HYV4VLTextModel.forward threads `prev_topk_indices` across layers (modeling_hy_v4_vl.py:1285-1295)"
       # Target-side MLA cache feature streams. The DFly stack is the only
       # consumer; Hy4-preview does not declare them, so the library's
       # `stream_out` facts stay inert there.
       mla_latent:
+        edge_kind: cache
         shape: [B, s_query, d_kv_lora]
         src: "vllm/models/hy_v4/common/dfly_target_reuse.py:93-171 binds `kv_sharing_target_layer_name` to the target MLA latent cache"
       mla_rope_key:
+        edge_kind: cache
         shape: [B, s_query, d_qk_rope]
         src: "vllm/models/hy_v4/common/dfly_target_reuse.py:93-171 binds `kv_sharing_target_layer_name` to the target MLA RoPE-key cache"
     # Heterogeneity: the constructor reads both text_config.mlp_layer_types
@@ -427,7 +431,7 @@ model:
           norm: rmsnorm
         inputs: [dfly_layers.mtp_fusion.scatter]
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
         reads_from:
           dsa_topk: { stack: layers, map: config.dfly_target_index_layer }
           mla_latent: { stack: layers, map: config.dfly_target_kv_layers }

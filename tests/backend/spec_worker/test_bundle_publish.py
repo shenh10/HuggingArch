@@ -47,7 +47,7 @@ def test_publish_flattens_agent_base_and_inherited_draft(tmp_path, monkeypatch):
     model_id = "acme/Fork"
     target = f"match: {{model_id: [{model_id}]}}\nbase: fork_base\nchild: yes\n"
     base = "match: {model_type: [fork]}\ndrafts: [fork_attention]\nparent: yes\n"
-    draft = "role: norm\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n"
+    draft = "role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n"
     _write(tmp_path / "models" / f"{_safe(model_id)}.yaml", target)
     _write(tmp_path / "models" / "fork_base.yaml", base)
     _write(tmp_path / "components" / "drafts" / "fork_attention.yaml", draft)
@@ -302,7 +302,7 @@ def test_selfhost_shared_tree_publish_collects_fresh_provenance(
         f"match: {{model_id: [{model_id}]}}\nbase: agent_base\nchild: yes\n")
     _write(arch / "models" / "agent_base.yaml",
             "match: {model_type: [agent]}\ndrafts: [brand_new]\nparent: yes\n")
-    draft = ("role: norm\ngraph: {out: {op: rmsnorm, in: x, "
+    draft = ("role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, "
              "dim: d_model}}\noutputs: [out]\n")
     _write(arch / "components" / "drafts" / "brand_new.yaml", draft)
     old = started_at - 100
@@ -347,14 +347,14 @@ def test_selfhost_formal_namesake_conflict_is_validation_before_cache(
     started_at = time.time()
     formal = _write(
         arch / "components" / "library" / "attn.yaml",
-        "role: norm\ngraph: {out: {op: rmsnorm, in: x, "
+        "role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, "
         "dim: d_model}}\noutputs: [out]\n")
     target = _write(
         arch / "models" / f"{safe_id}.yaml",
         f"match: {{model_id: [{model_id}]}}\ndrafts: [attn]\n")
     _write(
         arch / "components" / "drafts" / "attn.yaml",
-        "role: norm\ngraph: {out: {op: rmsnorm, in: x, "
+        "role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, "
         "dim: d_head}}\noutputs: [out]\n")
     old = started_at - 100
     os.utime(formal, (old, old))

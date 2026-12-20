@@ -10,6 +10,7 @@
 role: block
 description: "Qwen3.5 dense full-attention layer: pre-norm + fused-QZ sigmoid-gated GQA + swiglu FFN."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

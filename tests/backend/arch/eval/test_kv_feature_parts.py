@@ -16,6 +16,7 @@ from backend.arch.cache_formats import CacheFormat
 from backend.arch.eval import cache as cache_mod
 from backend.arch.eval import access as access_mod
 from backend.arch.eval import traffic as traffic_mod
+from backend.arch.eval import traffic_reads as traffic_reads_mod
 from backend.inference.phase_formulas import access_display_facts
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
@@ -42,8 +43,9 @@ blocks:
     cache:
       family: MLA
       entries:
-        - { node: k_latent, kind: latent, format: { dtype: BF16 } }
-        - { node: k_rope, kind: rope_key, format: fp8_group128 }
+        - { edge_kind: cache, node: k_latent, kind: latent, format: { dtype: BF16 } }
+        - { edge_kind: cache, node: k_rope, kind: rope_key, format: fp8_group128 }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
@@ -71,7 +73,7 @@ blocks:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: "n_heads * d_head", out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  blk: { graph: { a: { op: feature_attn, in: x } }, outputs: [a] }
+  blk: { input_kinds: [activation], graph: { a: { op: feature_attn, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
@@ -79,7 +81,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     template: blk
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -352,7 +354,7 @@ class KVFeatureParts(unittest.TestCase):
             by_uid=lambda uid: SimpleNamespace(
                 uid=uid, display_path="score", op="attention_score"))
 
-        with patch.object(traffic_mod, "_query_share", return_value=2):
+        with patch.object(traffic_reads_mod, "_query_share", return_value=2):
             traffic_mod._settle_gathered_live_reads(
                 out, analysis=analysis, program=program, shapes=None)
 

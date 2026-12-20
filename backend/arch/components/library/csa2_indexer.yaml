@@ -19,16 +19,14 @@
 
 description: "CSA2 indexer, key-owning form: own index keys off the compressor's pre-RoPE latent, own key cache, scores and top-K. Publishes index_k and csa_topk."
 inputs: [x, q_norm, latent]
+input_kinds: [activation, activation, activation]
 cache:
   entries:
-    - { node: k_cache, kind: index_key }
+    - { edge_kind: cache, node: k_cache, kind: index_key }
 stream_out:
-  # `shared_attn.index_k = self.k_cache` (source/model.py:548), read by every
-  # index source that owns no keys at :554. Published from the read, not from
-  # the buffer: a cached node is bound to this layer's storage, and a reader
-  # in a later layer reaching it has no producer to attribute its read to.
   index_k: k_read
   csa_topk: topk_idx
+stream_out_kinds: { index_k: cache, csa_topk: mask }
 graph:
   keys: { op: csa2_index_keys, in: latent, module: null }
   # source/model.py:519-525 — a buffer of its own, one shared key per

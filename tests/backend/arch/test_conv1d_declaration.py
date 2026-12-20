@@ -2,11 +2,17 @@ import pytest
 import sympy as sp
 
 
-def test_conv1d_params_project_from_declared_tensors(monkeypatch):
+def test_conv1d_params_project_from_declared_tensors():
+    from dataclasses import replace
+
     from backend.arch.eval.op_ref import OpRef
     from backend.arch.ops import get_op
 
-    op = get_op("conv1d")
+    op = replace(
+        get_op("conv1d"),
+        params_fn=lambda dims: (_ for _ in ()).throw(
+            AssertionError("params_fn read")),
+    )
     depthwise = {
         "C_in": 128, "C_out": 128, "groups": 128,
         "kernel_size": 4, "bias": 0,
@@ -16,9 +22,6 @@ def test_conv1d_params_project_from_declared_tensors(monkeypatch):
         "kernel_size": 3, "bias": 1,
     }
 
-    monkeypatch.setattr(
-        op, "params_fn",
-        lambda dims: (_ for _ in ()).throw(AssertionError("params_fn read")))
     ref = OpRef("conv1d", op, False)
     unused_resolver = lambda expr, dims: None
 

@@ -13,7 +13,10 @@ from pydantic import (BaseModel, ConfigDict, Field, field_validator,
 
 import backend.arch.dims as dim_registry
 from backend.arch.axis_propagation import call_site_dims_error
-from backend.arch.ops_base import ProcessorStep, ShapeKind
+from backend.arch.ops_base import (
+    ProcessorStep, ShapeKind, edge_kinds_compatible,
+    is_preserving_view_source, resolve_declared_output_kind,
+)
 from backend.arch.quant_schemes import QUANT_SCHEMES
 from .custom_ops import (CustomOpSpec, CustomOpsTable,
                          check_custom_op_callsite_dims,
@@ -259,9 +262,11 @@ class ArchSpec(BaseModel):
         self._check_stream_scopes()
         self._check_stream_seeds()
         self._check_appended_streams()
+        self._check_stream_edge_kinds()
         self._check_recurrent_state_carriers()
         self._check_delegated_cache_kinds()
         self._check_quant_context()
+        self._check_graph_edge_kinds()
         self._resolve_all_input_ports()
         return self
 
@@ -1186,6 +1191,7 @@ class ArchSpec(BaseModel):
         self._check_component_call_arity()
         self._check_stack_call_arity()
         self._check_model_op_arity()
+        self._check_model_op_edge_kinds()
         self._check_component_call_slots()
 
     def _check_component_call_slots(self) -> None:
@@ -1224,6 +1230,142 @@ class ArchSpec(BaseModel):
                     check(where, assignment.template, assignment.params)
 
         walk(self.model)
+
+    def _check_model_op_edge_kinds(self) -> None:
+        """Every primitive edge on the model spine carries the kind the
+        consumer declares for that slot — including one whose producer is a
+        model input.
+
+        This is the spine-side twin of `BlockGraph._check_edge_kinds`.
+        A component's formals and primary output answer at the boundary;
+        a view that preserves input kind answers from the edge it re-indexes,
+        so padded token ids remain token ids while padded activations remain
+        activations.
+        """
+        components: Dict[str, BlockGraph] = {
+            **(self.components or {}), **(self.blocks or {})}
+
+        def layer_at(position: Tuple[int, ...]) -> ModelLayer:
+            layer = self.model[position[0]]
+            for index in position[1:]:
+                layer = (layer.layers or ())[index]
+            return layer
+
+        def producer_and_port(
+                at: Tuple[int, ...], ref: str
+                ) -> Tuple[Tuple[Tuple[int, ...], ...], str]:
+            """Resolve a model-edge ref to its producer and output port.
+
+            An exact layer name wins first — model layer names may themselves
+            contain dots. Only when no exact layer answers does the final
+            segment name a secondary port of the layer the head names.
+            """
+            producers = self.layers_named(at, ref)
+            if producers:
+                return producers, ""
+            if ref in self.model_inputs or "." not in ref:
+                return (), ""
+            base, port = ref.rsplit(".", 1)
+            producers = self.layers_named(at, base)
+            if not producers:
+                return (), ""
+            layer = layer_at(producers[0])
+            called = layer.op or layer.template
+            component = components.get(called) if called else None
+            if component is not None and port in (
+                    component.secondary_outputs or {}):
+                return producers, port
+            spec = self._op_declaration(layer.op or "") if layer.op else None
+            if spec is not None and port in (spec.secondary_outputs or {}):
+                return producers, port
+            return (), ""
+
+        def produced_kind(
+                at: Tuple[int, ...],
+                seen: Tuple[Tuple[int, ...], ...] = (),
+                port: str = "",
+        ) -> Optional[str]:
+            layer = layer_at(at)
+            called = layer.op or layer.template
+            component = components.get(called) if called else None
+            if component is not None:
+                return component.output_kind(
+                    components, self.custom_ops, port=port)
+            spec = self._op_declaration(layer.op or "")
+            if spec is None:
+                return None
+
+            def source_kind(position: int) -> Optional[str]:
+                if at in seen:
+                    raise ValueError(
+                        "edge-kind cycle through model layers: "
+                        + " -> ".join(layer_at(path).name
+                                      for path in (*seen, at)))
+                inputs = layer.inputs or ()
+                if position >= len(inputs):
+                    return None
+                ref = inputs[position]
+                if ref is None:
+                    return None
+                producers, producer_port = producer_and_port(at, ref)
+                if len(producers) == 1:
+                    return produced_kind(
+                        producers[0], (*seen, at), port=producer_port)
+                if ref in self.model_inputs:
+                    return self.model_inputs[ref].edge_kind
+                return None
+
+            return resolve_declared_output_kind(
+                spec, source_kind, port=port,
+                where=f"model layer {layer.name!r}")
+
+        def walk(layers: Sequence[ModelLayer], at: Tuple[int, ...]) -> None:
+            for index, layer in enumerate(layers):
+                here = (*at, index)
+                called = layer.op or layer.template
+                consumer_component = components.get(called) if called else None
+                consumer = self._op_declaration(layer.op) if layer.op else None
+                if consumer_component is not None or consumer is not None:
+                    declaration = (consumer_component
+                                   if consumer_component is not None
+                                   else consumer)
+                    for position, ref in enumerate(layer.inputs or ()):
+                        if is_preserving_view_source(declaration, position):
+                            # The preserving-source declaration owns this
+                            # exception; the view's output is checked against
+                            # the next consumer.
+                            continue
+                        producers, producer_port = producer_and_port(here, ref)
+                        if len(producers) == 1:
+                            produced = produced_kind(
+                                producers[0], port=producer_port)
+                        elif ref in self.model_inputs:
+                            # A model input is a producer too: its declaration
+                            # answers the edge kind even though no layer owns
+                            # the name.
+                            produced = self.model_inputs[ref].edge_kind
+                        else:
+                            continue
+                        if produced is None:
+                            continue
+                        if consumer_component is not None:
+                            expected = consumer_component.input_kind(position)
+                        else:
+                            expected = consumer.input_kind(position)
+                        if expected is None:
+                            continue
+                        if not edge_kinds_compatible(
+                                declaration, position, produced, expected):
+                            raise ValueError(
+                                f"Model layer {layer.name!r} input {position} "
+                                f"reads {ref!r}: kind mismatch ({produced!r} "
+                                f"feeds a slot expecting {expected!r}). "
+                                f"Rewire the edge, or declare the consumer's "
+                                f"kind if it genuinely reads that kind."
+                            )
+                walk(layer.layers or (), here)
+
+        walk(self.model, ())
 
     def _check_component_call_arity(self) -> None:
         """Caller `in:` arity must equal the callee component's declared
@@ -1800,6 +1942,106 @@ class ArchSpec(BaseModel):
                     f"stream(s) {written}; an appended stream is written "
                     f"by its stack's `from:` declaration alone")
 
+    def _check_stream_edge_kinds(self) -> None:
+        """A stream's model declaration and its component interfaces answer
+        with one edge kind.
+
+        A component's `reads:` / `stream_out:` maps are its stream-side
+        formals and boundary outputs. A stack's `streams:` declaration is
+        the model-side contract. The two are checked where they meet, and a
+        model-level reader of a stream is checked against the op slot it
+        feeds — the same rule an activation, token, mask, state or cache
+        edge follows at every other boundary.
+        """
+        components: Dict[str, BlockGraph] = {
+            **(self.components or {}), **(self.blocks or {})}
+        names = self.stream_names()
+        appended_kinds = {
+            name: decl.edge_kind
+            for name, (_path, decl) in names.produced.items()
+        }
+
+        def templates(layer: ModelLayer) -> Tuple[str, ...]:
+            if layer.template is not None:
+                return (layer.template,)
+            return tuple(
+                assignment.template
+                for assignment in layer.assignments or ()
+                if assignment.template is not None)
+
+        def component_output_kind(called: str) -> Optional[str]:
+            component = components.get(called)
+            if component is None:
+                return None
+            return component.output_kind(components, self.custom_ops)
+
+        def check_pair(where: str, stream: str, declared: str,
+                       other: Optional[str], other_what: str) -> None:
+            if other is not None and other != declared:
+                raise ValueError(
+                    f"{where}: stream {stream!r} declares edge kind "
+                    f"{declared!r}, but {other_what} says {other!r}")
+
+        for path, layer in self.layer_paths():
+            where = f"Model layer {'/'.join(path)!r}"
+            bound = templates(layer)
+            for name, decl in layer.streams.items():
+                if decl.read is not None and name in appended_kinds:
+                    check_pair(where, name, decl.edge_kind,
+                               appended_kinds[name], "the appending stack")
+                for called in bound:
+                    component = components.get(called)
+                    if component is None:
+                        continue
+                    check_pair(
+                        f"{where} (component {called!r})", name,
+                        decl.edge_kind, component.read_kinds.get(name),
+                        "`read_kinds`")
+                    check_pair(
+                        f"{where} (component {called!r})", name,
+                        decl.edge_kind,
+                        component.stream_out_kinds.get(name),
+                        "`stream_out_kinds`")
+                    if decl.carries or (decl.appends and decl.from_ == "out"):
+                        check_pair(
+                            f"{where} (component {called!r})", name,
+                            decl.edge_kind, component_output_kind(called),
+                            "the component output")
+                if decl.appends and decl.from_ != "out":
+                    source = layer.streams.get(decl.from_)
+                    if source is not None:
+                        check_pair(where, name, decl.edge_kind,
+                                   source.edge_kind,
+                                   f"the carried stream {decl.from_!r}")
+
+        for path, layer in self.layer_paths():
+            if layer.op is None:
+                continue
+            declaration = self._op_declaration(layer.op)
+            if declaration is None:
+                continue
+            at = self.layer_position(tuple(path))
+            if at is None:
+                continue
+            for position, ref in enumerate(layer.inputs or ()):
+                kind = appended_kinds.get(ref)
+                if kind is None:
+                    owner = self.inner_stream_named(at, ref)
+                    if owner is not None:
+                        owner_layer = self._layer_at(owner)
+                        kind = owner_layer.inner_streams[ref].edge_kind
+                if kind is None:
+                    continue
+                expected = declaration.input_kind(position)
+                if expected is not None and not edge_kinds_compatible(
+                        declaration, position, kind, expected):
+                    raise ValueError(
+                        f"Model layer {layer.name!r} input {position} reads "
+                        f"stream {ref!r}: kind mismatch ({kind!r} feeds a "
+                        f"slot expecting {expected!r}). Rewire the edge, or "
+                        "declare the reader's kind if it genuinely reads "
+                        "that kind.")
+
     def _check_delegated_cache_kinds(self) -> None:
         """A `node:` entry naming a sub-component that keeps a cache of its
         own gives one kind to every per-token tensor that sub-cache keeps
@@ -1920,6 +2162,7 @@ class ArchSpec(BaseModel):
                         f"the leaf inside that sub-component, or declare the "
                         f"state on the sub-component itself."
                     )
+
             for entry in bg.kv_states:
                 node = bg.graph.get(entry.carrier)
                 if node is None:
@@ -1952,6 +2195,19 @@ class ArchSpec(BaseModel):
                         f"state's axes outermost first."
                     )
 
+    def _check_graph_edge_kinds(self) -> None:
+        """Run the graph edge-kind rule with the spec's ops in scope.
+
+        `BlockGraph` validates its primitive edges while it is parsed; a
+        custom op or called component belongs to the enclosing `ArchSpec`,
+        so this pass sees the whole vocabulary once the spec has it.
+        """
+        components: Dict[str, BlockGraph] = {
+            **(self.components or {}), **(self.blocks or {})}
+        graphs: List[BlockGraph] = list(components.values())
+        for graph in graphs:
+            graph._check_edge_kinds(self.custom_ops or None, components)
+
     def _check_quant_context(self) -> None:
         """quant_context methods cross-checked against the quant_schemes registry."""
         # quant_context: cross-check methods against quant_schemes registry.
@@ -1963,7 +2219,12 @@ class ArchSpec(BaseModel):
                 raise ValueError("; ".join(errs))
 
     def _resolve_all_input_ports(self) -> None:
-        """Pre-resolve every BlockGraph node's input port disambiguation ONCE, with full ArchSpec context."""
+        """Pre-resolve every graph's input ports with full ArchSpec context.
+
+        Resolution is a projection, not a write into a shared ``BlockGraph``:
+        a library component remains as loaded, while this spec receives its
+        own graph and node objects carrying the resolved edges.
+        """
         # The engine reads `node.resolved_inputs` directly at eval time
         # instead of calling `parse_input_ref` per input per primitive op —
         # port resolution is a static property of the surrounding graph +
@@ -1974,13 +2235,14 @@ class ArchSpec(BaseModel):
             all_components.update(self.components)
         if self.blocks:
             all_components.update(self.blocks)
-        port_blocks: List[BlockGraph] = []
-        if self.blocks:
-            port_blocks.extend(self.blocks.values())
-        if self.components:
-            port_blocks.extend(self.components.values())
-        for bg in port_blocks:
-            resolve_block_input_ports(bg, custom_ops, all_components)
+        blocks = {name: resolve_block_input_ports(
+                      bg, custom_ops, all_components)
+                  for name, bg in (self.blocks or {}).items()}
+        components = {name: resolve_block_input_ports(
+                          bg, custom_ops, all_components)
+                      for name, bg in (self.components or {}).items()}
+        self.blocks = blocks or None
+        self.components = components
 
 
     def get_block(self, template_name: str = "block") -> BlockGraph:

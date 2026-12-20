@@ -10,8 +10,9 @@ description: "Inkling global attention: full GQA + QK-norm + KV short-conv + lea
 cache:
   family: GQA
   entries:
-    - { node: k_norm, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: k_norm, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   wq_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   wk_dv:           { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }

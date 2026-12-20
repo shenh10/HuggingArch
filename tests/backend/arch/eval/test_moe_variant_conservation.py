@@ -113,65 +113,71 @@ BATCH, TOKENS = 8, 2048
 #: 3,453,328,623,617,280; Ling-2.6-1T 2,116,749,368,492,032 ->
 #: 2,116,758,763,732,992; LongCat-Flash-Omni 928,592,776,396,800 ->
 #: 928,581,502,107,648.
+#:
+#: Re-pinned once more when the known FLOPs-coefficient debt was closed:
+#: activation and normalization formulas now count their own scalar
+#: arithmetic.  The direction follows the old coefficient — under-counted
+#: SiLU/norm work rises, over-counted softplus/tanh work falls — and params
+#: move nowhere.
 _VARIANTS: Dict[str, Tuple[str, int, int]] = {
     "dsv41_moe_vl": ("deepseek-ai__DeepSeek-V4.1-Flash",
-                     627833715703808, 762720047314),
+                     627903003508736, 762720047314),
     "dsv4_moe_hash": ("deepseek-ai__DeepSeek-V4-Flash",
-                      489867737071616, 290944616402),
+                      489950897012736, 290944616402),
     "dsv4_moe_sigmoid": ("deepseek-ai__DeepSeek-V4-Flash",
-                         489867737071616, 290944616402),
+                         489950897012736, 290944616402),
     "kimi_k3_latent_moe": ("moonshotai__Kimi-K3",
-                           3453328623617280, 2779484478208),
+                           3453228730554848, 2779484478208),
     "minimax_m2_decoder_block": ("MiniMaxAI__MiniMax-M2.7",
-                                 367241551675392, 228689764864),
-    "moe_ffn": ("Qwen__Qwen3-235B-A22B", 759186768527360, 235093634560),
+                                 367281179459584, 228689764864),
+    "moe_ffn": ("Qwen__Qwen3-235B-A22B", 759257870368768, 235093634560),
     "moe_ffn_fused_packed": ("Qwen__Qwen3-VL-235B-A22B-Instruct",
-                             759186768527360, 235093634560),
+                             759257870368768, 235093634560),
     "moe_ffn_fused_packed_bias": ("openai__gpt-oss-20b",
-                                  122027127472128, 20914757184),
+                                  122036281540608, 20914757184),
     "moe_ffn_fused_scaled_shared": ("Qwen__Qwen3.5-35B-A3B",
-                                    120249482152768, 35505251456),
+                                    120272057993088, 35505251456),
     "moe_ffn_gate_expert_bias": ("inclusionAI__Ling-2.6-1T",
-                                 2116758763732992, 1025414425344),
+                                 2116875499601920, 1025414425344),
     "moe_ffn_gate_routing_bias": ("XiaomiMiMo__MiMo-V2-Flash",
-                                  589331472760832, 309766601088),
+                                  589359800320000, 309766601088),
     # GLM-5.3-Flash and Hy4: their DSA attention prefills absorbed
     # (`transforms.phase_form`), scoring at the latent width — GLM-5.3-Flash
     # 600,435,426,382,080 -> 613,636,008,366,336 on top of bd1f40626's move
     # above, Hy4 1,721,315,717,627,904 -> 1,819,082,527,948,800.
     "moe_ffn_gate_routing_bias_clamped": ("zai-org__GLM-5.3-Flash",
-                                          613634531447040, 320759404382),
+                                          613731223079040, 320759404382),
     "moe_ffn_gate_routing_bias_packed_clamped": ("tencent__Hy4-preview",
-                                                 1819082527948800,
+                                                 1819229356670976,
                                                  779960992733),
     "moe_ffn_packed_debias_no_shared": ("stepfun-ai__Step-5-Preview",
-                                        999501837631488, 600991912512),
+                                        999615926894592, 600991912512),
     "moe_ffn_relu2_shared": ("nvidia__NVIDIA-Nemotron-3-Nano-30B-A3B-BF16",
-                             108262003654656, 31577940288),
+                             108271977332736, 31577940288),
     "moe_ffn_router_classifier_routing_bias": (
         "meituan-longcat__LongCat-Flash-Omni",
-        928581502107648, 560664980480),
+        928626800590848, 560664980480),
     "moe_ffn_router_expert_bias_shared": ("tencent__Hy3",
-                                          731867905523712, 298786155776),
+                                          731932984344576, 298786155776),
     "moe_ffn_scaled_shared_gate": ("Qwen__Qwen3-Coder-Next",
-                                   122360102915456, 79674391296),
+                                   122387311364352, 79674391296),
     "moe_ffn_softcap_packed": ("thinkingmachines__Inkling-2-Small",
-                               606131148652544, 382745293904),
+                               606027031347200, 382745293904),
     "moe_ffn_softcap_packed_ep": ("thinkingmachines__Inkling-2-Mini",
-                                  169038777909248, 17279653416),
+                                  168967049019392, 17279653416),
     "nemotron_h_latent_moe": (
         "nvidia__NVIDIA-Nemotron-3-Ultra-550B-A55B-BF16",
-        1881930874011648, 560524603904),
+        1882000918085632, 560524603904),
     "step3p7_moe_packed_no_shared": ("stepfun-ai__Step-3.7-Flash",
-                                     474981667176448, 199384301376),
+                                     475024256139264, 199384301376),
     "target_deepseek_v2_lite": ("deepseek-ai__DeepSeek-V2-Lite",
-                                85040125247488, 15706484224),
+                                85049246810112, 15706484224),
     "target_deepseek_v3": ("deepseek-ai__DeepSeek-V3",
-                           1339178383572992, 684489845504),
+                           1339231332466688, 684489845504),
     "target_kimi_k25": ("moonshotai__Kimi-K2.5",
-                        1080774370459648, 1026408232448),
+                        1080825019891712, 1026408232448),
     "target_qwen3_30b_a3b": ("Qwen__Qwen3-30B-A3B",
-                             113064015822848, 30532122624),
+                             113082604978176, 30532122624),
 }
 
 #: The dispatch boundary's bytes, whole-model, at the same workload:

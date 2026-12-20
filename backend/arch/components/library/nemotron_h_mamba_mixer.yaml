@@ -46,17 +46,18 @@ cache:
     # default transformers declares for it (transformers
     # models/nemotron_h/configuration_nemotron_h.py:121); the Nano repo's own
     # configuration class does not declare the field.
-    - { state: recurrent_state, kind: recurrent_state, carrier: scan, shape: [n_ssm_heads, d_ssm_head, d_ssm_state], dtype: "config.mamba_ssm_cache_dtype ?? F32" }
+    - { edge_kind: state, state: recurrent_state, kind: recurrent_state, carrier: scan, shape: [n_ssm_heads, d_ssm_head, d_ssm_state], dtype: "config.mamba_ssm_cache_dtype ?? F32" }
     # The causal conv's window over hidden|B|C, [C, kernel_size], resolved in
     # the conv's own frame: the repo forward pads the conv input to
     # `conv_kernel_size` columns and caches it (modeling_nemotron_h.py:458-464,
     # cache :185 `torch.zeros(batch_size, ..., conv_kernel_size)`), and decode
     # sums all of them against the conv weight (:535-536).
-    - { state: conv_state, kind: conv_state, carrier: conv1d, shape: [C, kernel_size] }
+    - { edge_kind: state, state: conv_state, kind: conv_state, carrier: conv1d, shape: [C, kernel_size] }
 # Two fixed-size states, each billed once per request with constant storage:
 #   recurrent_state [n_ssm_heads, d_ssm_head, d_ssm_state]                    = n_ssm_heads·d_ssm_head·d_ssm_state
 #   conv_state      [conv_dim, s_ssm_conv_kernel], conv_dim = n_ssm_heads·d_ssm_head + 2·n_ssm_groups·d_ssm_state
 # Nemotron-H: 256·64·128 + (16384 + 2·8·128)·4 = 2097152 + 73728 = 2,170,880.
+input_kinds: [activation]
 graph:
   # d_model → (intermediate + conv_dim + nheads) fused projection.
   in_proj:

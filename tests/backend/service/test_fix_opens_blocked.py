@@ -32,6 +32,7 @@ def _auth(tok):
 
 def _component(bias: str) -> str:
     return f"""role: attention
+input_kinds: [activation]
 params:
   inner: component
 graph:

@@ -27,6 +27,7 @@ description: "Qwen3-VL-MoE routed MoE: softmax top-K router + packed fused gate_
 # a fact of this one checkpoint, and a call site has no way to state it for a
 # shared template's leaves.
 #
+input_kinds: [activation]
 graph:
   gate:    { op: router_softmax_topk, in: x }
   permute: { op: permute, in: [x, gate] }

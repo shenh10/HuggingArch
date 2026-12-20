@@ -21,7 +21,7 @@ from typing import Any, Dict, List, Mapping, Optional, Sequence
 
 from backend.inference.declaration_groups import declaration_key, declaration_terms
 from backend.inference.intensity import arithmetic_intensity, intensity_formula
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.rendering.kv_marks import merge_kv
 
 @dataclass

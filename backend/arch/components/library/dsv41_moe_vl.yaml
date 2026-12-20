@@ -31,6 +31,7 @@
 role: ffn_moe
 description: "DSv4.1 MoE: sqrt-softplus router with a gate temperature and twin F32 correction biases (text + image span), noaux_tc top-k, renormalized and route-scaled, clamped-SwiGLU experts plus one shared expert."
 
+input_kinds: [activation]
 graph:
   # `linear(x.float(), self.weight.float())` — no bias term on the projection
   # itself; the two correction biases below are separate parameters.

@@ -39,6 +39,7 @@ dims:
   Kar: "3"
 blocks:
   first:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       h: {{ op: stack_init, in: x }}
@@ -48,6 +49,8 @@ blocks:
     outputs: [c]
   plain:
     reads: [hist]
+    read_kinds: {{ hist: activation }}
+    input_kinds: [activation]
     graph:
       w: {{ op: parameter_vector, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       p: {{ op: parameter_tensor, shape: ["1", d_model], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -57,6 +60,8 @@ blocks:
     outputs: [o]
   start:
     reads: [hist]
+    read_kinds: {{ hist: activation }}
+    input_kinds: [activation]
     graph:
       w: {{ op: parameter_vector, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       p: {{ op: parameter_tensor, shape: ["1", d_model], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -76,8 +81,8 @@ model:
     repeat: n_layers
     inputs: [embed]
     streams:
-      hidden: {{ carries: true }}
-      hist: {{ from: hidden, before: {before}, read: all, src: "hist.append(h)" }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      hist: {{ edge_kind: activation, from: hidden, before: {before}, read: all, src: "hist.append(h)" }}
     per_layer:
       assign:
         - {{ type: first, layers: [{first}] }}
@@ -145,27 +150,27 @@ class TestBefore:
     stack's input."""
 
     def test_entries_and_their_writers(self):
-        spec = StreamSpec(**{"from": "hidden", "before": [0, 3, 6],
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "before": [0, 3, 6],
                              "src": "a"})
         # The value at iteration j's entry is iteration j-1's exit.
         assert spec.iterations(7, {}, _no_dim) == (-1, 2, 5)
         assert spec.writers(7, {}, _no_dim) == (0, 3, 6)
 
     def test_every_dim_names_0_n_2n(self):
-        spec = StreamSpec(**{"from": "hidden", "before": {"every": "Kar"},
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "before": {"every": "Kar"},
                              "src": "a"})
         assert spec.writers(93, {}, {"Kar": 12}.__getitem__) == (
             0, 12, 24, 36, 48, 60, 72, 84)
 
     def test_every_needs_a_positive_period(self):
-        spec = StreamSpec(**{"from": "hidden", "before": {"every": "Kar"},
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "before": {"every": "Kar"},
                              "src": "a"})
         with pytest.raises(ValueError, match="positive"):
             spec.writers(7, {}, {"Kar": 0}.__getitem__)
 
     @pytest.mark.parametrize("before", [[7], [3, 3], [5, 2]])
     def test_what_names_no_iteration_is_refused(self, before):
-        spec = StreamSpec(**{"from": "hidden", "before": before, "src": "a"})
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "before": before, "src": "a"})
         with pytest.raises(ValueError):
             spec.writers(7, {}, _no_dim)
 
@@ -184,13 +189,13 @@ class TestBefore:
     ])
     def test_refused_at_schema(self, fields, match):
         with pytest.raises(ValueError, match=match):
-            StreamSpec(**fields)
+            StreamSpec(edge_kind="activation", **fields)
 
     def test_a_block_output_has_no_entry_value(self):
         with pytest.raises(Exception, match="no value at an iteration's entry"):
             _resolved("ps_from_out", edit=lambda spec: spec.replace(
-                "      hidden: {{ carries: true }}\n", "", 1)
-                .replace("hist: {{ from: hidden,", "hist: {{ from: out,", 1))
+                "      hidden: {{ edge_kind: activation, carries: true }}\n", "", 1)
+                .replace("hist: {{ edge_kind: activation, from: hidden,", "hist: {{ edge_kind: activation, from: out,", 1))
 
 
 class TestReadAll:
@@ -325,14 +330,14 @@ class TestReadAll:
 
     def test_read_all_is_written_on_the_appending_declaration(self):
         with pytest.raises(ValueError, match="on the appending declaration"):
-            StreamSpec(read="all")
+            StreamSpec(edge_kind="activation", read="all")
 
     def test_one_read_all_per_stack(self):
         with pytest.raises(Exception, match="at most one"):
             _resolved("ps_two", edit=lambda spec: spec.replace(
-                '      hist: {{ from: hidden,',
-                '      hist2: {{ from: hidden, before: [0], read: all, '
-                'src: "b" }}\n      hist: {{ from: hidden,', 1))
+                '      hist: {{ edge_kind: activation, from: hidden,',
+                '      hist2: {{ edge_kind: activation, from: hidden, before: [0], read: all, '
+                'src: "b" }}\n      hist: {{ edge_kind: activation, from: hidden,', 1))
 
     def test_another_stack_does_not_read_the_prefix(self):
         # A second stack's component reading `hist` without a declaration.
@@ -340,7 +345,7 @@ class TestReadAll:
             return spec.replace(
                 "  - {{ name: out_w,",
                 "  - name: tail\n    repeat: \"1\"\n    inputs: [layers]\n"
-                "    streams:\n      hidden: {{ carries: true }}\n"
+                "    streams:\n      hidden: {{ edge_kind: activation, carries: true }}\n"
                 "    template: plain\n  - {{ name: out_w,", 1)
         with pytest.raises(Exception, match="does not declare"):
             _analyze(Program.of(_resolved("ps_other", edit=edit)))
@@ -405,4 +410,4 @@ class TestPipeline:
 def test_an_unset_before_is_not_in_the_dump():
     """Specs that do not use `before` dump as they did, so their
     fingerprints do not move."""
-    assert "before" not in StreamSpec(carries=True).model_dump()
+    assert "before" not in StreamSpec(edge_kind="activation", carries=True).model_dump()

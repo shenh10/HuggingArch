@@ -19,6 +19,7 @@
 # Required dims: d_model, d_head.
 
 description: "CSA2 KV compressor, ratio == 1: the plain projection branch (wkv + norm, no gate, no pooling) producing the pre-RoPE latent."
+input_kinds: [activation]
 graph:
   wkv:  { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
   norm: { op: rmsnorm, role: attention_compressor, in: wkv, dim: d_head, weight_axes: [{ replicated: true }] }

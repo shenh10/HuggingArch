@@ -18,6 +18,7 @@
 # Required dims: d_vis_model, n_vis_heads, d_vis_head, d_vis_ffn
 role: block
 description: "HunYuanVL ViT encoder layer: pre-norm LayerNorm + inline biased non-causal MHA (no KV cache) + biased GELU MLP."
+input_kinds: [activation]
 graph:
   input_layernorm:          { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   self_attn.q_proj:         { op: linear, in: input_layernorm, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }

@@ -33,7 +33,6 @@ from backend.arch.spec_id_compose import (
     compose_weight_name,
 )
 from backend.arch.spec_tree import (
-    SpecIRTree,
     finalize_ir_tree,
     iter_tree,
 )
@@ -137,7 +136,6 @@ class TestNormalizeIrInputsInvariant(unittest.TestCase):
 
     def _check_invariant(self, resolved):
         tree = iter_tree(resolved)
-        finalize_ir_tree(tree)
         scopes = []
         scopes.append((tree.top_level, _scope_ids(tree.top_level)))
         for _meta, roots in tree.blocks:
@@ -180,31 +178,14 @@ def _check_nodes(test, nodes, ids_in_scope):
             _check_nodes(test, n.children, ids_in_scope)
 
 
-class TestFinalizeIsIdempotent(unittest.TestCase):
-    """Calling `finalize_ir_tree` twice is a no-op."""
+class TestFinalizeIsImmutable(unittest.TestCase):
+    """A published tree is no longer a live normalization input."""
 
-    def test_double_finalize_stable(self):
+    def test_double_finalize_is_refused(self):
         resolved = _resolve("deepseek-ai__DeepSeek-V3")
         tree = iter_tree(resolved)
-        before = _snapshot_resolved_inputs(tree)
-        finalize_ir_tree(tree)
-        after = _snapshot_resolved_inputs(tree)
-        self.assertEqual(before, after)
-
-
-def _snapshot_resolved_inputs(tree: SpecIRTree):
-    out = []
-
-    def _walk(nodes):
-        for n in nodes:
-            out.append((n.display_path, tuple(n.resolved_inputs)))
-            if n.children:
-                _walk(n.children)
-
-    _walk(tree.top_level)
-    for _meta, roots in tree.blocks:
-        _walk(roots)
-    return tuple(out)
+        with self.assertRaisesRegex(RuntimeError, "already finalized"):
+            finalize_ir_tree(tree)
 
 
 class TestWeightNamePopulatedOnPrimaryFold(unittest.TestCase):

@@ -39,9 +39,9 @@ match: { model_type: [_stream_flow] }
 dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size }
 blocks:
-  prod: { stream_out: { s: mk }, graph: { mk: { op: rmsnorm, in: x, dim: d_model,
+  prod: { stream_out: { s: mk }, stream_out_kinds: { s: activation }, input_kinds: [activation], graph: { mk: { op: rmsnorm, in: x, dim: d_model,
                                                 weight_axes: [{ replicated: true }] } }, outputs: [mk] }
-  cons: { reads: [s], graph:
+  cons: { reads: [s], read_kinds: { s: activation }, input_kinds: [activation], graph:
       { u: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] },
         g: { op: mul, in: [u, s], dim: d_model } }, outputs: [g] }
 model_inputs:
@@ -53,7 +53,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -85,8 +85,8 @@ def test_stream_reaches_consumer_input():
 def test_stream_name_only_still_follows_the_producer():
     """The stack catalog is the name. Eval does not need a yaml `shape`."""
     spec = _PROBE.replace(
-        "    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }\n",
-        "    streams: { hidden: { carries: true }, s: {} }\n")
+        "    streams: {hidden: { edge_kind: activation, carries: true }, s: { shape: [B, s_query, d_model] } }\n",
+        "    streams: {hidden: { edge_kind: activation, carries: true }, s: {} }\n")
     resolved = _load(spec, _CONFIG)
     result = project_model(resolved, batch=1, input_tokens=4)
     blocks = {t: br for t, _c, br in result.block_results}
@@ -103,8 +103,8 @@ match: { model_type: [_stream_flow] }
 dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size }
 blocks:
-  prod: { stream_out: { s: mk }, graph: { mk: { op: rmsnorm, in: x, dim: d_model } }, outputs: [mk] }
-  cons: { reads: [s], graph:
+  prod: { stream_out: { s: mk }, stream_out_kinds: { s: activation }, input_kinds: [activation], graph: { mk: { op: rmsnorm, in: x, dim: d_model } }, outputs: [mk] }
+  cons: { reads: [s], read_kinds: { s: activation }, input_kinds: [activation], graph:
       { u: { op: mul, in: [s, s], dim: n_vocab },
         g: { op: mul, in: [u, s], dim: n_vocab } }, outputs: [g] }
 model_inputs:
@@ -115,7 +115,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_stream] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_stream] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"], dims: { d_stream: d_model } }
@@ -144,8 +144,8 @@ match: { model_type: [_stream_flow] }
 dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size }
 blocks:
-  prod: { stream_out: { s: mk }, graph: { mk: { op: rmsnorm, in: x, dim: d_model } }, outputs: [mk] }
-  cons: { reads: [s], graph:
+  prod: { stream_out: { s: mk }, stream_out_kinds: { s: activation }, input_kinds: [activation], graph: { mk: { op: rmsnorm, in: x, dim: d_model } }, outputs: [mk] }
+  cons: { reads: [s], read_kinds: { s: activation }, input_kinds: [activation], graph:
       { u: { op: mul, in: [s, s], dim: n_vocab },
         g: { op: mul, in: [u, s], dim: n_vocab } }, outputs: [g] }
 model_inputs:
@@ -156,7 +156,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_stream] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_stream] } }
     per_layer:
       assign:
         - { type: c, range: ["0", "0"], dims: { d_stream: n_vocab },
@@ -186,11 +186,11 @@ match: { model_type: [_stream_flow] }
 dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size }
 blocks:
-  prod: { stream_out: { s: wide }, graph:
+  prod: { stream_out: { s: wide }, stream_out_kinds: { s: activation }, input_kinds: [activation], graph:
       { wide: { op: linear, in: x, dims: { in: d_model, out: n_vocab } },
         y: { op: rmsnorm, in: x, dim: d_model } },
     outputs: [y] }
-  cons: { reads: [s], graph:
+  cons: { reads: [s], read_kinds: { s: activation }, input_kinds: [activation], graph:
       { u: { op: rmsnorm, in: x, dim: d_model },
         g: { op: mul, in: [u, s], dim: d_model } }, outputs: [g] }
 model_inputs:
@@ -201,7 +201,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -246,14 +246,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -272,7 +276,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -311,18 +315,23 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   inner:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   prod:
+    input_kinds: [activation]
     graph:
       body: { op: inner, in: x }
     outputs: [body]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -341,7 +350,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -387,14 +396,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -413,7 +426,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, rest: true }
@@ -422,7 +435,7 @@ model:
   - name: dec
     inputs: [enc]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: c, rest: true,
@@ -454,14 +467,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -480,7 +497,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_window +] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_window +] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -511,14 +528,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -537,7 +558,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -568,18 +589,23 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   wrap_kv:
+    input_kinds: [activation]
     graph:
       out: { op: identity, in: x }
     outputs: [out]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       raw: { op: wrap_kv, in: s }
@@ -599,7 +625,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -631,14 +657,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   inner_cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -650,6 +680,7 @@ blocks:
       o: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
     outputs: [o]
   cons:
+    input_kinds: [activation]
     graph:
       body: { op: inner_cons, in: x }
     outputs: [body]
@@ -661,7 +692,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, rest: true }
@@ -670,7 +701,7 @@ model:
   - name: dec
     inputs: [enc]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: c, rest: true,
@@ -706,14 +737,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   inner_cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -726,10 +761,12 @@ blocks:
     outputs: [o]
   wrap_cons:
     params: { body: { kind: component } }
+    input_kinds: [activation]
     graph:
       b: { op: "<body>", in: x }
     outputs: [b]
   cons:
+    input_kinds: [activation]
     graph:
       w: { op: wrap_cons, in: x, params: { body: inner_cons } }
     outputs: [w]
@@ -741,7 +778,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, rest: true }
@@ -750,7 +787,7 @@ model:
   - name: dec
     inputs: [enc]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: c, rest: true,
@@ -785,14 +822,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   inner_cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -805,10 +846,12 @@ blocks:
     outputs: [o]
   wrap_cons:
     params: { body: { kind: component, default: inner_cons } }
+    input_kinds: [activation]
     graph:
       b: { op: "<body>", in: x }
     outputs: [b]
   cons:
+    input_kinds: [activation]
     graph:
       w: { op: wrap_cons, in: x }
     outputs: [w]
@@ -820,7 +863,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, rest: true }
@@ -829,7 +872,7 @@ model:
   - name: dec
     inputs: [enc]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: c, rest: true,
@@ -865,14 +908,18 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   prod:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { s: kv }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   inner_cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: s, dims: { n_heads: n_heads, d_head: d_head } }
@@ -884,6 +931,7 @@ blocks:
       o: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
     outputs: [o]
   cons:
+    input_kinds: [activation]
     graph:
       body: { op: inner_cons, in: x }
     outputs: [body]
@@ -895,7 +943,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, rest: true }
@@ -904,7 +952,7 @@ model:
   - name: dec
     inputs: [enc]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: c, rest: true,
@@ -986,10 +1034,12 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size, s_window: "4" }
 blocks:
   enc:
+    input_kinds: [activation]
     graph:
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   dec:
+    input_kinds: [activation]
     graph:
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
@@ -1001,7 +1051,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: e, rest: true }
@@ -1011,7 +1061,7 @@ model:
   - name: dec
     inputs: [suffix]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: d, rest: true }
@@ -1064,11 +1114,15 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
 blocks:
   prod:
     stream_out: { s: cut }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       cut: { op: slice, in: x, axis: -2, dims: { out: s_window } }
     outputs: [cut]
   cons:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       got: { op: rmsnorm, in: s, dim: d_model }
     outputs: [got]
@@ -1080,7 +1134,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: { shape: [B, s_query, d_model] } }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation, shape: [B, s_query, d_model] } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -1114,10 +1168,12 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_experts: "4", n_experts_active: "1" }
 blocks:
   enc:
+    input_kinds: [activation]
     graph:
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   dec:
+    input_kinds: [activation]
     graph:
       gate: { op: linear, in: x, dims: { in: d_model, out: n_experts } }
       permute: { op: permute, in: [x, gate] }
@@ -1133,7 +1189,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: e, rest: true }
@@ -1143,7 +1199,7 @@ model:
   - name: dec
     inputs: [suffix]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: d, rest: true }
@@ -1200,6 +1256,7 @@ dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size, {dims} }}
 blocks:
   moe:
+    input_kinds: [activation]
     graph:
       gate: {{ op: linear, in: x, dims: {{ in: d_model, out: n_experts }} }}
       token: {token}
@@ -1216,7 +1273,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: m, rest: true }}
@@ -1292,19 +1349,23 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size, s_window: "4" }
 blocks:
   enc:
+    input_kinds: [activation]
     graph:
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   window_prefill:
     decode_variant: window_decode
+    input_kinds: [activation]
     graph:
       cut: { op: slice, in: x, axis: -2, dims: { out: s_window } }
     outputs: [cut]
   window_decode:
+    input_kinds: [activation]
     graph:
       y: { op: identity, in: x }
     outputs: [y]
   dec:
+    input_kinds: [activation]
     graph:
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
@@ -1316,7 +1377,7 @@ model:
   - name: enc
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: e, rest: true }
@@ -1326,7 +1387,7 @@ model:
   - name: dec
     inputs: [window]
     repeat: n_mtp_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: d, rest: true }
@@ -1366,18 +1427,23 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   inner:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { shared_kv: kv }
+    stream_out_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [y]
   self_decoder:
+    input_kinds: [activation]
     graph:
       body: { op: inner, in: x }
     outputs: [body]
   cross_decoder:
     reads: [shared_kv]
+    read_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: shared_kv, dims: { n_heads: n_heads, d_head: d_head } }
@@ -1394,7 +1460,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, shared_kv: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, shared_kv: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: s, range: ["0", "0"] }
@@ -1464,11 +1530,14 @@ def _two_writer_spec() -> str:
     one shape."""
     return _yoco_spec().replace("_stream_kv_shared", "_stream_kv_two").replace(
         '''  self_decoder:
+    input_kinds: [activation]
     graph:''', '''  self_decoder_b:
+    input_kinds: [activation]
     graph:
       body: { op: inner, in: x }
     outputs: [body]
   self_decoder:
+    input_kinds: [activation]
     graph:''').replace(
         '''        - { type: c, rest: true, reads_from: { shared_kv: "0" } }''',
         '''        - { type: b, range: ["2", "2"] }
@@ -1532,17 +1601,21 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   kv_writer:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { slot: kv }
+    stream_out_kinds: { slot: cache }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [y]
-  wa: { graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
-  wb: { graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
-  wc: { graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
+  wa: { input_kinds: [activation], graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
+  wb: { input_kinds: [activation], graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
+  wc: { input_kinds: [activation], graph: { body: { op: kv_writer, in: x } }, outputs: [body] }
   reuse:
     reads: [slot]
+    read_kinds: { slot: cache }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: slot, dims: { n_heads: n_heads, d_head: d_head } }
@@ -1559,7 +1632,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, slot: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, slot: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: a, layers: ["0"] }
@@ -1735,8 +1808,10 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   attn_w:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
     stream_out: { shared_kv: kv }
+    stream_out_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       kv: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
@@ -1749,11 +1824,14 @@ blocks:
       o: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
     outputs: [o]
   writer:
+    input_kinds: [activation]
     graph:
       body: { op: attn_w, in: x }
     outputs: [body]
   reader:
     reads: [shared_kv]
+    read_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       qh: { op: head_split, in: x, dims: { n_heads: n_heads, d_head: d_head } }
       kh: { op: head_split, in: shared_kv, dims: { n_heads: n_heads, d_head: d_head } }
@@ -1773,7 +1851,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, shared_kv: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, shared_kv: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: w, layers: ["0", "2"] }
@@ -1826,6 +1904,7 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_indexer_head: "8" }
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       k:        { op: linear, in: x, dims: { in: d_model, out: d_indexer_head },
                   weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -1854,7 +1933,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: b, rest: true }

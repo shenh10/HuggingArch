@@ -27,9 +27,10 @@ description: "DSv4 KV compressor (no-overlap variant), decode form — one token
 # own work is that share of a step, and so is their read of the state.
 cache:
   entries:
-    - { node: pooled_out, kind: compressed_kv }
-    - { state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, Cdim_io], reads: "s_ctx / Cape", dtype: fp32 }
-    - { state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, Cdim_io], reads: "s_ctx / Cape", dtype: fp32 }
+    - { edge_kind: cache, node: pooled_out, kind: compressed_kv }
+    - { edge_kind: state, state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, Cdim_io], reads: "s_ctx / Cape", dtype: fp32 }
+    - { edge_kind: state, state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, Cdim_io], reads: "s_ctx / Cape", dtype: fp32 }
+input_kinds: [activation]
 graph:
   ape:    { op: parameter_tensor, role: attention_position_embedding, shape: [Cape, Cdim_io], weight_axes: [{ replicated: true }, { replicated: true }] }
   wkv:    { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: Cdim_io }, weight_axes: [{ replicated: true }, { replicated: true }] }

@@ -51,16 +51,17 @@ cache:
     # say a cache dtype, so every quote — the vLLM-bound default included —
     # prices this state at the reference fp32; under vLLM the state bytes
     # are 2x what the server allocates.
-    - { state: recurrent_state, kind: recurrent_state, carrier: delta_rule, shape: [n_lin_v_heads, d_lin_k_head, d_lin_v_head], dtype: fp32 }
+    - { edge_kind: state, state: recurrent_state, kind: recurrent_state, carrier: delta_rule, shape: [n_lin_v_heads, d_lin_k_head, d_lin_v_head], dtype: fp32 }
     # The causal conv's window over q|k|v, [C, kernel_size], resolved in the
     # conv's own frame: the HF cache allocates `torch.zeros((*conv_states.shape[:-1],
     # conv_kernel_size))` and keeps the last `conv_kernel_size` columns
     # (transformers cache_utils.py:1033-1034, :1083).
-    - { state: conv_state, kind: conv_state, carrier: conv1d, shape: [C, kernel_size] }
+    - { edge_kind: state, state: conv_state, kind: conv_state, carrier: conv1d, shape: [C, kernel_size] }
 # Two fixed-size states, each billed once per request with constant storage:
 #   recurrent_state   S ∈ [n_lin_v_heads, d_k, d_v]           = n_lin_v_heads·d_lin_k_head·d_lin_v_head
 #   conv_state        [conv_dim, s_conv_kernel], conv over q|k|v = 2·n_lin_k_heads·d_lin_k_head + n_lin_v_heads·d_lin_v_head
 # Qwen3-Next: 32·128·128 + (2·16·128 + 32·128)·4 = 524288 + 32768 = 557,056.
+input_kinds: [activation]
 graph:
   # --- Fused input projections (no bias) ---
   in_proj_qkvz:   { op: linear, in: x,

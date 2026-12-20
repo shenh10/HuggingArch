@@ -26,6 +26,7 @@
 # Optional dims: n_route_targets (the gate's width, derived). Required by its router: n_expert_groups, n_groups_active.
 role: ffn_moe
 description: "Latent-MoE: noaux_tc router → fc1_latent_proj → non-gated relu² expert bank → fc2_latent_proj, plus wide non-gated relu² shared expert. NemotronH-3."
+input_kinds: [activation]
 graph:
   # Routing pipeline lives in `router_noaux_tc`: linear(d_model→n_route_targets) +
   # e_score_correction_bias parameter + sigmoid + group selection +

@@ -43,6 +43,8 @@ dims:
 blocks:
   writer:
     stream_out: {{ pstream: rp }}
+    stream_out_kinds: {{ pstream: activation }}
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       rp: {{ op: linear, in: n, dims: {{ in: "n_heads * d_head", out: d_model }},
@@ -51,6 +53,8 @@ blocks:
     outputs: [o]
   reader:
     reads: [pstream]
+    read_kinds: {{ pstream: activation }}
+    input_kinds: [activation]
     graph:
       u: {{ op: add, in: [x, pstream], dim: d_model }}
     outputs: [u]
@@ -64,8 +68,8 @@ model:
     repeat: n_layers
     inputs: [embed]
     streams:
-      hidden: {{ carries: true }}
-      pstream: {{ shape: [B, s_ctx, d_model], src: "toy" }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      pstream: {{ edge_kind: activation, shape: [B, s_ctx, d_model], src: "toy" }}
     per_layer:
       assign:
         - {{ type: w, layers: ["0"] }}

@@ -17,6 +17,7 @@
 
 role: ffn_moe
 description: "Routed expert bank of squared-ReLU FFNs (up_proj, relu², down_proj), every weight [n_expert_copies, out, in]. Nemotron-H experts."
+input_kinds: [activation]
 graph:
   up_proj:      { op: linear, in: x, dims: { in: d_model, out: d_ffn, bias: "0" }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }
   relu_squared: { op: relu_squared, in: up_proj, dim: d_ffn }

@@ -65,7 +65,7 @@
     3072
    ],
    "signature": "embedding",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -82,7 +82,7 @@
     "output": "bf16",
     "weight": "bf16"
    },
-   "flops_per_rank": 49152.0,
+   "flops_per_rank": 98304.0,
    "kernel_params": {},
    "launch_rows": 8,
    "launch_rows_exact": "8",
@@ -127,7 +127,7 @@
     3072
    ],
    "signature": "rmsnorm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -191,7 +191,7 @@
     3072
    ],
    "signature": "gemm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -255,7 +255,7 @@
     8192
    ],
    "signature": "gemm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -319,7 +319,7 @@
     3072
    ],
    "signature": "gemm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -396,7 +396,7 @@
    ],
    "shape_weight": null,
    "signature": "gemm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -468,7 +468,7 @@
    ],
    "shape_weight": null,
    "signature": "gemm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -555,7 +555,7 @@
    ],
    "shape_weight": null,
    "signature": "rope",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -571,7 +571,7 @@
     "activation": "bf16",
     "output": "bf16"
    },
-   "flops_per_rank": 327680.0,
+   "flops_per_rank": 393216.0,
    "kernel_params": {},
    "launch_rows": 8,
    "launch_rows_exact": "8",
@@ -628,7 +628,7 @@
    ],
    "shape_weight": null,
    "signature": "silu_and_mul",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -645,7 +645,7 @@
     "output": "bf16",
     "weight": "bf16"
    },
-   "flops_per_rank": 73728.0,
+   "flops_per_rank": 122880.0,
    "kernel_params": {},
    "launch_rows": 8,
    "launch_rows_exact": "8",
@@ -702,7 +702,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -719,7 +719,7 @@
     "output": "bf16",
     "weight": "bf16"
    },
-   "flops_per_rank": 73728.0,
+   "flops_per_rank": 122880.0,
    "kernel_params": {},
    "launch_rows": 8,
    "launch_rows_exact": "8",
@@ -776,7 +776,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -793,7 +793,7 @@
     "output": "bf16",
     "weight": "bf16"
    },
-   "flops_per_rank": 73728.0,
+   "flops_per_rank": 122880.0,
    "kernel_params": {},
    "launch_rows": 8,
    "launch_rows_exact": "8",
@@ -850,7 +850,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   },
@@ -940,7 +940,7 @@
    ],
    "shape_weight": null,
    "signature": "gqa_attention",
-   "spec_hash": "b33967c523935115",
+   "spec_hash": "a5db1dd4182df015",
    "tp": 1,
    "variant": {}
   }

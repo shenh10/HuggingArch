@@ -40,7 +40,7 @@ cache:
     # allocates it `dtype=torch.float32` whatever q's dtype (fla
     # ops/common/fused_recurrent.py `fused_recurrent_fwd`; decode runs the
     # fused-recurrent kernel, :822).
-    - { state: recurrent_state, kind: recurrent_state, carrier: gla_recurrence, shape: [n_kv_heads, d_head, d_head], dtype: fp32 }
+    - { edge_kind: state, state: recurrent_state, kind: recurrent_state, carrier: gla_recurrence, shape: [n_kv_heads, d_head, d_head], dtype: fp32 }
 # Fixed-size recurrent state (FLA simple_gla): S ∈ [heads, d_k, d_v] per layer.
 # Billed once per request with constant (s_kv-independent) storage — real HBM in
 # the KV budget / max-batch, flat on the per-token growth chart. Ling: n_kv_heads=64,
@@ -75,6 +75,7 @@ custom_ops:
     carries_recurrent_state: true
     formula: "S_t = g_t · S_{t-1} + kᵀv;   o_t = q · S_t"
     description: "Gated linear-attention recurrence (FLA simple_gla / Lightning-2). Recurrent over s_ctx, no quadratic term."
+input_kinds: [activation]
 graph:
   # --- Fused QKV projection (no bias) ---
   query_key_value:

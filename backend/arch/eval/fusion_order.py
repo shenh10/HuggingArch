@@ -17,14 +17,21 @@ rewrite pays nothing for the many equally specific plans that share no op.
 """
 from __future__ import annotations
 
-from typing import Any, Mapping, Sequence
+from typing import Any, Mapping, Optional, Sequence
+
+from .analysis import Analysis
+from .analysis_surface import AnalysisProgramSurface
+from .layer import Layer, Rewrite
+from .values import Shape
 
 from .domain import Answers
 
 
 def refuse_tied_preemption(name: str, fusions: Sequence[Any], index: int,
-                           program: Any, analysis: Any, local_shapes: Any,
-                           graft: Any, card: Mapping[str, Any]) -> None:
+                           program: AnalysisProgramSurface, analysis: Analysis,
+                           local_shapes: Optional[Layer[Shape]],
+                           graft: Optional[Rewrite],
+                           card: Mapping[str, Any]) -> None:
     """Raise when the fusion at `index`, about to apply to `program`, and a
     later one of equal specificity would both take one node set there, on
     the card `card` (an environment; each probe asks it through an answerer
@@ -49,8 +56,10 @@ def refuse_tied_preemption(name: str, fusions: Sequence[Any], index: int,
                 f"names' order. Make one pattern larger, or bind one.")
 
 
-def _taken(fusion: Any, program: Any, analysis: Any, local_shapes: Any,
-           graft: Any, card: Mapping[str, Any]) -> frozenset:
+def _taken(fusion: Any, program: AnalysisProgramSurface,
+           analysis: Analysis, local_shapes: Optional[Layer[Shape]],
+           graft: Optional[Rewrite],
+           card: Mapping[str, Any]) -> frozenset:
     """The node sets `fusion` would take on `program`, each as its members."""
     _fused, step = fusion.rewrite(program, analysis, local_shapes, graft,
                                   Answers(card))

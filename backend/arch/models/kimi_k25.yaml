@@ -114,7 +114,7 @@ model:
   - name: language_model.model.layers
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     inputs: [language_model.model.embed_merge]
     per_layer:
       assign:

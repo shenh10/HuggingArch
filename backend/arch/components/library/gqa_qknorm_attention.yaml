@@ -17,8 +17,9 @@ params:
 cache:
   family: GQA
   entries:
-    - { node: k_rope, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: k_rope, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   q_proj:
     op: linear

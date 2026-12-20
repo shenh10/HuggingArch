@@ -88,6 +88,8 @@ to confirm the proposal addresses the original gap.
 
 ### 2. `patch.py`
 Structured Python module the promote tool consumes. EXACT format:
+The module is parsed for literal assignments, not imported or executed; it
+may contain only the three assignments below (and, optionally, a docstring).
 
 ```python
 """Proposal for <op_name> primitive.
@@ -105,9 +107,9 @@ DIM_SECTION_COMMENT = "<short section label>"
 NEW_DIM_SYMBOLS = ["..."]
 
 # Full `register_op(OpSpec(...))` call — appended to the bottom of
-# ops_registry.py. May reference module-level helpers like `_zero` that
-# already exist in ops_registry.py. Do NOT include `from ... import ...`
-# lines; ops_registry.py's existing imports are in scope.
+# ops_declarations.py. May reference module-level helpers like `_zero` that
+# already exist in ops_declarations.py. Do NOT include `from ... import ...`
+# lines; ops_declarations.py's existing imports are in scope.
 OP_REGISTRATIONS = '''
 register_op(OpSpec("<op_name>",
     flops_fn=lambda d: <expression using d["..."]>,
@@ -123,6 +125,10 @@ register_op(OpSpec("<op_name>",
 ))
 '''.strip()
 ```
+
+The registration string is interpreted by a restricted AST evaluator, not
+executed; keep it to one `register_op(OpSpec(...))` expression and the
+literal / helper-call syntax shown above.
 
 `layout_family` is required: it is the law every multi-GPU analysis lays the
 op out by.

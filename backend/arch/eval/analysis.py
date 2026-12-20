@@ -39,6 +39,7 @@ from .copies import CopyFactor
 from .layer import Layer, Rewrite
 from .occurrence import OccurrenceGraph, Reference, ReferenceTable
 from .program import Program
+from .analysis_surface import AnalysisProgramSurface as _AnalysisProgramSurface
 from ..cache_formats import CacheFormat
 from ..ops import ProcessorStep
 from ..dtypes import UnknownDtype, canonical, corpus_token, display_name
@@ -214,7 +215,7 @@ class MediaRows(NamedTuple):
 class Analysis:
     """One walk's output: layers over the program's nodes."""
 
-    program: Program
+    program: _AnalysisProgramSurface
     cost: Layer[Cost]
     shapes: Layer[Shape]
     # The binding this was evaluated against. An analysis is of a program AT a
@@ -444,6 +445,22 @@ class Analysis:
     #: rewrite merges without changing — the expert pools (`moe_pools`):
     #: a kernel fusion merges nodes, not pools — are read there.
     walked: Optional["Analysis"] = None
+
+    @property
+    def _cache_context_facts(self) -> cache_mod._CacheContextFacts:
+        """The derivation-side facts context coverage is allowed to read.
+
+        The property is deliberately private: it is the published runtime
+        boundary between the cache derivation and ``cache_context``, not a
+        general invitation for consumers to call cache internals through
+        ``Analysis``.
+        """
+        return cache_mod._CacheContextFacts()
+
+    @property
+    def _cache_access_facts(self) -> cache_mod._CacheAccessFacts:
+        """The derivation-side facts cache access views are allowed to read."""
+        return cache_mod._CacheAccessFacts()
 
     def at(self, point: Any, *,
            structure: Tuple[type, ...] = ()) -> "Analysis":
@@ -1827,9 +1844,13 @@ class Point:
     """One point a walk is read at, and how: the workload's counts there
     (`counts`, `{symbol name: number}`) and the caller's own counts it
     leaves free (`free`: the read walk stays a law in them). It keeps what its
-    readings have read (`seen`, `numbers`, `identities`): an object reached
-    by two readings at the point — the walk, read for the step and again
-    inside the serving layers built off it — is read once.
+    readings have read, by the structure boundary each reading declared
+    (`readings`), beside the structure-independent number and identity
+    readings (`numbers`, `identities`): an object reached by two readings at
+    the point under the same boundary — the walk, read for the step and again
+    inside the serving layers built off it — is read once, without a reading
+    that treats that object as a record being handed the copy a reading that
+    treated it as structure returned unchanged.
 
     `anchor`: the point is a sweep's anchor — the walk is read here only to
     be moved to other points, each a point of its own, and no number read
@@ -1839,7 +1860,8 @@ class Point:
     counts: Mapping[str, Any]
     free: FrozenSet[str] = frozenset()
     anchor: bool = False
-    seen: Dict[int, Tuple[Any, Any]] = field(default_factory=dict)
+    readings: Dict[Tuple[type, ...], Dict[int, Tuple[Any, Any]]] = field(
+        default_factory=dict)
     numbers: Dict[Any, Any] = field(default_factory=dict)
     identities: Dict[Any, Any] = field(default_factory=dict)
 
@@ -1947,7 +1969,7 @@ class _PointReading:
         self.point = point.counts
         self.free = point.free
         self.structure = (Program, *structure)
-        self._seen = point.seen
+        self._seen = point.readings.setdefault(self.structure, {})
         self._numbers = point.numbers
         self._identities = point.identities
 

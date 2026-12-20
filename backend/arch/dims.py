@@ -31,23 +31,25 @@ symbols the specs it has loaded declare for themselves (`LocalSymbols`).
 from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
+from contextlib import contextmanager
 import itertools
 import re
-import threading
 from dataclasses import dataclass
 from pathlib import Path
 from enum import Enum
-from typing import Any, Dict, FrozenSet, Iterable, Mapping, Optional, Tuple
+from types import MappingProxyType
+from typing import Any, Dict, FrozenSet, Iterable, Iterator, Mapping, Optional, Tuple
 
 import sympy as sp
 
 from backend.arch.law_text import LAW_OPERATORS
 from backend.code_trace.memo import memoize
+from backend.arch.registry_lock import REGISTRY_LOCK
 
 _REGISTRY_PATH = Path(__file__).parent / "dims.yaml"
 
 #: Process-local extras from a proposal `dims.yaml` fragment. Filled only by
-#: `apply_pending_op_patch` in a spec-gen child; serving traffic must not.
+#: the pending-op loader while it builds a snapshot; serving traffic must not.
 _PENDING: Dict[str, dict] = {}
 
 
@@ -642,7 +644,9 @@ class LocalSymbols:
     declared. One lock covers checks, installs and the merged table."""
 
     def __init__(self) -> None:
-        self._lock = threading.Lock()
+        # The process registry lock, not a private second lock: a snapshot or
+        # isolation context must be atomic with the op registry and pending
+        # overlay it can be restored beside.
         self._layers: Dict[int, Tuple[str, Dict[str, DimSymbol]]] = {}
         self._tokens = itertools.count(1)
         self._merged: Optional[Dict[str, DimSymbol]] = None
@@ -714,7 +718,7 @@ class LocalSymbols:
         them, or None when there are none."""
         if not entries:
             return None
-        with self._lock:
+        with REGISTRY_LOCK:
             parsed = self.parse(owner, entries)
             for name, sym in parsed.items():
                 # Another record's layer is neither named nor quoted.
@@ -739,9 +743,45 @@ class LocalSymbols:
     def withdraw(self, token: Optional[int]) -> None:
         if token is None:
             return
-        with self._lock:
+        with REGISTRY_LOCK:
             if self._layers.pop(token, None) is not None:
                 self._merged = None
+
+    def layers_snapshot(self) -> Mapping[int, "LocalSymbolLayer"]:
+        """An immutable copy of the live layers, keyed by their tokens."""
+        with REGISTRY_LOCK:
+            return MappingProxyType({
+                token: LocalSymbolLayer(
+                    owner=owner,
+                    symbols=MappingProxyType(dict(layer)),
+                )
+                for token, (owner, layer) in self._layers.items()
+            })
+
+    def restore(self, layers: Mapping[int, "LocalSymbolLayer"]) -> None:
+        """Replace the live layers with an explicit snapshot."""
+        with REGISTRY_LOCK:
+            self._layers = {
+                token: (layer.owner, dict(layer.symbols))
+                for token, layer in layers.items()
+            }
+            self._merged = None
+
+    def install_only(self, owner: str,
+                     entries: Mapping[str, Any]) -> None:
+        """Parse and install `owner` as the sole local layer.
+
+        Parsing happens before replacement, so an invalid row leaves the
+        current layers untouched. Callers that need the old layers back must
+        hold a snapshot.
+        """
+        parsed = self.parse(owner, entries or {})
+        with REGISTRY_LOCK:
+            self._layers.clear()
+            if parsed:
+                token = next(self._tokens)
+                self._layers[token] = (owner, parsed)
+            self._merged = None
 
     def merged(self) -> Dict[str, DimSymbol]:
         """dims.yaml ∪ every live layer. A dict merge, not a re-parse.
@@ -753,7 +793,7 @@ class LocalSymbols:
         merged = self._merged
         if merged is not None:
             return merged
-        with self._lock:
+        with REGISTRY_LOCK:
             if self._merged is None:
                 table = dict(_load_base()[0])
                 for _owner, layer in self._layers.values():
@@ -764,7 +804,7 @@ class LocalSymbols:
 
     def reset(self) -> None:
         """Forget the merged table (the base changed)."""
-        with self._lock:
+        with REGISTRY_LOCK:
             self._merged = None
 
 
@@ -785,6 +825,25 @@ def _numeric(sym: DimSymbol) -> Tuple[Any, ...]:
     return (sym.kind, frozenset(sym.shardable_by), sym.derived, sym.default)
 
 
+@dataclass(frozen=True)
+class LocalSymbolLayer:
+    """One spec-local dim layer in a snapshot."""
+
+    owner: str
+    symbols: Mapping[str, DimSymbol]
+
+
+@dataclass(frozen=True)
+class LocalSymbolSnapshot:
+    """A point-in-time copy of every live spec-local dim layer."""
+
+    layers: Mapping[int, LocalSymbolLayer]
+
+    def install(self) -> None:
+        """Restore exactly these layers."""
+        LOCAL.restore(self.layers)
+
+
 LOCAL = LocalSymbols()
 
 
@@ -795,6 +854,31 @@ def declare_local(owner: str, entries: Mapping[str, Any]) -> Optional[int]:
 
 def withdraw_local(token: Optional[int]) -> None:
     LOCAL.withdraw(token)
+
+
+def local_layers_snapshot() -> LocalSymbolSnapshot:
+    """Copy the live spec-local layers for explicit restore."""
+    return LocalSymbolSnapshot(layers=LOCAL.layers_snapshot())
+
+
+@contextmanager
+def local_symbols_context(
+    entries: Mapping[str, Any], owner: str = "",
+) -> Iterator[Mapping[str, DimSymbol]]:
+    """See the base registry plus only `entries`, then restore all layers.
+
+    The lock is held for the body. Code inside the context may use global
+    projections (`dims.get`, the shard policy) without inheriting another
+    loaded spec's local vocabulary; code outside it still sees the loader's
+    complete live layers.
+    """
+    with REGISTRY_LOCK:
+        before = LOCAL.layers_snapshot()
+        LOCAL.install_only(owner, entries)
+        try:
+            yield LOCAL.merged()
+        finally:
+            LOCAL.restore(before)
 
 
 def local_symbols(entries: Mapping[str, Any], owner: str = "") -> Dict[str, DimSymbol]:
@@ -874,25 +958,33 @@ def overlay_pending(entries: Optional[Mapping[str, Mapping]] = None) -> None:
     fails here instead of poisoning later `_load` calls. Does not write
     `dims.yaml`. Replaces any previous overlay.
     """
-    _PENDING.clear()
-    _reload_base()
-    if entries is None:
-        return
-    try:
-        validate_fragment(entries)
-        for name, entry in entries.items():
-            _PENDING[str(name)] = dict(entry)
-        _reload_base()
-        _load_base()
-    except Exception:
+    with REGISTRY_LOCK:
         _PENDING.clear()
         _reload_base()
-        raise
+        if entries is None:
+            return
+        try:
+            validate_fragment(entries)
+            for name, entry in entries.items():
+                _PENDING[str(name)] = dict(entry)
+            _reload_base()
+            _load_base()
+        except Exception:
+            _PENDING.clear()
+            _reload_base()
+            raise
+
+
+def pending_overlay_entries() -> Mapping[str, Mapping[str, Any]]:
+    """A copied read of the live pending dim overlay."""
+    with REGISTRY_LOCK:
+        return {name: dict(entry) for name, entry in _PENDING.items()}
 
 
 def _reload_base() -> None:
     _load_base.cache_clear()
     world_by_label.cache_clear()
+    # Only the cached merged table is dropped; live spec-local layers stay.
     LOCAL.reset()
 
 

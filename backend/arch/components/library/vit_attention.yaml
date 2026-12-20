@@ -12,6 +12,7 @@ description: "ViT-style attention with biased QKV/proj projections. Vision encod
 cache:
   family: ViT
   entries: []
+input_kinds: [activation]
 graph:
   wqkv:           { op: linear, in: x, dims: { in: d_model, out: "3 * d_model", bias: Fb }, weight_axes: [{ segments: [{ segment: q, extent: d_model, world: attention, parts: n_heads, fit: replica_cells }, { segment: k, extent: d_model, world: attention, parts: n_heads, fit: replica_cells }, { segment: v, extent: d_model, world: attention, parts: n_heads, fit: replica_cells }] }, { replicated: true }] }
   # Split the fused projection three ways along the last dim.

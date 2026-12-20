@@ -13,7 +13,8 @@ Three independent readers used by the system prompt:
     can never drift from ops.py.
   • `schema_registry_tables()` — the vocabulary tables `schema.md` quotes
     (roles, cache families and slot kinds, quant schemes, custom-op
-    `shape_kind` / `input_roles`), rendered from their registries.
+    `shape_kind` / `input_roles` / `input_usages` / edge kinds), rendered from their
+    registries.
 """
 from __future__ import annotations
 
@@ -23,8 +24,13 @@ from typing import Dict, List, Tuple
 
 from backend.arch.cache_families import all_families, slot_kinds
 from backend.arch.ops import OP_REGISTRY
-from backend.arch.ops_base import AXIS_USE_CATEGORIES, INPUT_ROLES
-from backend.arch.ops_registry import stripped_op_names
+from backend.arch.ops_base import (
+    AXIS_USE_CATEGORIES,
+    EDGE_KIND_VOCABULARY,
+    INPUT_ROLES,
+    INPUT_USAGE_VOCABULARY,
+)
+from backend.arch.registry_config import stripped_op_names
 from backend.arch.quant_schemes import QUANT_SCHEMES, SCHEME_NONE
 from backend.arch.roles import all_roles
 from backend.arch.schema.custom_ops import CustomOpSpec
@@ -294,6 +300,16 @@ def build_input_roles_list() -> str:
     return _codes(r.key for r in INPUT_ROLES)
 
 
+def build_input_usages_list() -> str:
+    """The operand usages a custom op's `input_usages` may name."""
+    return _codes(INPUT_USAGE_VOCABULARY)
+
+
+def build_edge_kinds_list() -> str:
+    """The edge kinds a custom op's operands and output may carry."""
+    return _codes(EDGE_KIND_VOCABULARY)
+
+
 def build_quant_schemes_doc() -> str:
     """Every registered quant scheme: the fields a `per_role` / override
     entry supplies, their defaults, the `format` / `strategy` values the
@@ -336,6 +352,8 @@ def schema_registry_tables() -> Dict[str, str]:
         "{cache_slot_kinds_table}": build_cache_slot_kinds_doc(),
         "{yaml_shape_kinds}": build_yaml_shape_kinds_list(),
         "{input_roles}": build_input_roles_list(),
+        "{input_usages}": build_input_usages_list(),
+        "{edge_kinds}": build_edge_kinds_list(),
         "{axis_use_categories}": build_axis_use_categories_list(),
         "{quant_schemes_table}": build_quant_schemes_doc(),
     }

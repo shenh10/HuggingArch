@@ -18,15 +18,16 @@ BlockGraphs directly. Rendering, materialize's test path, and the
 inference layer (weight_breakdown / capacity) consume structure from
 here.
 
-Layout: `nodes` holds the IR data types, `build` constructs them
-(`SpecTreeWalker` + `iter_tree`), `projections` answers questions off
-the tree. Internal dim resolution goes through `eval.dim.eval_dim_expr`
+Layout: `nodes` holds the IR data types, `build` constructs the raw walk
+(`SpecTreeWalker` + `iter_tree`), `finalization` owns post-build wiring /
+references / ties / weight names, `stream_table` owns the inner-stream
+reader/writer schedule, and `projections` answers questions off the tree.
+Internal dim resolution goes through `eval.dim.eval_dim_expr`
 — the same funnel the evaluator uses — so IR stays mode-agnostic even
 though the current public APIs return numeric data only.
 """
 from .build import (
     SpecTreeWalker,
-    StreamReadRefusal,
     compute_dispatch_zone,
     enumerate_blocks,
     model_spine,
@@ -40,10 +41,13 @@ from .build import (
     populate_weight_names,
     wire_parents_and_uids,
 )
+from .stream_table import StreamReadRefusal
 from .nodes import (
     BlockMeta,
     InputRef,
+    IRScopeView,
     LeafTensor,
+    PublishedSpecIRTree,
     SpecIRNode,
     SpecIRTree,
     STACK_ENTRY,
@@ -73,8 +77,10 @@ from .projections import (
 __all__ = [
     "STACK_ENTRY",
     "BlockMeta",
+    "IRScopeView",
     "InputRef",
     "LeafTensor",
+    "PublishedSpecIRTree",
     "SpecIRNode",
     "SpecIRTree",
     "SpecTreeWalker",

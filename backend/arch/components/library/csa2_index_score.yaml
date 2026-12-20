@@ -26,6 +26,7 @@
 
 description: "CSA2 indexer scoring pass: wq_b + partial RoPE query heads against one shared key per compressed position, rectified and combined by weights_proj into one logit per compressed position."
 inputs: [x, q_norm, index_key]
+input_kinds: [activation, activation, cache]
 graph:
   wq_b:         { op: linear, in: q_norm, dims: { in: d_q_lora, out: "n_indexer_heads * d_indexer_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_split:      { op: head_split, in: wq_b, dims: { n_heads: n_indexer_heads, d_head: d_indexer_head } }

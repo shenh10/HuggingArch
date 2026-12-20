@@ -20,8 +20,9 @@ description: "MLA decode-time absorbed form with `dense` output (vs `o_proj`). B
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
+input_kinds: [activation]
 graph:
   # --- Q path: LoRA down/up, unchanged by absorption ---
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

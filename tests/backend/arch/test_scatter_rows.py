@@ -26,12 +26,14 @@ dims:
   n_layers: "2"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
     outputs: [o]
   wide:
     inputs: [x, y]
+    input_kinds: [activation, activation]
     graph:
       o: {{ op: add, in: [x, y], dim: d_model }}
     outputs: [o]
@@ -62,17 +64,17 @@ _SLOTS = ('prompt_slots: { domain: pixel_values, defines: true, '
 
 MERGED = f"""\
   - {{ name: merge, op: scatter_rows_replace, inputs: [embed, vis.patch], {_SLOTS} }}
-  - {{ name: layers, repeat: n_layers, streams: {{ hidden: {{ carries: true }} }}, template: blk, inputs: [merge] }}"""
+  - {{ name: layers, repeat: n_layers, streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: blk, inputs: [merge] }}"""
 
 TWO_INPUTS = f"""\
-  - {{ name: layers, repeat: n_layers, streams: {{ hidden: {{ carries: true }} }}, template: blk, inputs: [embed, vis.patch], {_SLOTS} }}"""
+  - {{ name: layers, repeat: n_layers, streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: blk, inputs: [embed, vis.patch], {_SLOTS} }}"""
 
 PER_LAYER_EMPTY_WIDE = f"""\
   - {{ name: merge, op: scatter_rows_replace, inputs: [embed, vis.patch], {_SLOTS} }}
   - name: layers
     repeat: n_layers
     inputs: [merge]
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: wide, range: ["1", "0"] }}

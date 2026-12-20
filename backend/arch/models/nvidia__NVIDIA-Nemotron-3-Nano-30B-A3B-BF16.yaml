@@ -52,6 +52,7 @@ dims:
 # Each NemotronHBlock is a SINGLE-norm wrapper: norm -> mixer -> +residual.
 blocks:
   nemotron_attention_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: gqa_nope_attention, in: norm }
@@ -59,6 +60,7 @@ blocks:
     outputs: [out]
 
   nemotron_mamba_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: nemotron_h_mamba_mixer, in: norm }
@@ -66,6 +68,7 @@ blocks:
     outputs: [out]
 
   nemotron_moe_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: moe_ffn_relu2_shared, in: norm }
@@ -81,7 +84,7 @@ model:
     inputs: [backbone.embeddings]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # 6 attention layers ('*' in hybrid_override_pattern).

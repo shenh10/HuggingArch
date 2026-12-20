@@ -49,6 +49,7 @@ dims:
 blocks:
   blk:
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     graph:
       tbl: {{ op: parameter_tensor, shape: [n_vocab, n_experts_active], weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
       sc: {{ op: linear, in: x, dims: {{ in: d_model, out: n_experts }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -64,7 +65,7 @@ model:
       dims: {{ n_vocab: n_vocab, d_model: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, template: blk, repeat: "1", inputs: [table, input_ids],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: n_vocab }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

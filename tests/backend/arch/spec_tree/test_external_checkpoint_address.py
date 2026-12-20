@@ -53,6 +53,7 @@ VALID = textwrap.dedent(f"""\
       n_layers: "4"
     blocks:
       first:
+        input_kinds: [activation]
         graph:
           mlp_query: {{ op: parameter_vector, dim: d_model, module: null,
                         checkpoint: {{ prefix: model.bank, index: stack, offset: "0" }},
@@ -60,6 +61,7 @@ VALID = textwrap.dedent(f"""\
           out: {{ op: mul, in: [x, mlp_query], dim: d_model }}
         outputs: [out]
       rest:
+        input_kinds: [activation]
         graph:
           norm: {{ op: rmsnorm, in: x, dim: d_model,
                    weight_axes: [{{ replicated: true }}] }}
@@ -85,7 +87,7 @@ VALID = textwrap.dedent(f"""\
       - name: layers
         inputs: [embed]
         repeat: n_layers
-        streams: {{ hidden: {{ carries: true }} }}
+        streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
         per_layer:
           assign:
             - {{ type: first, layers: ["0"] }}
@@ -233,6 +235,7 @@ def test_stack_address_outside_an_indexed_block_is_refused():
         dims: {{ d_model: config.hidden_size, n_vocab: config.vocab_size }}
         blocks:
           standalone:
+            input_kinds: [activation]
             graph:
               query: {{ op: parameter_vector, dim: d_model, module: null,
                         checkpoint: {{ prefix: model.bank, index: stack }},
@@ -261,6 +264,7 @@ def test_stack_address_in_a_one_shot_template_is_refused():
         dims: {{ d_model: config.hidden_size, n_vocab: config.vocab_size }}
         blocks:
           standalone:
+            input_kinds: [activation]
             graph:
               query: {{ op: parameter_vector, dim: d_model, module: null,
                         checkpoint: {{ prefix: model.bank, index: stack, offset: "0" }},

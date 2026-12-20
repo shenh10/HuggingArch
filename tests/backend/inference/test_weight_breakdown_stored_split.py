@@ -35,6 +35,7 @@ dims:
   n_ngram_heads: "{ROWS}"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [n]
@@ -49,7 +50,7 @@ model:
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}],
       stored_split: {{ axis: 0, parts: "{PARTS}", segment: "shard_{{i}}" }} }}
   - {{ name: layers, template: blk, repeat: "1", inputs: [embed_tokens],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{ hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [layers], weight_axes: [{{ replicated: true }}] }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [norm],
       dims: {{ in: d_model, out: n_vocab }},

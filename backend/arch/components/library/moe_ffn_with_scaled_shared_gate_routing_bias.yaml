@@ -17,6 +17,7 @@
 
 role: ffn_moe
 description: "moe_ffn_with_scaled_shared + noaux_tc routing. Moonlight."
+input_kinds: [activation]
 graph:
   gate:          { op: router_noaux_tc, in: x }
   permute:       { op: permute, in: [x, gate] }

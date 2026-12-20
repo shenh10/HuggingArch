@@ -26,19 +26,21 @@ description: "MLA + DSA decode-time absorbed form. Latent KV (d_kv_lora+d_qk_rop
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
     # No format here: the stored format is the serving stack's, declared per
     # model (`quant_context.cache_formats.index_key`) — FP8 with an F32
     # scale per 128 channels for DeepSeek-V3.2 and GLM-MoE-DSA alike. HF's
     # GlmMoeDsaIndexer keeps it BF16; serving does not.
-    - { node: indexer.key_concat, kind: index_key }
+    - { edge_kind: cache, node: indexer.key_concat, kind: index_key }
 
 attn_variant: DSA
 # The decode form still computes the top-K, and the shared-indexer decode
 # form (`mla_dsa_attention_shared_absorbed`) still reads it: the same
 # `dsa_topk` stream `mla_dsa_attention` produces.
 stream_out: { dsa_topk: dsa_topk_mask }
+stream_out_kinds: { dsa_topk: mask }
+input_kinds: [activation]
 graph:
   # --- Q path: compress → split heads → absorb W_uk (d_qk_nope→d_kv_lora) ---
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

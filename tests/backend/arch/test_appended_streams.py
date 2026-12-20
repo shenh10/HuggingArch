@@ -36,17 +36,21 @@ dims:
   n_deepstack: {n_deepstack}
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
     outputs: [o]
   tap:
+    input_kinds: [activation]
     graph:
       proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }},
                weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
     outputs: [proj]
   inject:
     reads: [feat]
+    read_kinds: {{ feat: activation }}
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -74,23 +78,23 @@ model:
         repeat: n_vis_layers
         inputs: [vis.patch]
         streams:
-          hidden: {{ carries: true }}
-          taps: {{ from: hidden, after: {after}, index: {index}, src: "if i in taps" }}
+          hidden: {{ edge_kind: activation, carries: true }}
+          taps: {{ edge_kind: activation, from: hidden, after: {after}, index: {index}, src: "if i in taps" }}
       - name: vis.mergers
         template: tap
         repeat: {reader_repeat}
         checkpoint: {{ prefix: vis.mergers, index: local }}
         inputs: [taps]
         streams:
-          feat: {{ from: out, after: every, index: block, src: "feats.append(f)" }}
+          feat: {{ edge_kind: activation, from: out, after: every, index: block, src: "feats.append(f)" }}
   - {{ name: merge, op: scatter_rows_replace, inputs: [embed, vis.blocks],
       prompt_slots: {{ domain: pixel_values, defines: true, source_anchor: "a test merge" }} }}
   - name: layers
     repeat: n_layers
     inputs: [merge]
     streams:
-      hidden: {{ carries: true }}
-      feat: {{ read: each, prompt_slots: {{ domain: pixel_values, defines: false, source_anchor: "a test deepstack add" }} }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      feat: {{ edge_kind: activation, read: each, prompt_slots: {{ domain: pixel_values, defines: false, source_anchor: "a test deepstack add" }} }}
     per_layer:
       assign:
         - {{ type: ds, {ds} }}
@@ -106,7 +110,7 @@ model:
 #: The decoder's read of the mergers' outputs: it adds onto the image
 #: positions the merge defines.
 FEAT_READ = next(line + "\n" for line in SPEC.splitlines()
-                 if line.startswith("      feat: {{ read: each"))
+                 if line.startswith("      feat: {{ edge_kind: activation, read: each"))
 
 
 def _resolved(model_type: str, *, after="[1, 3]", index="block",
@@ -167,19 +171,19 @@ class TestIterations:
     """What an index counts is declared, because the corpus uses both."""
 
     def test_block_counts_blocks(self):
-        spec = StreamSpec(**{"from": "hidden", "after": [8, 16, 24, -1],
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": [8, 16, 24, -1],
                              "index": "block", "src": "a"})
         assert spec.iterations(27, {}, _no_dim) == (8, 16, 24, 26)
 
     def test_hidden_states_counts_the_input_first(self):
         # HF `hidden_states[0]` is the stack's input and `[-2]` is after
         # block n-2 (Llava's `vision_feature_layer: -2`).
-        spec = StreamSpec(**{"from": "hidden", "after": [0, 9, -2],
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": [0, 9, -2],
                              "index": "hidden_states", "src": "a"})
         assert spec.iterations(27, {}, _no_dim) == (-1, 8, 25)
 
     def test_every_is_each_iteration(self):
-        spec = StreamSpec(**{"from": "out", "after": "every",
+        spec = StreamSpec(edge_kind="activation", **{"from": "out", "after": "every",
                              "index": "block", "src": "a"})
         assert spec.iterations(3, {}, _no_dim) == (0, 1, 2)
 
@@ -187,7 +191,7 @@ class TestIterations:
         ([27], "block"), ([28], "hidden_states"), ([-28], "block"),
         ([3, 3], "block"), ([5, 2], "block")])
     def test_what_names_no_iteration_is_refused(self, after, index):
-        spec = StreamSpec(**{"from": "hidden", "after": after,
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": after,
                              "index": index, "src": "a"})
         with pytest.raises(ValueError):
             spec.iterations(27, {}, _no_dim)
@@ -197,7 +201,7 @@ class TestIterations:
         ref = "config.vision_config.deepstack_visual_indexes"
 
         def spec(after):
-            return StreamSpec(**{"from": "hidden", "after": after,
+            return StreamSpec(edge_kind="activation", **{"from": "hidden", "after": after,
                                  "index": "block", "src": "a"})
 
         assert spec(ref).iterations(27, cfg, _no_dim) == (8, 16, 24)
@@ -226,24 +230,24 @@ class TestDeclaration:
     ])
     def test_refused_at_schema(self, fields, match):
         with pytest.raises(ValueError, match=match):
-            StreamSpec(**fields)
+            StreamSpec(edge_kind="activation", **fields)
 
     def test_read_all_is_refused_on_a_reading_stack(self):
         # `read: all` belongs to the appending declaration; a stack that
         # reads another stack's stream reads it element by element.
         with pytest.raises(Exception, match="on the appending declaration"):
             _resolved("as_read_all", edit=lambda spec: spec.replace(
-                "feat: {{ read: each,", "feat: {{ read: all,", 1))
+                "feat: {{ edge_kind: activation, read: each,", "feat: {{ edge_kind: activation, read: all,", 1))
 
     def test_a_carrying_stack_appends_its_carried_stream(self):
         with pytest.raises(Exception, match="what it appends"):
             _resolved("as_from_out_chain", edit=lambda spec: spec.replace(
-                "taps: {{ from: hidden,", "taps: {{ from: out,", 1))
+                "taps: {{ edge_kind: activation, from: hidden,", "taps: {{ edge_kind: activation, from: out,", 1))
 
     def test_a_parallel_stack_appends_its_output(self):
         with pytest.raises(Exception, match="`from: out`"):
             _resolved("as_from_hidden_par", edit=lambda spec: spec.replace(
-                "feat: {{ from: out,", "feat: {{ from: hidden,", 1))
+                "feat: {{ edge_kind: activation, from: out,", "feat: {{ edge_kind: activation, from: hidden,", 1))
 
 
 class TestBoundaryRead:
@@ -293,10 +297,10 @@ class TestBoundaryRead:
     def test_a_carrying_stack_does_not_read_at_its_boundary(self):
         with pytest.raises(Exception, match="carries no stream"):
             _resolved("as_chain_reader", edit=lambda spec: spec.replace(
-                "        streams:\n          feat: {{ from: out,",
+                "        streams:\n          feat: {{ edge_kind: activation, from: out,",
                 "        streams:\n"
-                "          hidden: {{ carries: true }}\n"
-                "          feat: {{ from: hidden,", 1))
+                "          hidden: {{ edge_kind: activation, carries: true }}\n"
+                "          feat: {{ edge_kind: activation, from: hidden,", 1))
 
     def test_a_parallel_stack_is_not_read_by_name(self):
         with pytest.raises(Exception, match=re.escape("reads 'vis.mergers' by name")):
@@ -353,7 +357,7 @@ class TestInnerRead:
     def test_the_reference_names_an_appended_stream(self):
         with pytest.raises(Exception, match="no earlier stack appends"):
             _resolved("as_inner_unknown", edit=lambda spec: spec.replace(
-                FEAT_READ, FEAT_READ + "      other: {{ read: each }}\n", 1))
+                FEAT_READ, FEAT_READ + "      other: {{ edge_kind: activation, read: each }}\n", 1))
 
 
 class TestNames:
@@ -371,19 +375,20 @@ class TestNames:
     def test_an_appended_stream_has_one_producing_declaration(self):
         with pytest.raises(Exception, match="and again by"):
             _resolved("as_twice", edit=lambda spec: spec.replace(
-                "feat: {{ from: out,", "taps: {{ from: out,", 1))
+                "feat: {{ edge_kind: activation, from: out,", "taps: {{ edge_kind: activation, from: out,", 1))
 
     def test_an_appended_stream_is_not_an_inner_stream_too(self):
         with pytest.raises(Exception, match="both as an appended stream and "
                            "as an inner stream"):
             _resolved("as_inner_clash", edit=lambda spec: spec.replace(
-                FEAT_READ, FEAT_READ + "      taps: {{ src: a }}\n", 1))
+                FEAT_READ, FEAT_READ + "      taps: {{ edge_kind: activation, src: a }}\n", 1))
 
     def test_a_component_does_not_write_an_appended_stream(self):
         with pytest.raises(Exception, match="written by its stack"):
             _resolved("as_stream_out", edit=lambda spec: spec.replace(
                 "    outputs: [proj]\n",
-                "    outputs: [proj]\n    stream_out: {{ feat: proj }}\n", 1))
+                "    outputs: [proj]\n    stream_out: {{ feat: proj }}\n"
+                "    stream_out_kinds: {{ feat: activation }}\n", 1))
 
 
 class TestPipeline:
@@ -457,7 +462,7 @@ class TestParallelGroups:
               reads="g"):
         from backend.arch.schema import (ArchSpec, BlockGraph, GraphNode,
                                          ModelLayer, StreamSpec)
-        hidden = {"hidden": StreamSpec(carries=True)}
+        hidden = {"hidden": StreamSpec(edge_kind="activation", carries=True)}
         child = ModelLayer(
             name="g.layers", template="block", inputs=["norm"],
             repeat=child_repeat,
@@ -506,13 +511,14 @@ def test_one_stack_reads_a_stream_one_way():
         _resolved("as_both_ways", edit=lambda spec: spec.replace(
             "        inputs: [taps]\n        streams:\n",
             "        inputs: [taps]\n        streams:\n"
-            "          taps: {{ read: each }}\n", 1))
+            "          taps: {{ edge_kind: activation, read: each }}\n", 1))
 
 
 #: The mergers split like vLLM's deepstack mergers: fc1 column-parallel,
 #: fc2 row-parallel, so each element leaves its merger as a pending sum.
 SPLIT_TAP = """\
   tap:
+    input_kinds: [activation]
     graph:
       fc1: {{ op: linear, in: x, dims: {{ in: d_model, out: d_ffn }},
               weight_axes: [{{ world: dense_ffn, parts: d_ffn, fit: exact }}, {{ replicated: true }}] }}

@@ -28,6 +28,7 @@ dims:
   n_layers: config.num_hidden_layers
 blocks:
   fixed:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: {norm_dim} }}
     outputs: [n]
@@ -37,7 +38,7 @@ model:
   - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
       dims: {{ n_vocab: d_model, d_model: d_model }} }}
   - {{ name: layers, repeat: "{repeat}", template: fixed, inputs: [embed],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers] }}
 """

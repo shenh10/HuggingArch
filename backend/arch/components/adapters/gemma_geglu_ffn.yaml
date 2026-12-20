@@ -9,6 +9,7 @@
 role: ffn_dense
 description: "Gemma GeGLU FFN: gated_ffn with tanh-approximate GELU (hidden_activation gelu_pytorch_tanh)."
 
+input_kinds: [activation]
 graph:
   ffn:
     module: null

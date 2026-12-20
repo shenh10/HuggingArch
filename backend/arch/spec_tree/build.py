@@ -1,40 +1,41 @@
-"""`iter_tree` — the walk from authored spec to `SpecIRTree`.
+"""`iter_tree` — the walk from authored spec to a raw `SpecIRTree`.
 
 `SpecTreeWalker` expands component invocations, `<param>` bindings and
-multiplicity into the IR tree; `finalize_ir_tree` then wires parents and
-uids, the dispatch zone, and the checkpoint weight names. This file is
-the whole of how the tree comes to be — the types it builds live in
-`nodes`, the questions answered off the tree live in `projections`.
+multiplicity into the IR forest. The next construction stage — parent /
+uid wiring, input-reference resolution, ties, and checkpoint weight names —
+is owned by `finalization`. This file owns the walk and raw IR assembly;
+the types it builds live in `nodes`, the inner-stream reader/writer schedule
+lives in `stream_table`, and the questions answered off the tree live in
+`projections`.
 """
 from __future__ import annotations
 
 from dataclasses import replace
 from typing import Any, Dict, List, Literal, Optional, Sequence, Tuple
 
-from backend.arch.ops import COMBINE_OP, DISPATCH_OP, is_identity_source
+from backend.arch.ops import COMBINE_OP, DISPATCH_OP
 from backend.arch.schema import (CheckpointAddress, HISTORY_AXIS, OWN_NAME,
                                  resolve_config_bool, resolve_op_declaration)
 from backend.arch import dims as dims_registry
 from backend.arch.block_label import (derive_block_label, differing_slots,
                                       distinct_block_labels)
 from backend.arch.ops import OP_REGISTRY
-from backend.arch.op_names import may_only_cover, op_names
 from backend.arch.eval.dim import eval_dim_expr, names_of, value_of, varies
 from backend.arch.eval.binding import rederived_values
-from backend.arch.spec_id_compose import compose_weight_name
-
-from backend.arch.eval.refusal import SpecRefusal
-from backend.arch.dim_resolution import config_path_value
-from backend.arch.schema.model import (LayerMap, NearestLayer, PassRead,
-                                       StreamLayerRef, relative_distance)
-from backend.arch.schema.guards import (
-    _tied_weight_shape, _validate_tied_weight_geometry)
 from backend.arch.schema.graph import GraphNode
 from backend.arch.schema.markers import _OwnName
 
+from .model_paths import layer_at, named_earlier
+from .finalization import (
+    RawSpecIRTree,
+    finalize_ir_tree as finalize_ir_tree,
+    populate_weight_names as populate_weight_names,
+    resolve_tied_weights as resolve_tied_weights,
+    wire_parents_and_uids as wire_parents_and_uids,
+)
 from .nodes import (
-    BlockMeta, InputRef, SpecIRNode, SpecIRTree, SpineEntry, StackReads,
-    STACK_ENTRY, StepLoopPlan, StreamAt, TreeStream,
+    BlockMeta, InputRef, PublishedSpecIRTree, SpecIRNode, SpecIRTree,
+    SpineEntry, StackReads, StepLoopPlan, TreeStream,
 )
 
 
@@ -56,9 +57,16 @@ def _copy_recipe(ir_node: SpecIRNode, graph: Any) -> None:
     ir_node.formals = tuple(graph.inputs or ())
     ir_node.secondary_outputs = tuple(
         (k, str(v)) for k, v in (graph.secondary_outputs or {}).items())
+    ir_node.secondary_output_kinds = tuple(
+        (k, str(v))
+        for k, v in (graph.secondary_output_kinds or {}).items())
     ir_node.stream_out = tuple(
         (k, str(v)) for k, v in (graph.stream_out or {}).items())
+    ir_node.stream_out_kinds = tuple(
+        (k, str(v)) for k, v in (graph.stream_out_kinds or {}).items())
     ir_node.stream_reads = tuple(graph.reads or ())
+    ir_node.stream_read_kinds = tuple(
+        (k, str(v)) for k, v in (graph.read_kinds or {}).items())
     ir_node.kv_cached = tuple(graph.kv_cached or ())
     ir_node.kv_entries = tuple(graph.cache.entries if graph.cache else ())
     ir_node.kv_states = tuple(graph.kv_states or ())
@@ -98,6 +106,8 @@ def _reads_of(layer) -> StackReads:
         (name, tuple(str(axis) for axis in spec.shape))
         for name, spec in layer.streams.items()
         if spec.shape)
+    edge_kinds = tuple(
+        (name, spec.edge_kind) for name, spec in layer.streams.items())
     return StackReads(
         name=layer.name or "",
         each=tuple(layer.read_streams),
@@ -107,6 +117,7 @@ def _reads_of(layer) -> StackReads:
         carried=carried,
         restart_each_pass=restart_each_pass,
         shapes=shapes,
+        edge_kinds=edge_kinds,
     )
 
 
@@ -135,14 +146,6 @@ def spine_of_spec(spec) -> Tuple[
 
     walk(spec.model, ())
     return appended, stack_reads
-
-
-def layer_at(spec, path: Tuple[int, ...]):
-    """The `ModelLayer` a `layer_path` locates. Construction pointer, not order."""
-    layer = spec.model[path[0]]
-    for index in path[1:]:
-        layer = layer.layers[index]
-    return layer
 
 
 def model_spine(resolved) -> Tuple[SpineEntry, ...]:
@@ -247,6 +250,7 @@ def stream_spine(resolved) -> Tuple[
                     writers=rec.writers,
                     from_=spec.from_ or "",
                     slice=(None if crop is None else (crop.axis, crop.start)),
+                    edge_kind=spec.edge_kind,
                     kind="before" if spec.before is not None else "after",
                 )
 
@@ -321,7 +325,12 @@ class _BlockEnumerator:
             outputs=tuple(block.outputs or ()),
             stream_out=tuple((k, str(v))
                              for k, v in (block.stream_out or {}).items()),
+            stream_out_kinds=tuple(
+                (k, str(v))
+                for k, v in (block.stream_out_kinds or {}).items()),
             stream_reads=tuple(block.reads or ()),
+            stream_read_kinds=tuple(
+                (k, str(v)) for k, v in (block.read_kinds or {}).items()),
             kv_cached=tuple(block.kv_cached or ()),
             wrapper_op=block.synth_template or adapter[0],
             wrapper_params=dict(block.synth_params or adapter[1] or {}),
@@ -426,7 +435,7 @@ class _BlockEnumerator:
         self.out.append(BlockMeta(
             tied_to=layer.call,
             tied_to_path=(
-                (_named_earlier(self.resolved.spec.model[:layer_path[0]],
+                (named_earlier(self.resolved.spec.model[:layer_path[0]],
                                 layer.call),)
                 if layer.call is not None else None),
             template_name=layer.template,
@@ -628,7 +637,7 @@ class _BlockEnumerator:
                     # A call of a group: each assignment runs the called
                     # group's at the same place.
                     **({"tied_to": layer.call,
-                        "tied_to_path": (_named_earlier(
+                        "tied_to_path": (named_earlier(
                             self.resolved.spec.model[:layer_path[0]],
                             layer.call), sub_index)}
                        if layer.call is not None else {}),
@@ -660,11 +669,11 @@ class _BlockEnumerator:
             # call in a call of a group: the called one at the same place.
             if sub.call is not None:
                 tied_to, tied_to_path = sub.call, (
-                    *layer_path, _named_earlier(layer.layers[:sub_index],
+                    *layer_path, named_earlier(layer.layers[:sub_index],
                                                 sub.call))
             elif layer.call is not None:
                 tied_to, tied_to_path = layer.call, (
-                    _named_earlier(self.resolved.spec.model[:layer_path[0]],
+                    named_earlier(self.resolved.spec.model[:layer_path[0]],
                                    layer.call), sub_index)
             else:
                 tied_to = tied_to_path = None
@@ -969,7 +978,9 @@ def reads_into_dispatch_zone(src) -> bool:
     it is). For a node a pass grafts onto an edge after the tree is built
     (`inference.materialize_cast`)."""
     return src.op == DISPATCH_OP or src.in_dispatch_zone
-def iter_tree(resolved) -> SpecIRTree:
+
+
+def iter_tree(resolved) -> PublishedSpecIRTree:
     """Walk the spec ONCE and emit a full SpecIRTree — every spec graph
     node (component invocations, weight leaves, AND non-weight ops like
     add/silu/mul/softmax) appears as a SpecIRNode.
@@ -987,19 +998,22 @@ def iter_tree(resolved) -> SpecIRTree:
     (`dims_raw` / `dim_raw`) so symbolic-mode consumers can re-resolve
     against a sympy-Symbol dim dict without re-walking the spec.
 
-    Phase A invariant: parent / uid are wired at build time, and
-    resolved_inputs are normalized + inputs_obj populated
-    by `finalize_ir_tree` before return — consumers receive a fully
-    finalized tree.
+    Construction boundary: the walker emits a `RawSpecIRTree`, then
+    `RawSpecIRTree.finalize()` wires parents / uids, resolves inputs, ties,
+    weight names, and the inner-stream schedule before this function returns.
+    Consumers receive only the fully published `PublishedSpecIRTree`; the
+    walker's raw result has no public tree surface.
     """
-    if resolved._spec_tree_ir_cache is not None:
-        return resolved._spec_tree_ir_cache
+    cached = resolved._spec_tree_ir_cache
+    if cached is not None:
+        if not isinstance(cached, PublishedSpecIRTree):
+            raise TypeError(
+                "ResolvedSpec holds an unpublished SpecIRTree; rebuild the "
+                "IR with RawSpecIRTree.finalize()"
+            )
+        return cached
     walker = SpecTreeWalker(resolved)
-    out = walker.build_ir_tree()
-    wire_parents_and_uids(out)
-    finalize_ir_tree(out)
-    (out.stream_reads, out.stream_read_forms,
-     out.stream_writes) = _StreamTable(resolved, out).build()
+    out = walker.build_ir_tree().finalize()
     resolved._spec_tree_ir_cache = out
     return out
 
@@ -1014,1142 +1028,6 @@ def iteration_owner(spec, path: Tuple[int, ...]) -> Tuple[int, ...]:
             and layer_at(spec, path[:-1]).repeat is not None):
         return path[:-1]
     return path
-
-
-def _spans(indices) -> str:
-    """`[0, 1, 2, 6, 10]` as `0-2, 6, 10`."""
-    out: List[str] = []
-    run: List[int] = []
-    for i in sorted(set(indices)):
-        if run and i != run[-1] + 1:
-            out.append(str(run[0]) if len(run) == 1
-                       else f"{run[0]}-{run[-1]}")
-            run = []
-        run.append(i)
-    if run:
-        out.append(str(run[0]) if len(run) == 1 else f"{run[0]}-{run[-1]}")
-    return ", ".join(out) or "none"
-
-
-class StreamReadRefusal(SpecRefusal):
-    """A reader's `reads_from` the spec writer fixes. `meta` is the block
-    invocation whose declaration it names (None when the declaration
-    selects no layer)."""
-
-    def __init__(self, message: str, *, fix: str,
-                 meta: Optional[BlockMeta] = None) -> None:
-        super().__init__(message, declaration="reads_from", fix=fix)
-        self.meta = meta
-
-
-class _StreamTable:
-    """`SpecIRTree.stream_reads` / `stream_writes`: which layer's write of an
-    inner stream each reading layer reads, as its declaration's `reads_from`
-    says, and the node each layer writes it from. Built once with the tree;
-    every refusal names the declaration to fix and the layers that write
-    the stream. Nothing here looks for a writer by the stream's name: a
-    reader's source is the layer, or the set, its declaration names."""
-
-    def __init__(self, resolved, tree: SpecIRTree):
-        self.resolved = resolved
-        self.spec = resolved.spec
-        self.tree = tree
-        self.isolated = resolved.site is not None
-        # Every layer by position, with its name path (`a/b`) for messages.
-        self.names: Dict[Tuple[int, ...], str] = {}
-        self.declared: Dict[Tuple[int, ...], set] = {}
-
-        def walk(layers, path, prefix) -> None:
-            for index, layer in enumerate(layers or ()):
-                here, name = (*path, index), (*prefix, layer.name)
-                self.names[here] = "/".join(name)
-                self.declared[here] = set(layer.inner_streams)
-                walk(layer.layers, here, name)
-
-        walk(self.spec.model, (), ())
-        self.inner = set().union(*self.declared.values())
-        self.reads: Dict[Tuple[Tuple[int, ...], int, str], StreamAt] = {}
-        self.forms: Dict[Tuple[Tuple[int, ...], int, str], str] = {}
-        self.writes: Dict[Tuple[Tuple[int, ...], int, str], int] = {}
-        # The block invocation each read is declared by.
-        self.readers: Dict[Tuple[Tuple[int, ...], int, str], BlockMeta] = {}
-        self.depth: Dict[Tuple[int, ...], int] = {}
-        # Every layer one declaration selects, over its block invocations.
-        self.decl_layers: Dict[Tuple[Tuple[int, ...], Optional[int]],
-                               List[int]] = {}
-
-    def build(self):
-        self.check_declarations()
-        if not self.inner:
-            return {}, {}, {}
-        invocations = []
-        for meta, roots in self.tree.blocks:
-            owner = meta.iteration_owner
-            layers = (tuple(meta.layer_indices)
-                      if meta.layer_indices is not None
-                      else tuple(range(int(meta.count))))
-            if layers:
-                self.depth[owner] = max(self.depth.get(owner, 0),
-                                        max(layers) + 1)
-            invocations.append((meta, roots, owner, layers))
-        for meta, _roots, _owner, layers in invocations:
-            self.decl_layers.setdefault(
-                (tuple(meta.layer_path), meta.assignment_index), []).extend(
-                    layers)
-        for found in self.decl_layers.values():
-            found.sort()
-        for meta, roots, owner, layers in invocations:
-            self.record_writes(meta, roots, owner, layers)
-        self.record_seeds()
-        for meta, roots, owner, layers in invocations:
-            self.record_reads(meta, roots, owner, layers)
-        for (stack, layer, name), (source, at) in self.reads.items():
-            if (source, at, name) not in self.writes:
-                raise StreamReadRefusal(
-                    f"layer {layer} of stack {self.names[stack]!r} reads "
-                    f"stream {name!r} from layer {at} of stack "
-                    f"{self.names[source]!r}, which does not write it",
-                    fix=self.writers_fix(source, name),
-                    meta=self.readers[(stack, layer, name)])
-        return self.reads, self.forms, self.writes
-
-    # -- declarations ------------------------------------------------------
-
-    def declarations(self):
-        """`(layer path, assignment index or None, declaration)` for every
-        declaration that selects layers."""
-        for path in self.names:
-            layer = layer_at(self.spec, path)
-            if layer.template is not None:
-                yield path, None, layer
-            for index, assign in enumerate(layer.assignments or ()):
-                yield path, index, assign
-
-    def where(self, path, index) -> str:
-        return (f"per_layer.assign[{index}] of {self.names[path]!r}"
-                if index is not None else f"stack {self.names[path]!r}")
-
-    def check_declarations(self) -> None:
-        """A `reads_from` names an inner stream."""
-        appended = set(self.spec.stream_names().produced)
-        for path, index, decl in self.declarations():
-            if not decl.reads_from:
-                continue
-            where = self.where(path, index)
-            for stream in decl.reads_from:
-                if stream in appended or stream not in self.inner:
-                    raise StreamReadRefusal(
-                        f"{where} declares reads_from[{stream!r}], but "
-                        f"{stream!r} is not an inner stream",
-                        fix=("`reads_from` names the layer an inner stream "
-                             "(one a stack declares with neither `carries`, "
-                             "`from` nor `read`) is read from; an appended "
-                             "stream is read with `read: each` / `read: all` "
-                             "/ `read: concat` or named in `inputs:`, and a "
-                             "carried stream arrives on the block's first "
-                             "input"))
-
-    def declaration(self, meta: BlockMeta):
-        layer = layer_at(self.spec, meta.layer_path)
-        if meta.assignment_index is not None and layer.assignments:
-            return layer.assignments[meta.assignment_index]
-        return layer
-
-    # -- writes ------------------------------------------------------------
-
-    def record_writes(self, meta, roots, owner, layers) -> None:
-        found: Dict[str, List[int]] = {}
-
-        def publish(stream_out, nodes) -> None:
-            by_name = {node.name: node for node in nodes or ()}
-            for name, target in stream_out:
-                if str(target) in by_name:
-                    found.setdefault(name, []).append(by_name[str(target)].uid)
-
-        def visit(nodes) -> None:
-            for node in nodes:
-                if node.is_component or node.children:
-                    visit(node.children)
-                    publish(node.stream_out, node.children)
-
-        visit(roots)
-        publish(meta.stream_out, roots)
-        for name, writes in found.items():
-            if name not in self.declared.get(owner, ()):
-                continue
-            if len(writes) > 1:
-                raise StreamReadRefusal(
-                    f"template {meta.template_name!r} writes stream {name!r} "
-                    f"{len(writes)} times in one layer of stack "
-                    f"{self.names[owner]!r}",
-                    fix=(f"a layer writes {name!r} once: one component "
-                         f"`stream_out`s it from a node"),
-                    meta=meta)
-            for layer in layers:
-                self.writes[(owner, layer, name)] = writes[0]
-
-    def record_seeds(self) -> None:
-        """Each inner stream's `seed`: the top-level node of the layer it
-        names writes the stream at the stack's entry (`STACK_ENTRY`)."""
-        by_path = {tuple(node.layer_path): node
-                   for node in self.tree.top_level}
-        for owner in self.declared:
-            layer = layer_at(self.spec, owner)
-            for name, decl in layer.inner_streams.items():
-                if decl.seed is None:
-                    continue
-                (path,) = self.spec.layers_named(owner, decl.seed)
-                if path in by_path:
-                    self.writes[(owner, STACK_ENTRY, name)] = \
-                        by_path[path].uid
-
-    def writers(self, stack, name: str) -> List[int]:
-        return sorted(layer for (s, layer, n) in self.writes
-                      if s == stack and n == name and layer != STACK_ENTRY)
-
-    def writers_fix(self, stack, name: str) -> str:
-        """Which layers of `stack` write `name`, and the config field that
-        lists exactly those layers, when the config has one."""
-        writers = self.writers(stack, name)
-        listed = self.config_lists(writers, self.depth.get(stack, 0))
-        return (f"Name a layer that writes {name!r}. In stack "
-                f"{self.names[stack]!r} layers {_spans(writers)} write it; "
-                f'"i - 1" reads the layer before, and `{{nearest: <set>}}` '
-                f"the nearest earlier layer of a set the config lists"
-                + (f" — {' or '.join(listed)} lists exactly these layers"
-                   if listed else ""))
-
-    def config_lists(self, layers: List[int], depth: int) -> List[str]:
-        """The `{nearest: ...}` sets the config spells `layers` with: a list
-        of layer numbers equal to them, or a per-layer list whose entries
-        equal one value exactly at them. A suggestion for a refusal's fix;
-        nothing resolves through it."""
-        want = set(layers)
-        out: List[str] = []
-
-        def walk(value, path) -> None:
-            if isinstance(value, dict):
-                for key, child in value.items():
-                    walk(child, (*path, str(key)))
-                return
-            ref = "config." + ".".join(path)
-            numbers = ([value] if isinstance(value, int)
-                       and not isinstance(value, bool) else value)
-            if isinstance(numbers, list) and numbers and all(
-                    isinstance(v, int) and not isinstance(v, bool)
-                    for v in numbers) and set(numbers) == want:
-                out.append(f"`{{nearest: {{from: {ref}}}}}`")
-                return
-            if isinstance(value, list) and len(value) >= depth > 0:
-                head = [str(v) for v in value[:depth]]
-                out.extend(
-                    f"`{{nearest: {{from: {ref}, is: {v}}}}}`"
-                    for v in dict.fromkeys(head)
-                    if {i for i, x in enumerate(head) if x == v} == want)
-
-        if want:
-            walk(self.resolved.config or {}, ())
-        return out
-
-    # -- reads -------------------------------------------------------------
-
-    def record_reads(self, meta, roots, owner, layers) -> None:
-        read = set(meta.stream_reads)
-        pending = list(roots)
-        while pending:
-            node = pending.pop()
-            read.update(node.stream_reads)
-            pending.extend(node.children or ())
-        read &= self.inner
-        declared = self.declaration(meta).reads_from or {}
-        if not layers:
-            return
-        # A source declared for a stream no component of these layers reads
-        # would be wrong without anything noticing.
-        for name in sorted(set(declared) - read):
-            raise StreamReadRefusal(
-                f"{self.where(meta.layer_path, meta.assignment_index)} "
-                f"declares reads_from[{name!r}], but template "
-                f"{meta.template_name!r} reads no stream {name!r}",
-                fix=(f"delete reads_from[{name}], or bind a component that "
-                     f"`reads: [{name}]`"),
-                meta=meta)
-        for name in sorted(read):
-            value = declared.get(name)
-            if value is None:
-                if self.isolated:
-                    continue
-                stack = owner if name in self.declared[owner] else None
-                raise StreamReadRefusal(
-                    f"layer {layers[0]} of stack {self.names[owner]!r} runs "
-                    f"{meta.template_name!r}, which reads stream {name!r}, "
-                    f"and its declaration names no layer it reads it from",
-                    fix=(f"write `reads_from: {{{name}: <layer>}}` on the "
-                         f"declaration that selects these layers — the layer "
-                         f"whose write they read. "
-                         + (self.writers_fix(stack, name) if stack is not None
-                            else f"{name!r} is declared on another stack: "
-                                 f"name it, `{{stack: <stack>, layer: "
-                                 f"<layer>}}`")),
-                    meta=meta)
-            sources = self.sources(meta, owner, name, value)
-            for layer in layers:
-                key = (owner, layer, name)
-                self.reads[key] = self.check_source(
-                    meta, owner, layer, name, sources[layer])
-                self.forms[key] = self.form(value)
-                self.readers[key] = meta
-
-    @staticmethod
-    def form(value) -> str:
-        """A `reads_from` value as a person reads it."""
-        if isinstance(value, NearestLayer):
-            return f"nearest {value.nearest}"
-        if isinstance(value, StreamLayerRef):
-            return f"{value.stack} layer {value.layer}"
-        return str(value)
-
-    def schedule(self, path):
-        """The executions of the repeated model layer at `path`
-        (`ResolvedSpec.execution_schedule`); None for a layer that does not
-        repeat. Without a loop every stored layer runs once, at its own
-        number."""
-        layer = layer_at(self.spec, path)
-        if layer.repeat is None or layer.loop is None:
-            return None
-        return self.resolved.execution_schedule(layer)
-
-    def sources(self, meta, owner, name, value) -> Dict[int, StreamAt]:
-        """Each layer of the declaration and the layer its `reads_from`
-        names. Every form is a map from reading layer to source: `{map: …}`
-        writes it out, and a layer number, `"i - k"`, `{stack, layer}` and
-        `{nearest: <set>}` are shorthand for one.
-
-        In a looped stack (`loop:`) the layers a declaration selects are
-        executions, and every number a `reads_from` writes is a STORED
-        layer: each form names a stored layer relative to the reader's,
-        exactly as without a loop, and the reader then reads that layer's
-        latest execution before it — or, under `{pass: n}`, its pass-n
-        execution (`executions`)."""
-        schedule = self.schedule(owner)
-        if schedule is None and not isinstance(value, PassRead):
-            return self.stored_sources(meta, owner, name, value)
-        if schedule is None:
-            raise StreamReadRefusal(
-                f"{self.where(meta.layer_path, meta.assignment_index)}: "
-                f"reads_from[{name!r}] = {{{value}}} names a pass, and stack "
-                f"{self.names[owner]!r} declares no `loop:`",
-                fix=("`{pass: n}` reads a pass of a looped stack; write the "
-                     "layer the reader reads without it"),
-                meta=meta)
-        return self.executions(meta, owner, name, value, schedule)
-
-    def executions(self, meta, owner, name, value, schedule
-                   ) -> Dict[int, StreamAt]:
-        """`sources` in a looped stack: per reading execution, the stored
-        layer its form names (from the reader's stored layer), then the
-        execution of it that is read."""
-        pass_ = value.pass_ if isinstance(value, PassRead) else None
-        if isinstance(value, PassRead):
-            value = (NearestLayer(nearest=value.nearest)
-                     if value.nearest is not None else value.layer)
-        out: Dict[int, StreamAt] = {}
-        readers = self.decl_layers[(tuple(meta.layer_path),
-                                    meta.assignment_index)]
-        mapped_sources = None
-        if isinstance(value, LayerMap):
-            # A looped declaration selects executions, while a map's keys are
-            # STORED layers. Resolve the map once against every stored layer
-            # the declaration covers, then each execution reads the source its
-            # own stored layer names. Calling `mapped` per execution made an
-            # assignment that covered two stored layers look as though it had
-            # selected only the current execution's one.
-            stored_layers = sorted({
-                schedule.executions[reader].stored for reader in readers})
-            mapped_sources = self.mapped(meta, owner, name, value,
-                                         stored_layers)
-        for reader in readers:
-            stored = schedule.executions[reader].stored
-            if value is None:
-                source = (owner, stored)
-            elif isinstance(value, NearestLayer):
-                # `nearest` picks each member's execution itself, and
-                # answers the nearest one's ordinal.
-                out[reader] = (owner, self.nearest(
-                    meta, owner, stored, name, value.nearest,
-                    pick=lambda m, r=reader: self.pick(
-                        meta, owner, name, schedule, m, r, pass_)))
-                continue
-            elif isinstance(value, StreamLayerRef):
-                source = self.point(meta, owner, name, value)
-            elif isinstance(value, LayerMap):
-                source = mapped_sources[stored]
-            else:
-                distance = relative_distance(value)
-                if distance is None:
-                    source = (owner, self.number(meta, name, value))
-                else:
-                    step = self.number(meta, name, distance)
-                    if step < 1:
-                        raise StreamReadRefusal(
-                            f"reads_from[{name!r}] = {value!r} is not a "
-                            f"layer before the reading one",
-                            fix='"i - k" reads the layer k before, k >= 1',
-                            meta=meta)
-                    source = (owner, stored - step)
-            stack, at = source
-            if stack != owner:
-                # Another stack's layer, already its execution (`point`).
-                out[reader] = (stack, at)
-                continue
-            out[reader] = (owner, self.pick(meta, owner, name, schedule, at,
-                                            reader, pass_))
-        return out
-
-    def pick(self, meta, owner, name, schedule, stored: int, reader: int,
-             pass_: Optional[int]) -> int:
-        """The execution of stored layer `stored` a reader at ordinal
-        `reader` reads: its pass-`pass_` one, else its latest before the
-        reader. Refused when there is none; never walked back to another
-        pass."""
-        if not 0 <= stored < schedule.stored_layers:
-            raise StreamReadRefusal(
-                f"iteration {reader} of stack {self.names[owner]!r} reads "
-                f"stream {name!r} from stored layer {stored}, and the stack "
-                f"has stored layers 0..{schedule.stored_layers - 1}",
-                fix=self.writers_fix(owner, name), meta=meta)
-        at = (schedule.ordinal(stored, pass_) if pass_ is not None
-              else schedule.latest_before(stored, reader))
-        if at is None or at >= reader:
-            what = (f"pass {pass_} of stored layer {stored}"
-                    if pass_ is not None
-                    else f"an execution of stored layer {stored}")
-            raise StreamReadRefusal(
-                f"iteration {reader} of stack {self.names[owner]!r} (stored "
-                f"layer {schedule.executions[reader].stored}, pass "
-                f"{schedule.executions[reader].pass_}) reads stream {name!r} "
-                f"from {what}, and there is none before it",
-                fix=("a reader reads a write that runs before it: name an "
-                     "earlier stored layer, or the pass of it that runs "
-                     "first (`{pass: n}`). " + self.writers_fix(owner, name)),
-                meta=meta)
-        return at
-
-    def stored_sources(self, meta, owner, name, value) -> Dict[int, StreamAt]:
-        """`sources` in a stack whose iterations are its stored layers."""
-        layers = self.decl_layers[(tuple(meta.layer_path),
-                                   meta.assignment_index)]
-        if isinstance(value, LayerMap):
-            return self.mapped(meta, owner, name, value, layers)
-        if isinstance(value, NearestLayer):
-            return {layer: (owner, self.nearest(meta, owner, layer, name,
-                                                value.nearest))
-                    for layer in layers}
-        if isinstance(value, StreamLayerRef):
-            at = self.point(meta, owner, name, value)
-            return {layer: at for layer in layers}
-        distance = relative_distance(value)
-        if distance is None:
-            at = (owner, self.number(meta, name, value))
-            return {layer: at for layer in layers}
-        step = self.number(meta, name, distance)
-        if step < 1:
-            raise StreamReadRefusal(
-                f"reads_from[{name!r}] = {value!r} is not a layer before the "
-                f"reading one",
-                fix='"i - k" reads the layer k before, k >= 1', meta=meta)
-        return {layer: (owner, layer - step) for layer in layers}
-
-    def mapped(self, meta, owner, name, value: LayerMap,
-               layers: List[int]) -> Dict[int, StreamAt]:
-        """`{map: …}`: a source for exactly the layers the declaration
-        selects — written per layer, or a config list aligned with them.
-        With `stack:`, each config entry is a source layer of that other
-        stack, not of the reading stack."""
-        where = self.where(meta.layer_path, meta.assignment_index)
-        if isinstance(value.map, str):
-            listed = config_path_value(value.map[len("config."):],
-                                       self.resolved.config or {})
-            if not isinstance(listed, list) or len(listed) != len(layers) \
-                    or not all(isinstance(v, int) and not isinstance(v, bool)
-                               for v in listed):
-                raise StreamReadRefusal(
-                    f"{where}: reads_from[{name!r}] = {{map: {value.map}}} "
-                    f"is {listed!r}, not a list of {len(layers)} layer "
-                    f"numbers, one per selected layer ({_spans(layers)})",
-                    fix=self.writers_fix(owner, name), meta=meta)
-            if value.stack is None:
-                return {layer: (owner, at) for layer, at in zip(
-                    layers, listed, strict=True)}
-            return {
-                layer: self.point(
-                    meta, owner, name,
-                    StreamLayerRef(stack=value.stack, layer=str(at)))
-                for layer, at in zip(layers, listed, strict=True)
-            }
-        out = {self.number(meta, name, reader): self.point(
-                   meta, owner, name, source)
-               for reader, source in value.map.items()}
-        missing = sorted(set(layers) - set(out))
-        extra = sorted(set(out) - set(layers))
-        if missing or extra:
-            raise StreamReadRefusal(
-                f"{where}: reads_from[{name!r}] maps layers {_spans(out)}, "
-                f"and the declaration selects layers {_spans(layers)}"
-                + (f"; no source for {_spans(missing)}" if missing else "")
-                + (f"; {_spans(extra)} are not selected" if extra else ""),
-                fix=("map each selected layer to the layer whose write it "
-                     "reads, and no other. " + self.writers_fix(owner, name)),
-                meta=meta)
-        return out
-
-    def point(self, meta, owner, name, value) -> StreamAt:
-        """One source layer: a number of the reader's stack, or
-        `{stack, layer}` — another stack's layer, which in a looped stack
-        names a STORED layer and reads its last execution (that stack walks
-        before the reader's)."""
-        if not isinstance(value, StreamLayerRef):
-            return (owner, self.number(meta, name, value))
-        source, layer = self.other_layer(meta, owner, name, value)
-        schedule = self.schedule(source)
-        if schedule is None or source == owner:
-            return (source, layer)
-        if not 0 <= layer < schedule.stored_layers:
-            raise StreamReadRefusal(
-                f"reads_from[{name!r}] names stored layer {layer} of stack "
-                f"{self.names[source]!r}, which has stored layers "
-                f"0..{schedule.stored_layers - 1}",
-                fix=self.writers_fix(source, name), meta=meta)
-        return (source, schedule.ordinals_of(layer)[-1])
-
-    def other_layer(self, meta, owner, name, value) -> StreamAt:
-        """`{stack, layer}` as written: the stack and the layer number."""
-        source = self.spec.layer_position(value.stack.split("/"))
-        if source is None:
-            stacks = sorted(self.names[path] for path, names
-                            in self.declared.items() if name in names)
-            raise StreamReadRefusal(
-                f"reads_from[{name!r}] names stack {value.stack!r}, which "
-                f"is no model layer",
-                fix=(f"name the stack by its path from the top of "
-                     f"`model:`; the stacks that declare {name!r}: "
-                     f"{stacks}"),
-                meta=meta)
-        return (source, self.number(meta, name, value.layer))
-
-    def check_source(self, meta, owner, layer, name, found) -> StreamAt:
-        """A source declares the stream, lies in its stack, and — in the
-        reader's own stack — comes before the reader."""
-        source, at = found
-        if name not in self.declared.get(source, ()):
-            raise StreamReadRefusal(
-                f"layer {layer} of stack {self.names[owner]!r} reads stream "
-                f"{name!r} from stack {self.names[source]!r}, which does not "
-                f"declare it",
-                fix=(f"declare `{name}` under the `streams:` of the stack "
-                     f"whose layers write it, or name that stack: "
-                     f"`{{stack: <stack>, layer: <layer>}}`"),
-                meta=meta)
-        depth = self.depth.get(source, 0)
-        if at == STACK_ENTRY and (source, at, name) in self.writes:
-            return (source, at)
-        if source == owner and not 0 <= at < layer:
-            raise StreamReadRefusal(
-                f"layer {layer} of stack {self.names[owner]!r} reads stream "
-                f"{name!r} from layer {at}, which is not a layer before it",
-                fix=(f"a layer reads a write of an earlier layer of its "
-                     f"stack; what a first layer reads before any write is "
-                     f"the stream's `seed`, or it is written with a variant "
-                     f"that does not read {name!r}. "
-                     + self.writers_fix(owner, name)),
-                meta=meta)
-        if not 0 <= at < depth:
-            raise StreamReadRefusal(
-                f"layer {layer} of stack {self.names[owner]!r} reads stream "
-                f"{name!r} from layer {at} of stack {self.names[source]!r}, "
-                f"which has layers 0..{depth - 1}",
-                fix=self.writers_fix(source, name), meta=meta)
-        return (source, at)
-
-    def nearest(self, meta, owner, layer, name, members, pick=None) -> int:
-        """The nearest layer of the declared set before `layer`. Every
-        member writes the stream — a set that names a layer that does not
-        is a wrong set, whichever member a reader lands on — and nothing
-        outside the set is a candidate.
-
-        In a looped stack `layer` and the members are stored layers, and a
-        member "writes" in the execution the declaration selects (`pick`:
-        its pass-n one, or its latest before the reader); the ordinal of the
-        nearest member's is returned. A `full` layer whose later pass runs
-        no indexer is no silent member for a reader of its first pass."""
-        if name not in self.declared.get(owner, ()):
-            raise StreamReadRefusal(
-                f"layer {layer} of stack {self.names[owner]!r} reads stream "
-                f"{name!r} from the nearest layer of a set, but the stack "
-                f"does not declare {name!r}",
-                fix=(f"declare `{name}` under the `streams:` of the stack "
-                     f"whose layers write it"),
-                meta=meta)
-        schedule = self.schedule(owner)
-        depth = (schedule.stored_layers if schedule is not None
-                 else self.depth.get(owner, 0))
-        found = sorted(self.resolved._config_list_indices(
-            members, depth, base=members.base or 0))
-        if pick is not None:
-            # A stored layer is in the set when it writes the stream in some
-            # pass: a `full` layer whose later pass runs no indexer is still
-            # a full layer. Which execution a reader lands on is `pick`'s,
-            # and that one must write (`build`'s final check).
-            silent = [m for m in found if not any(
-                (owner, at, name) in self.writes
-                for at in schedule.ordinals_of(m))]
-        else:
-            silent = [m for m in found if (owner, m, name) not in self.writes]
-        if silent:
-            raise StreamReadRefusal(
-                f"reads_from[{name!r}] = nearest {members}: layers "
-                f"{_spans(silent)} of stack {self.names[owner]!r} are in the "
-                f"set and do not write {name!r}",
-                fix=self.writers_fix(owner, name), meta=meta)
-        before = [m for m in found if m < layer]
-        if not before:
-            raise StreamReadRefusal(
-                f"layer {layer} of stack {self.names[owner]!r} reads stream "
-                f"{name!r} from the nearest layer of {members} before it, "
-                f"and the set has none before it ({_spans(found)})",
-                fix=(f"a layer reads a write of an earlier layer of its "
-                     f"stack; what a first layer reads before any write is "
-                     f"the stream's `seed`, or it is written with a variant "
-                     f"that does not read {name!r}. "
-                     + self.writers_fix(owner, name)),
-                meta=meta)
-        return before[-1] if pick is None else pick(before[-1])
-
-    def number(self, meta, name: str, expr: str) -> int:
-        value = eval_dim_expr(str(expr), self.resolved.dim_values)
-        if names_of(value) or value != int(value):
-            raise StreamReadRefusal(
-                f"reads_from[{name!r}]: {expr!r} resolves to {value}, not one "
-                f"layer number",
-                fix=("a `reads_from` value is a layer number — an integer or "
-                     'a dim expression of the model\'s dims — "i - k", or '
-                     "`{nearest: <set>}`"),
-                meta=meta)
-        return int(value)
-
-
-def wire_parents_and_uids(tree: SpecIRTree) -> None:
-    """Pre-normalization pass: every node gets `parent` and `uid`.
-
-    These are pure structural facts (don't depend on `resolved_inputs`
-    being canonical) so they run before `finalize_ir_tree`
-    in `iter_tree`. That lets every `iter_leaves` / `iter_tree`
-    consumer derive `display_path` / `local_path` correctly — without
-    this, a leaf's parent is None and `display_path` collapses to the
-    bare local name.
-
-    Idempotent: deterministic walk order + monotonic uid counter +
-    write-through assignment. Safe to call twice (second call rewrites
-    identical values).
-    """
-    uid_counter = [0]
-
-    def _walk(nodes: List["SpecIRNode"], parent: Optional["SpecIRNode"]) -> None:
-        for n in nodes:
-            n.parent = parent
-            n.uid = uid_counter[0]
-            uid_counter[0] += 1
-            if n.children:
-                _walk(n.children, n)
-
-    _walk(tree.top_level, None)
-    for _meta, roots in tree.blocks:
-        _walk(roots, None)
-    # Seed the tree's mutation-time uid allocator so any future
-    # `tree.make_node(...)` produces uids that don't collide with the
-    # build-time ones above.
-    tree._next_uid = uid_counter[0]
-
-
-def finalize_ir_tree(tree: SpecIRTree) -> None:
-    """One-pass per-scope finalization over `inputs_obj`: the walker
-    emits each input ref with `src=None` and the producer's nested
-    spec_id (pure parent_prefix + local_name) in `external_sid`. This
-    pass looks the key up in the per-scope canonical index and sets
-    `src=node` + clears `external_sid` for in-scope hits. External /
-    cross-block refs that the local index can't resolve keep
-    `src=None` with `external_sid` holding the string for downstream
-    wrapper-alias / namespace handling. `SpecIRNode.resolved_inputs`
-    is a @property derived from inputs_obj, so this single pass
-    populates both views.
-
-    `display_path` and the walker-emitted ref keys are now both
-    structural / pure-nested — they live in the same id space, no
-    denest step needed.
-
-    Per-scope, not flat: spec_ids are template-local and the
-    component-scope suffix makes two blocks' `post_attn_add` nodes
-    have different canonical spec_ids while sharing the same local
-    name. A flat map would last-wins-collide and cross-link the blocks.
-
-    Also populates `weight_name` on weight-bearing leaves by walking
-    each leaf's parent chain through `compose_weight_name`. The walk
-    requires `parent` to be wired (done by `wire_parents_and_uids`
-    before this pass) so display paths survive fusion (set
-    at walker emit time, see `build_ir_node`).
-
-    Idempotent: re-running on an already-finalized tree is a no-op.
-    Re-wires `parent` / `uid` defensively so trees mutated by callers
-    that bypass the SpecIRTree mutation API still come back consistent.
-    """
-    def _build_scope_index(
-        roots: List[SpecIRNode],
-    ) -> Dict[str, SpecIRNode]:
-        """Per-scope index keyed by both the full display_path and the
-        scope-suffix-stripped form. Compute-only primitives carry a
-        `__<scope>` suffix on their display_path so cross-component
-        local-name collisions disambiguate, but `_resolve_input_ref`
-        emits the bare sibling name (`qk_score`, not
-        `qk_score__gqa_attention`) — the suffix-stripped key absorbs
-        that asymmetry. Siblings within one scope have unique base
-        names by construction, so both keys are unambiguous per scope.
-        """
-        idx: Dict[str, SpecIRNode] = {}
-
-        def _walk(nodes: List[SpecIRNode]) -> None:
-            for n in nodes:
-                if n.display_path:
-                    idx[n.display_path] = n
-                    if n.component_scope:
-                        suffix = f"__{n.component_scope}"
-                        if n.display_path.endswith(suffix):
-                            bare = n.display_path[: -len(suffix)]
-                            idx.setdefault(bare, n)
-                if n.children:
-                    _walk(n.children)
-
-        _walk(roots)
-        return idx
-
-    def _finalize_scope(
-        roots: List[SpecIRNode],
-        scope_idx: Dict[str, SpecIRNode],
-    ) -> None:
-        for n in roots:
-            if n.inputs_obj:
-                rebuilt: List[InputRef] = []
-                for ref in n.inputs_obj:
-                    key = (
-                        ref.src.display_path if ref.src is not None
-                        else ref.external_sid
-                    )
-                    resolved = scope_idx.get(key)
-                    if resolved is not None:
-                        rebuilt.append(InputRef(
-                            src=resolved, port=ref.port, external_sid="",
-                        ))
-                    else:
-                        rebuilt.append(InputRef(
-                            src=None, port=ref.port, external_sid=key,
-                            grafted=ref.grafted,
-                        ))
-                n.inputs_obj = tuple(rebuilt)
-            if n.children:
-                _finalize_scope(n.children, scope_idx)
-
-    top_idx = _build_scope_index(tree.top_level)
-    _finalize_scope(tree.top_level, top_idx)
-    for _meta, roots in tree.blocks:
-        block_idx = _build_scope_index(roots)
-        _finalize_scope(roots, block_idx)
-
-    # Re-wire parent / uid: idempotent for pristine `iter_tree` output,
-    # essential for trees mutated by callers that bypass the tree
-    # mutation API and synthesize bare SpecIRNodes.
-    wire_parents_and_uids(tree)
-    # Populate HF weight names on weight-bearing leaves. Done AFTER
-    # parent wiring so the walk has a stable chain to follow.
-    populate_weight_names(tree)
-    # `tied_weight.to` names a model layer. Resolved to a uid once, here,
-    # after uids exist, so every consumer asks the uid and none re-reads
-    # the config or hunts for a role.
-    resolve_tied_weights(tree)
-
-
-_TIED_TABLE_READERS = op_names(
-    "embedding", "linear",
-    covers=may_only_cover(
-        "a tied table reader is a weight-bearing op whose stored table the "
-        "tie resolver validates by raw axes",
-        lambda _name, spec: spec.weight_shape is not None
-        and not spec.is_buffer))
-
-
-def resolve_tied_weights(tree: SpecIRTree) -> None:
-    """Set `tied_to_uid` on every node whose `tied_to` names a layer in
-    the model list, by the scope the schema gives the name
-    (`ModelSpec` validation): an earlier top-level layer, else an earlier
-    sibling in the tied layer's group. A graph node has no model-list path
-    of its own; the block invocation that contains it does, so its tie names
-    the one earlier top-level layer whose stored weight it reuses. A name is
-    not an address — a group's layer may share its name with a model-root
-    layer — so the target is found by `layer_path`. A name no scope declares
-    is a spec error."""
-    by_path = {tuple(n.layer_path): n for n in tree.top_level
-               if n.layer_path}
-
-    def _walk(nodes: List[SpecIRNode]):
-        for n in nodes:
-            yield n
-            yield from _walk(n.children or [])
-
-    block_paths: Dict[int, Tuple[int, ...]] = {}
-    for meta, block_roots in tree.blocks:
-        invocation = tuple(meta.layer_path)
-        for root in block_roots:
-            for node in _walk([root]):
-                block_paths.setdefault(node.uid, invocation)
-
-    def target_of(node: SpecIRNode) -> Optional[SpecIRNode]:
-        path = tuple(node.layer_path)
-        if not path:
-            invocation = block_paths.get(node.uid)
-            matches = [candidate for candidate in tree.top_level
-                       if invocation is not None
-                       and tuple(candidate.layer_path) < invocation
-                       and candidate.name == node.tied_to]
-            if len(matches) == 1:
-                return matches[0]
-            return None
-        scopes = [((), path[:1])]
-        if len(path) > 1:
-            scopes.append((path[:-1], path[-1:]))
-        for scope, before in scopes:
-            for at, candidate in by_path.items():
-                if (at[:-1] == scope and at[-1:] < before
-                        and candidate.name == node.tied_to):
-                    return candidate
-        return None
-
-    def validate_geometry(node: SpecIRNode, target: SpecIRNode) -> None:
-        own_shape = _tied_weight_shape(
-            node.op, node.declaration, node.dims_raw, node.dim_raw,
-            node.shape_raw)
-        target_shape = _tied_weight_shape(
-            target.op, target.declaration, target.dims_raw, target.dim_raw,
-            target.shape_raw)
-        _validate_tied_weight_geometry(
-            node.display_path, target.display_path, own_shape, target_shape)
-
-    roots = list(tree.top_level)
-    for _meta, block_roots in tree.blocks:
-        roots.extend(block_roots)
-    tied: List[SpecIRNode] = (_tie_template_calls(tree, _walk)
-                              + _tie_group_ops(tree, _walk)
-                              + _tie_shared_modules(_walk(roots)))
-    # After the shared modules: a later pass's split pieces are tied in
-    # their own graph first, and only its holders pair with the owner's.
-    tied += _tie_loop_passes(tree, _walk)
-    for node in _walk(roots):
-        if node.tied_to is None or node.tied_to_uid is not None:
-            continue
-        target = target_of(node)
-        if target is None:
-            raise ValueError(
-                f"{node.display_path}: `tied_weight.to: {node.tied_to}` names "
-                f"no earlier top-level layer and no earlier sibling in its "
-                f"group; the model list declares "
-                f"{sorted(n.name for n in by_path.values())}")
-        if node.op == "embedding" and target.op != "embedding":
-            raise ValueError(
-                f"{node.display_path}: an embedding may tie only to an "
-                f"earlier `op: embedding`, not {target.display_path}'s "
-                f"`op: {target.op}`")
-        if node.op == "linear" and target.op not in _TIED_TABLE_READERS:
-            raise ValueError(
-                f"{node.display_path}: a tied output head may reuse an "
-                f"embedding or linear table, not {target.display_path}'s "
-                f"`op: {target.op}`")
-        validate_geometry(node, target)
-        node.tied_to_uid = target.uid
-        tied.append(node)
-    # A target that is itself tied at this binding (its conditional tie is
-    # on) does not own the weight; the reader reads its owner's.
-    owner_of = {node.uid: node.tied_to_uid for node in tied}
-    for node in tied:
-        seen = {node.uid}
-        while node.tied_to_uid in owner_of:
-            if node.tied_to_uid in seen:
-                raise ValueError(
-                    f"{node.display_path}: `tied_weight` chain loops")
-            seen.add(node.tied_to_uid)
-            node.tied_to_uid = owner_of[node.tied_to_uid]
-
-
-def _tie_shared_modules(nodes) -> List[SpecIRNode]:
-    """`module:` says where a node's weight lives in the checkpoint, so
-    weight-holding siblings at one address are ONE stored tensor: the
-    parameter stored there (an identity source), which the others run and
-    read as a tied head reads its table (absorbed MLA's per-head GEMMs at
-    `kv_b_proj`). An address with no such parameter, or two, is refused.
-
-    A shared `module:` address IS the declaration of a split at load, and
-    nothing else declares one: each reader runs a piece of the stored tensor
-    in a layout of its own (its declared weight), a weight the framework
-    builds when it loads the checkpoint (vLLM `split_kv_b_proj`, sglang
-    `w_kc` / `w_vc`), not the stored tensor itself. The tie records it
-    (`SpecIRNode.split_at_load`), and a reader streams the piece at the
-    format the deployment holds pieces at
-    (`ResolvedPrecision.load_split_format`).
-
-    That is what distinguishes it from `tied_weight:` (a tied LM head, an
-    MTP head reading the LM head): there the reader names another LAYER
-    whose tensor it streams whole and as stored — one tensor, two readers,
-    no copy. Here siblings name one checkpoint ADDRESS and split it. The
-    two are not interchangeable, and the address form is held to its one
-    meaning. Two or more readers, refused here, where the address is read:
-    one reader splits nothing, and a GEMM that runs the whole tensor cannot
-    hide behind a shared `module:` — it is a `tied_weight:`. Their declared
-    weights must also partition the stored tensor; that needs the resolved
-    dims and the ops' weight templates (`projections.ir_to_leaf`, which
-    imports this module), so `Program.read_aliases` — the first reader of a
-    tie, before any walk prices it — refuses pieces that do not sum to it."""
-    tied: List[SpecIRNode] = []
-    for parent in nodes:
-        at: Dict[str, List[SpecIRNode]] = {}
-        for child in parent.children or ():
-            if child.module_name is not None and _holds_weight(child):
-                at.setdefault(child.module_name, []).append(child)
-        for module, sharing in at.items():
-            if len(sharing) == 1:
-                continue
-            held = [n for n in sharing if is_identity_source(n.op)]
-            if len(held) != 1:
-                raise ValueError(
-                    f"{parent.display_path}: {[n.name for n in sharing]} store "
-                    f"at module {module!r}, one tensor, which {len(held)} "
-                    f"stored parameters there declare (one must)")
-            (owner,) = held
-            pieces = [node for node in sharing
-                      if node is not owner and node.tied_to_uid is None]
-            if len(pieces) < 2:
-                raise ValueError(
-                    f"{parent.display_path}: {[n.name for n in pieces]} "
-                    f"share module {module!r} with the parameter "
-                    f"{owner.name!r} stored there. A shared `module:` "
-                    f"address declares a split of that tensor at load into "
-                    f"pieces, and one reader splits nothing: a node that "
-                    f"runs the stored tensor (or reads part of it in place) "
-                    f"declares `tied_weight:`.")
-            for node in pieces:
-                node.tied_to, node.tied_to_uid = owner.name, owner.uid
-                node.split_at_load = True
-                node.split_of = owner.uid
-                tied.append(node)
-    return tied
-
-
-def _tie_loop_passes(tree: SpecIRTree, walk) -> List[SpecIRNode]:
-    """A looped stack's later pass runs the stored layer's weights
-    (`BlockMeta.loop_owner`): each of its holders — a leaf that would store
-    a tensor and is not already tied in its own graph — reads the owner
-    pass's holder at the same checkpoint address (`checkpoint_module` when
-    the leaf stores beside the stack, else `weight_name` relative to the
-    layer) with the same storage contract and resolved geometry, whole. The
-    two passes may reach that tensor through different ops — a norm in one
-    form, a parameter-vector reader in another — as long as they store and
-    cut it identically. A split piece is
-    not a holder: it is tied to its graph's holder, which is tied here, and
-    the chain collapse takes it on to the owner's (`split_of` keeps the
-    graph's own).
-
-    A pass's graph may differ from the pass-1 form: a later pass can be the
-    first one that reads a controller the source's first pass skips. That
-    first reading pass owns the stored tensor, and every later pass ties to
-    it exactly as it would have tied to a pass-1 holder. No pass adds a
-    second copy; the pass-1 invocation still owns the stored LAYER for
-    layer-count pages."""
-    by_declaration = {meta.declaration: roots
-                      for meta, roots in tree.blocks if meta.pass_ == 1}
-    tied: List[SpecIRNode] = []
-    extra_holders: Dict[Tuple[Tuple[int, ...], Optional[int], str],
-                        Dict[str, Tuple[SpecIRNode, int]]] = {}
-    for meta, roots in tree.blocks:
-        if meta.loop_owner is None:
-            continue
-        held: Dict[str, SpecIRNode] = {}
-
-        def address(node: SpecIRNode) -> str:
-            """A leaf's checkpoint address inside this stack.
-
-            The address is the checkpoint tensor's module path relative to
-            the stack: the node's module plus its stored weight suffix. A
-            sibling bank has no module segment of its own — its exact indexed
-            module is `checkpoint_module`. An indexed bank's two passes can
-            select different index sets, so their shared address is the bank
-            prefix before the final index segment; a flat bank is one module
-            and that module is the address.
-            """
-            if node.checkpoint_module is not None:
-                if node.checkpoint_flat:
-                    return node.checkpoint_module
-                return node.checkpoint_module.rsplit(".", 1)[0]
-            suffix = (node.tensor_suffix or {}).get(".weight", "")
-            if not suffix and node.declaration is not None:
-                suffix = (getattr(node.declaration, "weight_tensor_suffix",
-                                  "") or "")
-            return f"{node.weight_name}{suffix}"
-
-        for node in walk(by_declaration[meta.loop_owner]):
-            if _holds_weight(node) and node.tied_to_uid is None:
-                key = address(node)
-                if key in held:
-                    raise ValueError(
-                        f"{node.display_path}: two weights of one layer store "
-                        f"at {key!r}")
-                held[key] = node
-        extras = extra_holders.setdefault(meta.loop_owner, {})
-        for node in walk(roots):
-            if not _holds_weight(node) or node.tied_to_uid is not None:
-                continue
-            key = address(node)
-            owner = held.get(key)
-            if owner is not None and (owner.stored_contract()
-                                      != node.stored_contract()):
-                raise ValueError(
-                    f"{node.display_path}: pass {meta.pass_} of a looped "
-                    f"stack reads the stored layer's weight at "
-                    f"{key!r}, and its pass-1 invocation "
-                    f"({meta.loop_owner_label or meta.loop_owner[2]}) holds "
-                    "a weight stored otherwise. A later pass runs the "
-                    "stored layer's weights and adds none.")
-            if owner is None:
-                held_extra = extras.get(key)
-                if held_extra is not None:
-                    extra_owner, owner_pass = held_extra
-                    if extra_owner.stored_contract() != node.stored_contract():
-                        raise ValueError(
-                            f"{node.display_path}: passes "
-                            f"{owner_pass} and {meta.pass_} of a "
-                            f"looped stack read the stored layer's weight "
-                            f"at {key!r} with different storage contracts")
-                    node.tied_to, node.tied_to_uid = (
-                        extra_owner.name, extra_owner.uid)
-                    tied.append(node)
-                    continue
-                # The first pass that reads this address owns it. The
-                # checkpoint has one tensor there; validation against the
-                # file decides whether that tensor exists.
-                extras[key] = (node, meta.pass_)
-                continue
-            node.tied_to, node.tied_to_uid = owner.name, owner.uid
-            tied.append(node)
-    return tied
-
-
-def _holds_weight(node: SpecIRNode) -> bool:
-    """Whether a leaf's op may store a weight: a registered op that
-    declares one (`OpSpec.has_weight`), or a spec-scoped custom op that
-    declares one (`weight_shape`, or parameters beyond the zero default).
-    A component holds none of its own."""
-    spec = OP_REGISTRY.get(node.op or "")
-    if spec is not None:
-        return not node.children and spec.has_weight()
-    declaration = node.declaration
-    if declaration is not None and hasattr(declaration, "weight_shape"):
-        params = str(getattr(declaration, "params", "0") or "0").strip()
-        weight_shape = getattr(declaration, "weight_shape", None)
-        return (not node.children
-                and (bool(weight_shape)
-                     or params not in ("", "0", "0.0")))
-    return not node.children
-
-
-def _named_earlier(layers: Sequence[Any], name: str) -> int:
-    """The index of the last of `layers` called `name` (the schema has
-    checked one is)."""
-    return max(index for index, layer in enumerate(layers)
-               if layer.name == name)
-
-
-def _tie_group_ops(tree: SpecIRTree, walk) -> List[SpecIRNode]:
-    """A call of a group (`ModelLayer.call`): each weight-holding leaf of
-    its op layers reads the leaf at the same place in the called group —
-    the loader wrote the call out as that group, so the places agree (its
-    template calls are tied as calls, `_tie_template_calls`)."""
-    def ops(at: Tuple[int, ...]) -> Dict[Tuple[int, ...], List[SpecIRNode]]:
-        out: Dict[Tuple[int, ...], List[SpecIRNode]] = {}
-        for node in tree.top_level:
-            where = tuple(node.layer_path or ())
-            if where[:len(at)] == at and len(where) > len(at):
-                out.setdefault(where[len(at):], []).append(node)
-        return out
-    tied: List[SpecIRNode] = []
-    for path, target in tree.group_ties.items():
-        theirs = ops(target)
-        for place, nodes in ops(path).items():
-            for node, owner in zip(walk(nodes), walk(theirs[place]),
-                                   strict=True):
-                if _holds_weight(owner):
-                    node.tied_to, node.tied_to_uid = owner.name, owner.uid
-                    tied.append(node)
-    return tied
-
-
-def _tie_template_calls(tree: SpecIRTree, walk) -> List[SpecIRNode]:
-    """A call of a template call (`BlockMeta.tied_to`, from
-    `ModelLayer.call`): each weight-holding leaf reads the leaf at the same
-    place in the called one — the same template, so the same nodes in the
-    same order."""
-    by_path = {(meta.layer_path, meta.assignment_index): roots
-               for meta, roots in tree.blocks}
-    tied: List[SpecIRNode] = []
-    for meta, roots in tree.blocks:
-        if meta.tied_to is None:
-            continue
-        theirs = by_path[(meta.tied_to_path, meta.assignment_index)]
-        for node, target in zip(walk(roots), walk(theirs), strict=True):
-            if _holds_weight(target):
-                node.tied_to, node.tied_to_uid = meta.tied_to, target.uid
-                tied.append(node)
-    return tied
-
-
-def populate_weight_names(tree: SpecIRTree) -> None:
-    """For every leaf, walk the parent chain top-down and accumulate
-    `weight_name` via `compose_weight_name`. The leaf's value is
-    stored on `ir.weight_name`; intermediate-node values are not
-    persisted (only `compose_tensor_name` consumes the leaf form).
-
-    Component invocations and intermediate non-leaf nodes are skipped
-    (no on-disk weight). `compose_tensor_name` decides whether the
-    leaf actually has a `.weight` / `.bias` suffix; this pass just
-    establishes the base name so its op-suffix logic stays trivial.
-    """
-    def _walk(nodes: List[SpecIRNode]) -> None:
-        for n in nodes:
-            chain: List[SpecIRNode] = []
-            cur: Optional[SpecIRNode] = n
-            while cur is not None:
-                chain.append(cur)
-                cur = cur.parent
-            chain.reverse()
-            wn = ""
-            for link in chain:
-                # The checkpoint's path is built from the segments the
-                # checkpoint has modules for, under the names IT uses. A node
-                # contributing nothing is skipped; the leaves below it hang
-                # off whatever is above.
-                if link.module_name is None:
-                    continue
-                wn = compose_weight_name(wn, link.module_name)
-            n.weight_name = wn
-            if n.children:
-                _walk(n.children)
-
-    _walk(tree.top_level)
-    for _meta, roots in tree.blocks:
-        _walk(roots)
 
 
 # ---------------------------------------------------------------------------
@@ -2260,8 +1138,8 @@ class SpecTreeWalker:
 
     # -- IR tree (full spec walk, all nodes) --------------------------------
 
-    def build_ir_tree(self) -> SpecIRTree:
-        """Walk spec → SpecIRTree (top_level + per-block-meta IR roots).
+    def build_ir_tree(self) -> RawSpecIRTree:
+        """Walk spec → a raw IR result (top_level + per-block roots).
 
         Reuses every helper that the leaf walker uses (dim resolution,
         id, rename, params_stack, dispatch zone) so the
@@ -2273,7 +1151,7 @@ class SpecTreeWalker:
             spine=model_spine(self.resolved),
             # A call of a group: its path and the called group's.
             group_ties={
-                (index,): (_named_earlier(self.spec.model[:index],
+                (index,): (named_earlier(self.spec.model[:index],
                                           layer.call),)
                 for index, layer in enumerate(self.spec.model)
                 if layer.group and layer.call is not None},
@@ -2353,7 +1231,7 @@ class SpecTreeWalker:
                 self._dims_stack.pop()
                 self._block_layers_stack.pop()
 
-        return tree
+        return RawSpecIRTree(tree, self.resolved)
 
     def _step_loop_graph(self, graph: Any, plan: StepLoopPlan) -> Any:
         """One step's graph: the authored body with its sliced input grafted."""
@@ -2600,7 +1478,6 @@ class SpecTreeWalker:
                 active_multiplicity=own_active_mult,
                 repeat=own_rep,
                 repeat_raw=own_rep_raw,
-                inputs=tuple(layer.inputs or ()),
                 # A component invocation needs its call-site edges as refs,
                 # not just as names: `_callee_aliases` zips the callee's
                 # declared `inputs:` against these to build the body's
@@ -2611,14 +1488,7 @@ class SpecTreeWalker:
                 # output. A primitive's `inputs:` are its edges for the same
                 # reason: without them a two-input `concat` would read one
                 # operand, and its second would never reach the walk.
-                inputs_obj=tuple(
-                    InputRef(src=None, port=port, external_sid=sid,
-                             grafted=grafted)
-                    for sid, port, grafted in (
-                        self._resolve_input_ref(r)
-                        for r in (layer.inputs or ())
-                    )
-                ),
+                inputs_obj=self._input_refs(tuple(layer.inputs or ())),
                 children=[],
                 in_dispatch_zone=False,
                 has_bias=has_bias,
@@ -2916,11 +1786,7 @@ class SpecTreeWalker:
         # and leaves src=None / external_sid populated for cross-block
         # refs that need wrapper-alias / namespace resolution downstream.
         raw_inputs = self._live_inputs(node)
-        initial_inputs_obj = tuple(
-            InputRef(src=None, port=port, external_sid=sid, grafted=grafted)
-            for sid, port, grafted in (self._resolve_input_ref(r)
-                                       for r in raw_inputs)
-        )
+        initial_inputs_obj = self._input_refs(tuple(raw_inputs))
 
         # `aggregation_id` is a @property derived from
         # template + display_path — no stored field to populate. The
@@ -2977,7 +1843,6 @@ class SpecTreeWalker:
             # consumer asking what a reader of this node moves asks the
             # declaration rather than guessing from the count.
             chained=node.chain is not None,
-            inputs=raw_inputs,
             inputs_obj=initial_inputs_obj,
             children=[],
             in_dispatch_zone=in_zone,
@@ -3314,6 +2179,11 @@ class SpecTreeWalker:
         ir_node.output_names = tuple(
             self._live_output(sub_graph, str(o), [*params_stack, sub_frame])
             for o in (sub_graph.outputs or ()))
+        ir_node.primary_output_kind = (
+            sub_graph.output_kind_of(
+                ir_node.output_names[0], self.components, self.custom_ops)
+            if ir_node.output_names else None
+        )
         _copy_recipe(ir_node, sub_graph)
         # Bind sub_graph input aliases to caller-side raw refs so
         # references inside the body (`mixes.in: [norm, fn]`) can
@@ -3414,6 +2284,20 @@ class SpecTreeWalker:
                 self._scope_stack.append(saved)
         # 4. Fallthrough — unresolved.
         return (head, tail, False) if dot else (ref, "", False)
+
+    def _input_refs(self, refs: Sequence[str]) -> Tuple[InputRef, ...]:
+        """Object refs for the authored spellings, with the spelling kept.
+
+        `_resolve_input_ref` answers the structural half (producer id, port,
+        graft); the authored spelling stays on the same object rather than
+        being carried beside the refs as a parallel tuple.
+        """
+        return tuple(
+            InputRef(src=None, port=port, external_sid=sid, grafted=grafted,
+                     raw=raw)
+            for raw, (sid, port, grafted)
+            in zip(refs, map(self._resolve_input_ref, refs), strict=True)
+        )
 
     # -- helpers (mirror engine + _node_build) -------------------------------
 

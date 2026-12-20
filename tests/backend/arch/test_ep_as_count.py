@@ -309,18 +309,21 @@ dim_symbols:
 blocks:
   moe_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: moe_ffn, in: x }
       o: { op: add, in: [x, ffn], dim: d_model }
     outputs: [o]
   pool_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: moe_ffn, in: x, dims: { n_experts: n_draft_experts } }
       o: { op: add, in: [x, ffn], dim: d_model }
     outputs: [o]
   inkling_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       ffn: { op: inkling_moe, in: x }
       o: { op: add, in: [x, ffn], dim: d_model }
@@ -332,11 +335,11 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: moe_layers, repeat: "1", template: moe_blk, inputs: [embed_tokens],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: pool_layers, repeat: "1", template: pool_blk, inputs: [moe_layers],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: inkling_layers, repeat: "1", template: inkling_blk, inputs: [pool_layers],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: norm, op: rmsnorm, dim: d_model, inputs: [inkling_layers],
       weight_axes: [{ replicated: true }] }
   - { name: lm_head, op: linear, boundary_role: output_head, inputs: [norm],
@@ -505,6 +508,7 @@ class TestARepeatOverTheExpertAxisIsRefused:
     BANK = """\
   repeated_bank:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       gate_proj: { op: linear, in: x, dims: { in: d_model, out: d_ffn }, repeat: "2",
                    shape: [n_expert_copies, d_ffn, d_model],
@@ -526,6 +530,7 @@ class TestARepeatOverTheExpertAxisIsRefused:
     outputs: [down_proj]
   bank_blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       gate:    { op: router_softmax_topk, in: x }
       permute: { op: permute, in: [x, gate] }

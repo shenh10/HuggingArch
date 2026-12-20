@@ -173,7 +173,7 @@ model:
     inputs: [language_model.embed_merge_audio]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # The text attention reads `text_config.layer_types[layer_idx]`.

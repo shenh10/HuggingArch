@@ -76,7 +76,7 @@ model:
     inputs: [model.embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         - { type: full,   from: "config.layer_types ?? absent", is: full_attention }

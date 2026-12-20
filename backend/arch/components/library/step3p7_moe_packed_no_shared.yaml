@@ -15,6 +15,7 @@
 
 role: ffn_moe
 description: "Step-3.7 packed MoE FFN: routing + n_experts packed experts. Shared expert lives outside this component."
+input_kinds: [activation]
 graph:
   gate:         { role: router, op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   gate_score:   { op: sigmoid, in: gate, dim: n_route_targets }

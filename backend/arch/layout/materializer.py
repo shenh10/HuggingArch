@@ -9,6 +9,7 @@ from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
 from backend.arch.eval.refusal import SpecRefusal, node_context
 from backend.arch.eval.dim import expr_of, value_of, whole_count
+from backend.arch.eval.layer import Rewrite
 from backend.arch.eval.occurrence import Occurrence
 from backend.arch.eval.program import Program
 from backend.arch.eval.transition import RedistributeSite, Redistribute
@@ -896,16 +897,18 @@ def materialize_comm_tree(
     cost, shapes, instances, comm_bytes, comm_meta = _comm_layers(
         program, events, graft.nodes_by_event
     )
+    node_uid_by_event = graft.node_uid_by_event()
     return MaterializedCommTree(
         tree=copied_tree,
         program=program,
         events=events,
-        node_uid_by_event=graft.node_uid_by_event(),
+        node_uid_by_event=node_uid_by_event,
         cost=cost,
         shapes=shapes,
         instances=instances,
         comm_bytes=comm_bytes,
         comm_meta=comm_meta,
+        rewrite=Rewrite(inserted=frozenset(node_uid_by_event.values())),
     )
 
 

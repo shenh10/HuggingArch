@@ -134,6 +134,183 @@ def test_input_roles_compile_into_the_op():
     assert build_custom_op_spec("custom_mixer", _cop()).input_roles == ()
 
 
+def test_input_usages_compile_into_the_op():
+    # A custom unpad-like op says which operand carries the rows it keeps.
+    cop = _cop(
+        signature={"x": ["items", "rows", "width"],
+                   "valid": ["items", "valid", "patch_width"]},
+        shape_kind="preserve",
+        input_usages=["value", "shape"],
+    )
+    op = build_custom_op_spec("custom_unpad", cop)
+    assert op.input_usages == ("value", "shape")
+    assert op.input_usage(1) == "shape"
+    assert build_custom_op_spec("custom_mixer", _cop()).input_usages == ()
+
+
+def test_input_kinds_compile_into_the_op():
+    """A custom lookup can say its id operand is a token edge, not an
+    activation; the registration flow need not own that fact for it."""
+    cop = _cop(
+        signature={"ids": ["B", "s_ctx"], "table": ["V", "d_model"]},
+        shape_kind="broadcast",
+        input_kinds=["tokens", "activation"],
+    )
+    op = build_custom_op_spec("custom_lookup", cop)
+    assert op.input_kinds == ("tokens", "activation")
+    assert op.input_kind(0) == "tokens"
+    assert build_custom_op_spec("custom_mixer", _cop()).input_kinds == ()
+    assert build_custom_op_spec("custom_mixer", _cop()).output_kind == "activation"
+
+
+def test_custom_view_kind_compiles_into_the_op():
+    """A custom row-padding view can preserve a token edge just as the
+    registered `pad_rows` primitive does."""
+    cop = _cop(
+        signature={"ids": ["B", "s_ctx"]},
+        shape_kind="preserve",
+        input_kinds=["tokens"],
+        preserving_sources=[0],
+        preserves_input_kind=True,
+    )
+    op = build_custom_op_spec("custom_pad_ids", cop)
+    assert op.preserves_input_kind is True
+    assert op.output_kind is None
+    assert op.produced_kind("tokens") == "tokens"
+    assert op.produced_kind("activation") == "activation"
+
+
+def test_the_normalized_output_default_stays_out_of_serialized_declarations():
+    """P1 hashes declared architecture, not the normalizer's default."""
+    op = _cop()
+    assert op.output_kind == "activation"
+
+    payload = op.model_dump(mode="json", exclude_defaults=True)
+    assert "output_kind" not in payload
+
+    declared = _cop(output_kind="tokens").model_dump(
+        mode="json", exclude_defaults=True
+    )
+    assert declared["output_kind"] == "tokens"
+
+
+def test_secondary_output_kinds_compile_into_the_op():
+    """A custom op's secondary ports are part of the same edge contract."""
+    from backend.arch.ops_base import declared_secondary_output_kind
+
+    cop = _cop(
+        signature={"x": ["B", "s_ctx", "d_model"]},
+        secondary_outputs={"post": ["B", "s_ctx", "d_model"]},
+        secondary_output_kinds={"post": "mask"},
+    )
+    op = build_custom_op_spec("custom_multi", cop)
+    assert op.secondary_output_kinds == {"post": "mask"}
+    assert declared_secondary_output_kind(op, "post") == "mask"
+    assert declared_secondary_output_kind(op, "missing") is None
+
+
+@pytest.mark.parametrize("kinds, match", [
+    ({}, "do not match"),
+    ({"post": "sparkle"}, "unknown kind"),
+])
+def test_secondary_output_kinds_are_one_kind_per_declared_port(kinds, match):
+    with pytest.raises(ValueError, match=match):
+        _cop(
+            secondary_outputs={"post": ["B", "s_ctx", "d_model"]},
+            secondary_output_kinds=kinds,
+        )
+
+
+def test_a_custom_preserving_view_selects_its_value_operand():
+    """A custom view may put shape metadata first; the preserved kind follows
+    the source the declaration selects, not operand 0."""
+    from backend.arch.ops_base import preserved_input_position
+
+    cop = _cop(
+        signature={"x": ["B", "S", "D"], "rows": ["B", "S"]},
+        shape_kind="preserve",
+        input_usages=["shape", "value"],
+        preserving_sources=[1],
+        preserves_input_kind=True,
+    )
+    op = build_custom_op_spec("custom_unpad", cop)
+    assert preserved_input_position(op) == 1
+
+
+def test_custom_attention_sources_compile_without_preserving_output_kind():
+    """A custom kernel can name the operands that are live-or-cache sources;
+    that declaration compiles even though the output remains an activation."""
+    cop = _cop(
+        signature={"q": ["B", "S", "D"], "k": ["B", "S", "D"],
+                   "v": ["B", "S", "D"]},
+        input_roles=["q", "k", "v"],
+        preserving_sources=[1, 2],
+    )
+    op = build_custom_op_spec("custom_attention", cop)
+    assert op.preserving_sources == (1, 2)
+    assert op.preserves_input_kind is False
+    assert op.output_kind == "activation"
+
+
+@pytest.mark.parametrize("kinds, match", [
+    (["tensor"], "unknown kind"),
+    (["tokens", "activation"], "signature operand"),
+])
+def test_input_kinds_are_the_closed_vocabulary_one_per_operand(kinds, match):
+    with pytest.raises(ValueError, match=match):
+        _cop(signature={"x": ["B", "S", "D"]}, input_kinds=kinds)
+
+
+@pytest.mark.parametrize("kw, match", [
+    ({"output_kind": "tensor"}, "unknown kind"),
+    ({"output_kind": "tokens", "preserves_input_kind": True},
+     "leave output_kind unset"),
+    ({"signature": {}, "preserves_input_kind": True},
+     "exactly one declared preserving_sources"),
+    ({"input_usages": ["shape"], "preserves_input_kind": True,
+      "preserving_sources": [0]},
+     "shape metadata"),
+    ({"signature": {"x": ["B", "S"], "y": ["B", "S"]},
+      "preserves_input_kind": True},
+     "exactly one declared preserving_sources"),
+    ({"preserving_sources": [1]},
+     "outside the op's 1 input"),
+    ({"signature": {"x": ["B", "S"], "ids": ["B", "S"]},
+      "input_roles": [None, "select"], "preserving_sources": [1],
+      "preserves_input_kind": True},
+     "is a selection"),
+    ({"preserving_sources": [0, 0], "preserves_input_kind": True},
+     "twice"),
+])
+def test_custom_edge_kind_declarations_are_refused_when_inconsistent(kw, match):
+    base = dict(signature={"x": ["B", "S", "D"]}, couples_on=[],
+                shape_kind="preserve",
+                description="test-only novel primitive")
+    base.update(kw)
+    with pytest.raises(ValueError, match=match):
+        CustomOpSpec(**base)
+
+
+def test_a_custom_mask_operand_declares_the_selection_role():
+    """The primitive rule is one rule: a mask edge is the op's selection,
+    whatever else it is. A custom op cannot spell it as `k` instead."""
+    with pytest.raises(ValueError, match="not 'select'"):
+        _cop(
+            signature={"x": ["B", "S", "D"], "rows": ["B", "S"]},
+            input_roles=["q", "k"],
+            input_kinds=["activation", "mask"],
+        )
+
+
+@pytest.mark.parametrize("usages, match", [
+    (["tensor"], "unknown usage"),
+    (["value", "shape"], "signature operand"),
+])
+def test_input_usages_are_the_closed_vocabulary_one_per_operand(usages, match):
+    with pytest.raises(ValueError, match=match):
+        _cop(signature={"x": ["B", "S", "D"]}, input_usages=usages)
+
+
 @pytest.mark.parametrize("roles, match", [
     (["query"], "unknown role"),
     (["q", "q"], "duplicate role"),

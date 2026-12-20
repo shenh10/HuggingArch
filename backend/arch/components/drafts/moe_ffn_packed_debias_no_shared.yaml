@@ -48,6 +48,7 @@
 
 role: ffn_moe
 description: "MoE FFN: sigmoid router + selection-only router_bias (subtracted back out of the weights) + renorm + routed scale, over packed [n_experts, out, in] experts clamped after the activation. No shared expert (sibling in the block). Step-5."
+input_kinds: [activation]
 graph:
   gate:          { role: router, op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   gate_score:    { op: sigmoid, in: gate, dim: n_route_targets }

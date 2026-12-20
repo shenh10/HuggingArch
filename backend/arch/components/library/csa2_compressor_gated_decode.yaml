@@ -45,8 +45,9 @@ description: "CSA2 KV compressor, ratio > 1, decode form: one token per step pro
 # own work is that share of a step, and so is their read of the state.
 cache:
   entries:
-    - { state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, d_head], reads: "s_ctx / compress_ratio", dtype: fp32 }
-    - { state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, d_head], reads: "s_ctx / compress_ratio", dtype: fp32 }
+    - { edge_kind: state, state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, d_head], reads: "s_ctx / compress_ratio", dtype: fp32 }
+    - { edge_kind: state, state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, d_head], reads: "s_ctx / compress_ratio", dtype: fp32 }
+input_kinds: [activation]
 graph:
   wkv:      { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
   wgate:    { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }

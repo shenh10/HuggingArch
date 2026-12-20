@@ -23,6 +23,7 @@
 #                (+ the block's d_vis_ffn, n_vis_heads, d_vis_head).
 role: aux_block
 description: "Inkling-2 vision tower: native-patch linear embed + interpolated learned position grid + ln_pre + n_vis_layers LayerScale/2-D-RoPE ViT blocks + 2x2 spatial merge + proj_in/GELU/proj_out to the text width. Singleton wrapper."
+input_kinds: [activation]
 graph:
   visual.backbone.embeddings.patch_embedding:      { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   visual.backbone.embeddings.position_embedding:   { op: parameter_tensor, shape: [n_vis_pos_vocab, d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }] }

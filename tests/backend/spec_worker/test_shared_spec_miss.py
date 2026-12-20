@@ -69,6 +69,7 @@ def test_local_cache_serves_through_a_fresh_loader(tmp_path, monkeypatch):
         "  n_vocab: config.vocab_size\n"
         "blocks:\n"
         "  layer:\n"
+        "    input_kinds: [activation]\n"
         "    graph:\n"
         "      y: { op: linear, in: x, dims: { in: d_model, out: d_model } }\n"
         "    outputs: [y]\n"

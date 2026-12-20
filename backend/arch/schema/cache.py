@@ -10,6 +10,7 @@ from backend.arch import cache_families
 from backend.arch.cache_formats import CacheFormat
 from backend.arch.dim_resolution import config_path_value
 from backend.arch.dtypes import UnknownDtype, canonical
+from backend.arch.ops_base import EDGE_KIND_VOCABULARY
 
 
 #: The fallback a config-bound `dtype:` may end on: the precision the model
@@ -109,6 +110,11 @@ class CacheEntry(BaseModel):
 
     node: Optional[str] = None
     state: Optional[str] = None
+    #: The edge kind carried by a read or write of this entry: `cache` for
+    #: a per-position `node:` slot, `state` for a fixed-size `state:` slot.
+    #: It is the storage declaration's edge-kind projection, not a second
+    #: free-form answer.
+    edge_kind: str
     kind: Optional[str] = None
     carrier: Optional[str] = None
     shape: Optional[List[Union[str, int]]] = None
@@ -133,6 +139,15 @@ class CacheEntry(BaseModel):
     def dtype_is_a_spelling_or_binding(cls, value):
         if value is not None:
             _dtype_binding(value)
+        return value
+
+    @field_validator("edge_kind")
+    @classmethod
+    def _known_edge_kind(cls, value: str) -> str:
+        if value not in EDGE_KIND_VOCABULARY:
+            raise ValueError(
+                f"cache entry `edge_kind: {value!r}` is not one of "
+                f"{sorted(EDGE_KIND_VOCABULARY)}")
         return value
 
     @property
@@ -237,6 +252,13 @@ class CacheEntry(BaseModel):
                 "(constant recurrent state, `shape:` declared)"
             )
         self._check_kind()
+        expected = "cache" if self.node is not None else "state"
+        if self.edge_kind != expected:
+            raise ValueError(
+                f"cache entry {self.name!r} is a "
+                f"`{'node' if self.node is not None else 'state'}:` entry "
+                f"but declares `edge_kind: {self.edge_kind!r}`; that edge "
+                f"carries {expected!r}")
         if self.node is not None and self.shape is not None:
             raise ValueError(
                 f"cache entry {self.node!r} is a graph node: its shape is the "

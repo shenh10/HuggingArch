@@ -40,8 +40,7 @@ from backend.arch.ops import (
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.spec_tree import iter_tree
 from backend.inference.fusion_plans import FUSION_SCHEMES
-from . import _operands
-from ._consts import style_for_op
+from .. import operands as _operands
 from ._shapes import apply_report_fields, dim_glossary
 
 
@@ -80,7 +79,10 @@ def declaration_card(declared: Any, op_name: str = "") -> Optional[dict]:
     axis = custom_axis_use(declared if custom else spec)
     sigma = (
         ShapeKind(spec.shape_kind).value, spec.output_kind,
-        tuple(spec.input_kinds), tuple(spec.input_roles), spec.has_weight(),
+        tuple(spec.preserving_sources),
+        spec.preserves_input_kind,
+        tuple(spec.input_kinds), tuple(spec.input_usages),
+        tuple(spec.input_roles), spec.has_weight(),
         spec.is_view_op, spec.carries_recurrent_state,
         spec.attention_kernel, spec.layout_family == "geometry",
         tuple(sorted((u.category, u.param, u.plan) for u in axis.values())),
@@ -203,7 +205,7 @@ class NodeBuilder:
                           for r in roles.lineage(comp_role)
                           if r in self.style_by_role), "op")
         else:
-            style = style_for_op(op_name, self.style_by_op)
+            style = self.style_by_op.get(op_name, "op")
 
         # Use the IR's resolved input refs — structured (spec_id, port)
         # tuples with wrapper-input aliases walked up to their caller-
@@ -215,29 +217,25 @@ class NodeBuilder:
         # hc_combine's `post_exp` vs `comb_exp`), the part it plays to
         # this reader (`role`, stamped below from the declaration) and the
         # position it holds in the declared signature.
-        if ir.inputs_obj:
-            # src=None entries are unresolved refs — typically a block-input
-            # alias (e.g. `pre_norm` block's `inputs: [x]` referenced by
-            # `input_layernorm: { in: x }`) that has no in-scope producer.
-            # Emit `external_sid` so build_edges can match against the
-            # virtual input pseudo-nodes prepended by builders.py for each
-            # block.inputs entry. Mirrors `resolved_inputs` @property.
-            # An unresolved ref is skipped, and the operands after it keep
-            # the position they were declared at — the declared position is
-            # the enumeration index, not the index among what survives.
-            operands = []
-            for position, ref in enumerate(ir.inputs_obj):
-                # A read across a layer seam is drawn from the formal it
-                # enters through (`InputRef.crosses`), not its tensor key.
-                base = (ref.src.aggregation_id if ref.src is not None
-                        else ref.crosses or ref.external_sid)
-                if not base:
-                    continue
-                operands.append(_operands.make(base, ref.port,
-                                               position=position))
-        else:
-            operands = [_operands.make(name, position=position)
-                        for position, name in enumerate(ir.inputs)]
+        # src=None entries are unresolved refs — typically a block-input
+        # alias (e.g. `pre_norm` block's `inputs: [x]` referenced by
+        # `input_layernorm: { in: x }`) that has no in-scope producer.
+        # Emit `external_sid` so build_edges can match against the
+        # virtual input pseudo-nodes prepended by builders.py for each
+        # block.inputs entry. Mirrors `resolved_inputs` @property.
+        # An unresolved ref is skipped, and the operands after it keep
+        # the position they were declared at — the declared position is
+        # the enumeration index, not the index among what survives.
+        operands = []
+        for position, ref in enumerate(ir.inputs_obj):
+            # A read across a layer seam is drawn from the formal it
+            # enters through (`InputRef.crosses`), not its tensor key.
+            base = (ref.src.aggregation_id if ref.src is not None
+                    else ref.crosses or ref.external_sid)
+            if not base:
+                continue
+            operands.append(_operands.make(base, ref.port,
+                                           position=position))
         n: dict = {
             "id": ir.aggregation_id,  # wire id — `{template}|{display_path}`
             # for block-internal nodes, bare display_path at model root.
@@ -271,34 +269,49 @@ class NodeBuilder:
             # declaration, at the position the operand was declared at:
             # what makes the node an anchor of the structure view, and
             # what labels its incoming edge in the graphs
-            # (`_shapes._port_label`). `input_roles` is an `OpView`
+            # (`_shapes.build_edges`). `input_roles` is an `OpView`
             # member, so a spec-scoped custom op declaring roles answers
             # here exactly as a registered primitive does. The role rides
             # ON the operand, so every later rewrite carries it along.
             if op_spec is not None and op_spec.input_roles:
                 declared = op_spec.input_roles
                 for operand in n[_operands.KEY]:
-                    at = operand["position"]
+                    at = operand.get("position")
+                    if at is None:
+                        continue
                     if at < len(declared) and declared[at]:
                         operand["role"] = declared[at]
-            if isinstance(op_spec, OpSpec):
-                # Edge semantics and absorption read these off the dict
-                # node later (the renderer-dict is what _shapes and the
-                # absorption pass see), so the declaration's answers are
-                # projected here, once.
-                if op_spec.output_kind != "activation":
-                    n["output_kind"] = op_spec.output_kind
-                # What the reader declares it expects ON each operand
-                # (`input_kinds`): a mask / state / cache operand is
-                # something ABOUT the tensor — the rows an `unpad` keeps —
-                # and one the declaration leaves at `activation` is the
-                # tensor. Absorption reads it to tell which operand of a
-                # view it swallows takes over the slot that view fed.
+            # Usage is a declaration answer for primitives and spec-scoped
+            # custom ops alike: absorption asks which operand carries the
+            # value a view re-indexes, and a custom unpad-like op owes the
+            # same answer as the registered primitive.
+            if op_spec is not None and op_spec.input_usages:
+                declared = op_spec.input_usages
                 for operand in n[_operands.KEY]:
-                    at = operand["position"]
-                    if (at < len(op_spec.input_kinds)
-                            and op_spec.input_kinds[at] != "activation"):
-                        operand["kind"] = op_spec.input_kinds[at]
+                    at = operand.get("position")
+                    if at is None:
+                        continue
+                    if at < len(declared) and declared[at] != "value":
+                        operand["usage"] = declared[at]
+            if op_spec is not None and op_spec.input_kinds:
+                declared = op_spec.input_kinds
+                for operand in n[_operands.KEY]:
+                    at = operand.get("position")
+                    if at is None:
+                        continue
+                    if (at < len(declared)
+                            and declared[at] != "activation"):
+                        operand["kind"] = declared[at]
+            if op_spec is not None:
+                produced = ir.produced_kind(
+                    self.resolved_spec.spec.model_inputs)
+                if produced != "activation":
+                    n["output_kind"] = produced
+            if isinstance(op_spec, OpSpec):
+                # Presentation facts only a registered primitive declares:
+                # a collective draws as one, whatever the op table says.
+                if op_spec.is_comm_op:
+                    n["style"] = "comm"
                 # Fold candidates are nodes that only SOURCE a weight (no
                 # inputs, not a buffer) — the same predicate eval.traffic uses
                 # to bill such a read to its consumer. Not
@@ -346,7 +359,7 @@ class NodeBuilder:
         # declared count, not the length of what survived — an unresolved
         # ref is skipped above and would otherwise make the two collide)
         # and plays no named part.
-        undeclared = len(ir.inputs_obj or ir.inputs)
+        undeclared = len(ir.inputs_obj)
         for sibling in (ir.parent.children if ir.parent else ()):
             if ir.tied_to_uid == sibling.uid:
                 n[_operands.KEY].append(_operands.make(
@@ -492,7 +505,8 @@ def strip_transport_keys(nodes: List[Dict[str, Any]]) -> None:
     """End the ride of the declaration's answers that LATER passes read off
     the renderer dict: `_shapes.build_edges` reads `output_kind` and
     `port_kinds`, the absorption passes read
-    `identity_source` and `hosts_views`. They travel on
+    `identity_source` and `hosts_views`, and the whole-model serializer reads
+    `_block_input`. They travel on
     the node dict through the rewrites the compute graph applies (namespacing,
     fused expansion), which a side table keyed by node id would not survive —
     and they are transport, not wire format. Each graph builder calls this
@@ -503,6 +517,7 @@ def strip_transport_keys(nodes: List[Dict[str, Any]]) -> None:
         n.pop("port_kinds", None)
         n.pop("identity_source", None)
         n.pop("hosts_views", None)
+        n.pop("_block_input", None)
         if n.get("children"):
             strip_transport_keys(n["children"])
 

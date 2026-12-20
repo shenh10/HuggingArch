@@ -467,12 +467,14 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         d_head: config.hidden_size, n_kv_heads: "1" }
 blocks:
   inner:
-    cache: { family: MLA, entries: [{ node: kv, kind: latent }] }
+    cache: { family: MLA, entries: [{ edge_kind: cache, node: kv, kind: latent }] }
+    input_kinds: [activation]
     graph:
       kv: { op: linear, in: x, dims: { in: d_model, out: d_model } }
       y: { op: rmsnorm, in: x, dim: d_model }
     outputs: [y]
   prod:
+    input_kinds: [activation]
     graph:
       body: { op: inner, in: x, repeat: "2" }
     outputs: [body]
@@ -484,7 +486,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: p, rest: true }

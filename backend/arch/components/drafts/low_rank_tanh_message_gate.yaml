@@ -21,6 +21,7 @@
 role: hyper_connection
 description: "Low-rank tanh message gate: unweighted RMS-normed [dest, message] pair projected to rank r, tanh forget and gain gates blending (1-forget)*dest + gain*message. Inkling-2 loop cross-pass controllers."
 inputs: [dest, message]
+input_kinds: [activation, activation]
 graph:
   dest_norm:     { op: rmsnorm_unscaled, in: dest, dim: d_model }
   message_norm:  { op: rmsnorm_unscaled, in: message, dim: d_model }

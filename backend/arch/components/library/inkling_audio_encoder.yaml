@@ -7,6 +7,7 @@
 #   audio.final_norm [d_model]
 role: aux_block
 description: "Inkling dmel audio encoder: discrete-mel embedding (n_mel_vocab->d_model) + final norm."
+input_kinds: [tokens]
 graph:
   audio.encoder:    { op: embedding, in: x, dims: { n_vocab: n_mel_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
   audio.final_norm: { op: rmsnorm, in: audio.encoder, dim: d_model, weight_axes: [{ replicated: true }] }

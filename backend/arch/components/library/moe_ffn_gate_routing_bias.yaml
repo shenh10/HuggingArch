@@ -19,6 +19,7 @@
 
 role: ffn_moe
 description: "MoE + noaux_tc routing (sigmoid + e_score_correction_bias under gate). DSv3, Kimi-K2.5, GLM-MoE-DSA."
+input_kinds: [activation]
 graph:
   gate:          { op: router_noaux_tc, in: x }
   permute:       { op: permute, in: [x, gate] }

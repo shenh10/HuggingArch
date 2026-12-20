@@ -18,6 +18,7 @@ params:
   ffn:  { kind: component, default: gemma_geglu_ffn }
   norm: { kind: component, default: rmsnorm }
 
+input_kinds: [activation]
 graph:
   input_layernorm:            { op: <norm>, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   self_attn:                  { op: <attn>, in: input_layernorm }

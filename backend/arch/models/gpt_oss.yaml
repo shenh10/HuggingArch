@@ -57,7 +57,7 @@ model:
     inputs: [embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # `GptOssAttention` reads `config.layer_types[layer_idx]`. When a

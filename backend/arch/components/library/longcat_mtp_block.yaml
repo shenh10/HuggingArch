@@ -13,6 +13,7 @@ role: aux_block
 description: "LongCat-Flash MTP head: dual-norm + concat + eh_proj, then MLA + SwiGLU (transformer_layer.mlp namespace)."
 
 inputs: [x, emb]
+input_kinds: [activation, activation]
 graph:
   enorm.m:                  { op: rmsnorm, in: emb, dim: d_model, weight_axes: [{ replicated: true }] }
   hnorm.m:                  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }

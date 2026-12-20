@@ -16,8 +16,9 @@ description: "GQA + bias on Q/K/V/O + per-head learnable sinks. GPT-OSS full-att
 cache:
   family: GQA
   entries:
-    - { node: k_rope, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: k_rope, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   q_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head",  bias: "1" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   k_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_kv_heads * d_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_kv_heads, fit: replica_cells }, { replicated: true }] }

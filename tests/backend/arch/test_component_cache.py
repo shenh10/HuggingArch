@@ -20,9 +20,9 @@ def _attn_raw(**over):
     raw = {
         "role": "attention",
         "cache": {"family": "GQA", "entries": [
-            {"node": "k", "kind": "kv"},
-            {"node": "v", "kind": "kv", "dtype": "fp8"}]},
-        "graph": {
+            {"edge_kind": "cache", "node": "k", "kind": "kv"},
+            {"edge_kind": "cache", "node": "v", "kind": "kv", "dtype": "fp8"}]},
+        "input_kinds": ["activation"], "graph": {
             "k": {"op": "linear", "in": "x", "dims": {"in": "d_model", "out": "d_model"}},
             "v": {"op": "linear", "in": "x", "dims": {"in": "d_model", "out": "d_model"}},
             "out": {"op": "add", "in": ["k", "v"], "dim": "d_model"},
@@ -55,9 +55,9 @@ class TestCacheDeclaration(unittest.TestCase):
         graph = _parse_block_graph(_attn_raw(cache={
             "family": "GatedDeltaNet",
             "entries": [
-                {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
+                {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
                  "shape": ["n_heads", "d_head", "d_head"]},
-                {"state": "conv_state", "kind": "conv_state", "carrier": "v", "dtype": "fp32",
+                {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "v", "dtype": "fp32",
                  "shape": ["kernel_size - 1", "C"]},
             ],
         }))
@@ -79,7 +79,7 @@ class TestCacheDeclaration(unittest.TestCase):
                 r"shape: \[n_lin_v_heads, d_lin_k_head, d_lin_v_head\]"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GatedDeltaNet",
-                "entries": [{"state": "recurrent_state", "kind": "recurrent_state", "carrier": "k"}],
+                "entries": [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "k"}],
             }))
 
     def test_a_state_size_is_not_declared(self):
@@ -91,7 +91,7 @@ class TestCacheDeclaration(unittest.TestCase):
                 r"`shape: \[\.\.\.\]`"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GatedDeltaNet",
-                "entries": [{"state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
+                "entries": [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
                              "elements": "d_model"}],
             }))
 
@@ -99,7 +99,7 @@ class TestCacheDeclaration(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "at least one axis"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GatedDeltaNet",
-                "entries": [{"state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
+                "entries": [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "k",
                              "shape": []}],
             }))
 
@@ -108,7 +108,7 @@ class TestCacheDeclaration(unittest.TestCase):
                                     r"names no `carrier:`.*add `carrier: "):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GatedDeltaNet",
-                "entries": [{"state": "recurrent_state", "kind": "recurrent_state",
+                "entries": [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state",
                              "shape": ["d_model"]}],
             }))
 
@@ -117,7 +117,7 @@ class TestCacheDeclaration(unittest.TestCase):
                                     r"carrier 'scan', which is not a node"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GatedDeltaNet",
-                "entries": [{"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+                "entries": [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
                              "shape": ["d_model"]}],
             }))
 
@@ -125,7 +125,7 @@ class TestCacheDeclaration(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "belongs to a `state:`"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GQA",
-                "entries": [{"node": "k", "kind": "kv", "carrier": "k"}],
+                "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv", "carrier": "k"}],
             }))
 
     def test_node_entry_refuses_a_declared_shape(self):
@@ -134,25 +134,25 @@ class TestCacheDeclaration(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "node's resolved output"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GQA",
-                "entries": [{"node": "k", "kind": "kv", "shape": ["d_model"]}],
+                "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv", "shape": ["d_model"]}],
             }))
 
     def test_entry_declares_exactly_one_storage_law(self):
         with self.assertRaisesRegex(ValidationError, "exactly one"):
             _parse_block_graph(_attn_raw(cache={
-                "entries": [{"node": "k", "kind": "kv", "state": "s", "shape": ["d_model"]}],
+                "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv", "state": "s", "shape": ["d_model"]}],
             }))
 
     def test_slot_must_name_a_node_in_this_graph(self):
         with self.assertRaisesRegex(ValidationError, "not a node in this"):
             _parse_block_graph(_attn_raw(cache={
-                "family": "GQA", "entries": [{"node": "missing", "kind": "kv"}],
+                "family": "GQA", "entries": [{"edge_kind": "cache", "node": "missing", "kind": "kv"}],
             }))
 
     def test_slot_may_reach_into_a_subcomponent_port(self):
         graph = _parse_block_graph(_attn_raw(
             cache={"family": "MLA",
-                   "entries": [{"node": "indexer.k_norm", "kind": "index_key", "dtype": "fp8"}]},
+                   "entries": [{"edge_kind": "cache", "node": "indexer.k_norm", "kind": "index_key", "dtype": "fp8"}]},
             graph={
                 "indexer": {"op": "dsv4_indexer", "in": "x"},
             },
@@ -168,9 +168,9 @@ class TestCacheDeclaration(unittest.TestCase):
                                     r"carrier of both 'a' and 'b'"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GQA",
-                "entries": [{"state": "a", "kind": "recurrent_state", "carrier": "k",
+                "entries": [{"edge_kind": "state", "state": "a", "kind": "recurrent_state", "carrier": "k",
                              "shape": ["d_model"]},
-                            {"state": "b", "kind": "recurrent_state", "carrier": "k",
+                            {"edge_kind": "state", "state": "b", "kind": "recurrent_state", "carrier": "k",
                              "shape": ["d_model"]}],
             }))
 
@@ -178,9 +178,9 @@ class TestCacheDeclaration(unittest.TestCase):
         with self.assertRaisesRegex(ValidationError, "'a' is used twice"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GQA",
-                "entries": [{"state": "a", "kind": "recurrent_state", "carrier": "k",
+                "entries": [{"edge_kind": "state", "state": "a", "kind": "recurrent_state", "carrier": "k",
                              "shape": ["d_model"]},
-                            {"state": "a", "kind": "recurrent_state", "carrier": "v",
+                            {"edge_kind": "state", "state": "a", "kind": "recurrent_state", "carrier": "v",
                              "shape": ["d_model"]}],
             }))
 
@@ -192,25 +192,25 @@ class TestCacheDeclaration(unittest.TestCase):
                 r"'k' is used twice \(a node slot and a state\).*rename"):
             _parse_block_graph(_attn_raw(cache={
                 "family": "GQA",
-                "entries": [{"node": "k", "kind": "kv"}, {"state": "k", "kind": "conv_state", "carrier": "v",
+                "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv"}, {"edge_kind": "state", "state": "k", "kind": "conv_state", "carrier": "v",
                                   "dtype": "fp32", "shape": ["d_model"]}],
             }))
 
     def test_a_node_slot_may_not_be_declared_twice(self):
         with self.assertRaisesRegex(ValidationError, "'k' is used twice"):
             _parse_block_graph(_attn_raw(cache={
-                "family": "GQA", "entries": [{"node": "k", "kind": "kv"}, {"node": "k", "kind": "kv", "dtype": "fp8"}],
+                "family": "GQA", "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv"}, {"edge_kind": "cache", "node": "k", "kind": "kv", "dtype": "fp8"}],
             }))
 
     def test_unknown_cache_key_is_rejected(self):
         with self.assertRaises(ValidationError):
             _parse_block_graph(_attn_raw(cache={
-                "family": "GQA", "entries": [{"node": "k", "kind": "kv"}], "window": "s_window",
+                "family": "GQA", "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv"}], "window": "s_window",
             }))
 
     def test_attention_role_requires_a_cache_family(self):
         with self.assertRaisesRegex(ValueError, "requires"):
-            _parse_block_graph(_attn_raw(cache={"entries": [{"node": "k", "kind": "kv"}]}))
+            _parse_block_graph(_attn_raw(cache={"entries": [{"edge_kind": "cache", "node": "k", "kind": "kv"}]}))
 
     def test_attn_variant_repeating_the_family_is_rejected(self):
         """`attn_display` already falls back to the family, so a variant
@@ -220,7 +220,7 @@ class TestCacheDeclaration(unittest.TestCase):
 
     def test_attn_variant_that_differs_is_kept(self):
         graph = _parse_block_graph(_attn_raw(
-            cache={"family": "MLA", "entries": [{"node": "k", "kind": "kv"}]}, attn_variant="DSA"))
+            cache={"family": "MLA", "entries": [{"edge_kind": "cache", "node": "k", "kind": "kv"}]}, attn_variant="DSA"))
         self.assertEqual(graph.kv_label, "MLA")
         self.assertEqual(graph.attn_display, "DSA")
 
@@ -232,7 +232,7 @@ class TestCacheDeclaration(unittest.TestCase):
             graph={"k": GraphNode(op="linear", inputs=["x"],
                                   dims={"in": "d_model", "out": "d_model"})},
             outputs=["k"],
-            cache=CacheSpec(family="GQA", entries=[{"node": "k", "kind": "kv"}]),
+            cache=CacheSpec(family="GQA", entries=[{"edge_kind": "cache", "node": "k", "kind": "kv"}]),
         )
         with self.assertRaises(AttributeError):
             bg.kv_label = "MLA"
@@ -249,8 +249,8 @@ class TestCacheSlotKind(unittest.TestCase):
             cache={"family": "GQA", "entries": list(entries)}))
 
     def test_the_kind_lands_on_the_entry(self):
-        graph = self._entries({"node": "k", "kind": "kv"},
-                              {"node": "v", "kind": "index_key"})
+        graph = self._entries({"edge_kind": "cache", "node": "k", "kind": "kv"},
+                              {"edge_kind": "cache", "node": "v", "kind": "index_key"})
         self.assertEqual([(e.name, e.kind) for e in graph.cache.entries],
                          [("k", "kv"), ("v", "index_key")])
 
@@ -259,7 +259,7 @@ class TestCacheSlotKind(unittest.TestCase):
                 ValidationError,
                 r"'k' declares no `kind:`.*\['compressed_kv', 'index_key', "
                 r"'kv', 'latent', 'rope_key'\]"):
-            self._entries({"node": "k"})
+            self._entries({"edge_kind": "cache", "node": "k"})
 
     def test_a_bare_node_name_is_refused_naming_the_mapping_to_write(self):
         with self.assertRaisesRegex(
@@ -269,18 +269,18 @@ class TestCacheSlotKind(unittest.TestCase):
     def test_a_kind_outside_the_vocabulary_is_refused(self):
         with self.assertRaisesRegex(ValidationError,
                                     r"`kind: key`, which is not a cache slot"):
-            self._entries({"node": "k", "kind": "key"})
+            self._entries({"edge_kind": "cache", "node": "k", "kind": "key"})
 
     def test_a_kind_lives_under_its_storage_law(self):
         """A per-token kind on a fixed state, or a state kind on a per-token
         node, says the slot grows the other way from how it is declared."""
         with self.assertRaisesRegex(ValidationError,
                                     r"`state:` entry and declares `kind: kv`"):
-            self._entries({"state": "s", "kind": "kv", "carrier": "k",
+            self._entries({"edge_kind": "state", "state": "s", "kind": "kv", "carrier": "k",
                            "shape": ["d_model"]})
         with self.assertRaisesRegex(
                 ValidationError, r"`node:` entry and declares `kind: conv_state`"):
-            self._entries({"node": "k", "kind": "conv_state"})
+            self._entries({"edge_kind": "cache", "node": "k", "kind": "conv_state"})
 
     def test_every_library_entry_declares_a_kind_in_the_vocabulary(self):
         """Every component that keeps a cache — library, drafts, decode
@@ -317,7 +317,7 @@ class TestDelegatedSubCacheKind(unittest.TestCase):
                                   dims={"in": "d_model", "out": "d_model"})},
             outputs=["a"],
             cache=CacheSpec(entries=[
-                {"node": name, "kind": kind}
+                {"edge_kind": "cache", "node": name, "kind": kind}
                 for name, kind in zip(("a", "b"), inner_kinds, strict=True)]),
         )
         outer = BlockGraph(
@@ -325,7 +325,7 @@ class TestDelegatedSubCacheKind(unittest.TestCase):
             graph={"sub": GraphNode(op="inner", inputs=["x"])},
             outputs=["sub"],
             cache=CacheSpec(family="MLA", entries=[
-                {"node": "sub", "kind": outer_kind}]),
+                {"edge_kind": "cache", "node": "sub", "kind": outer_kind}]),
         )
         return ArchSpec(name="t", model_id="t", hf_class="t",
                         dims={"d_model": "8"}, model=[],
@@ -366,11 +366,11 @@ class TestTokenWindowTakesNoFormat(unittest.TestCase):
 
     def test_an_entry_without_its_own_dtype_is_refused(self):
         from backend.arch.schema import CacheEntry
-        CacheEntry(state="ids", kind="token_window", carrier="lookup",
+        CacheEntry(edge_kind="state", state="ids", kind="token_window", carrier="lookup",
                    shape=["2"], dtype="I64")
         with self.assertRaisesRegex(ValidationError,
                                     r"which no storage format applies to"):
-            CacheEntry(state="ids", kind="token_window", carrier="lookup",
+            CacheEntry(edge_kind="state", state="ids", kind="token_window", carrier="lookup",
                        shape=["2"])
 
 
@@ -380,7 +380,7 @@ class TestCacheSlotDtype(unittest.TestCase):
 
     def _entry(self, dtype):
         from backend.arch.schema import CacheEntry
-        return CacheEntry(state="recurrent_state", kind="recurrent_state",
+        return CacheEntry(edge_kind="state", state="recurrent_state", kind="recurrent_state",
                           carrier="scan", shape=["d"], dtype=dtype)
 
     def _model(self, stated="BF16"):
@@ -468,7 +468,7 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
         from backend.arch.schema import ArchSpec
 
         if states is None:
-            states = [{"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+            states = [{"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
                        "shape": ["d_model", "d_model"]}]
         block = BlockGraph(
             inputs=["x"],
@@ -492,9 +492,9 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
         """The conv window is a second state, on the conv — `conv1d` is
         not a recurrence op, and naming it as a carrier is what ties it."""
         self._spec("mamba2_scan", operands=7, states=[
-            {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+            {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
              "shape": ["d_model", "d_model"]},
-            {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+            {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
              "shape": ["kernel_size - 1", "C"]},
         ])
 
@@ -505,9 +505,9 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
                 ValidationError,
                 r"reads \['kernel_sise'\].*carrier 'conv'.*Fix the spelling"):
             self._spec("mamba2_scan", operands=7, states=[
-                {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+                {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
                  "shape": ["d_model", "d_model"]},
-                {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+                {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
                  "shape": ["kernel_sise - 1", "C"]},
             ])
 
@@ -520,9 +520,9 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
                 r"'recurrent_state' axis 1 `s_ctx` reads \['s_ctx'\], which "
                 r"count positions or requests.*`node:` entry"):
             self._spec("mamba2_scan", operands=7, states=[
-                {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+                {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
                  "shape": ["d_model", "s_ctx"]},
-                {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+                {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
                  "shape": ["kernel_size - 1", "C"]},
             ])
 
@@ -533,17 +533,17 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
                 ValidationError,
                 r"'conv_state' axis 1 `C` reads \['B'\]"):
             self._spec("mamba2_scan", operands=7, states=[
-                {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+                {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
                  "shape": ["d_model", "d_model"]},
-                {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+                {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
                  "shape": ["kernel_size - 1", "C"]},
             ], conv_dims={"C": "B * d_model", "kernel_size": "4"})
 
     def test_functions_in_a_state_are_not_dims(self):
         self._spec("mamba2_scan", operands=7, states=[
-            {"state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
+            {"edge_kind": "state", "state": "recurrent_state", "kind": "recurrent_state", "carrier": "scan",
              "shape": ["Max(d_model, 4)", "d_model"]},
-            {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+            {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
              "shape": ["kernel_size - 1", "C"]},
         ])
 
@@ -555,7 +555,7 @@ class TestTheRecurrentStateReachesItsKernel(unittest.TestCase):
                 r"node 'scan' runs 'mamba2_scan'.*no `cache.entries` state "
                 r"names it.*\{state: <name>, carrier: scan"):
             self._spec("mamba2_scan", operands=7, states=[
-                {"state": "conv_state", "kind": "conv_state", "carrier": "conv",
+                {"edge_kind": "state", "state": "conv_state", "kind": "conv_state", "carrier": "conv",
                  "shape": ["kernel_size - 1", "C"]}])
 
     def test_a_carrier_must_be_a_kernel(self):
@@ -618,7 +618,8 @@ class TestClaimsSidecar(unittest.TestCase):
             (base / "components" / "library" / "gqa_attention.yaml").write_text(
                 textwrap.dedent("""\
                     role: attention
-                    cache: { family: GQA, entries: [{ node: k, kind: kv }] }
+                    cache: { family: GQA, entries: [{ edge_kind: cache, node: k, kind: kv }] }
+                    input_kinds: [activation]
                     graph:
                       k: { op: linear, in: x, dims: { in: d_model, out: d_model } }
                     outputs: [k]
@@ -668,10 +669,11 @@ class TestClaimsSidecar(unittest.TestCase):
             (base / "components" / "library" / "dup.yaml").write_text(
                 textwrap.dedent("""\
                     role: attention
-                    cache: { family: GQA, entries: [{ node: k, kind: kv }] }
+                    cache: { family: GQA, entries: [{ edge_kind: cache, node: k, kind: kv }] }
                     axioms:
                       checks:
                         - { kind: kv_growth, storage: per_token, expect: d_model }
+                    input_kinds: [activation]
                     graph:
                       k: { op: linear, in: x, dims: { in: d_model, out: d_model } }
                     outputs: [k]

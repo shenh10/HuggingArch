@@ -82,6 +82,16 @@ def test_custom_op_vocabularies_are_listed():
         assert f"`{role.key}`" in vocab, role.key
 
 
+def test_the_schema_doc_teaches_preserving_sources():
+    """The author-facing edge-kind rule is the declaration the loader checks."""
+    doc = _doc()
+    assert "`preserving_sources`" in doc
+    assert "exactly one signature" in doc
+    assert "live `activation` rows or `cache`-resident rows" in doc
+    assert "KV flags never infer" in doc
+    assert "leave exactly one value operand" not in doc
+
+
 def _custom_op_examples() -> dict:
     """Every `custom_ops:` entry the rendered schema doc shows an author."""
     doc = _doc()

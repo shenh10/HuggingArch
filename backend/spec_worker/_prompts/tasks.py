@@ -109,7 +109,7 @@ def continuation_after_op_prompt(base_prompt: str, op_name: str) -> str:
         f"registered `{op_name}` for THIS run's "
         f"`{_PY} -m backend.inference.validate <model_id>` (do not write "
         f"another `gap.json` for `{op_name}`). Compose the spec using it. Do not "
-        "edit `ops.py` / `ops_registry.py`.\n"
+        "edit `ops.py` / `ops_declarations.py`.\n"
     )
 
 

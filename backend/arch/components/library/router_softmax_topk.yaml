@@ -58,6 +58,7 @@
 
 role: router
 description: "Vanilla MoE router: linear → softmax → optional group limit → greedy top-K → gather → optional renormalization → optional routed scale. Mixtral / DSv2 / Qwen-MoE."
+input_kinds: [activation]
 graph:
   linear:          { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: n_router_bias_params }, module: null, weight_axes: [{ replicated: true }, { replicated: true }] }
   softmax_scores:  { op: softmax_act, in: linear, dim: n_route_targets }

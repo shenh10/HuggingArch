@@ -17,7 +17,7 @@ model:
     inputs: [model.embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         - { type: full,   from: "config.layer_types ?? absent", is: full_attention }
@@ -46,7 +46,7 @@ model:
       - { name: mtp.pre_fc_norm_hidden, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [model.norm] }
       - { name: mtp.concat, op: concat, dims: { in_a: d_model, in_b: d_model, out: "2 * d_model" }, inputs: [mtp.pre_fc_norm_embedding, mtp.pre_fc_norm_hidden] }
       - { name: mtp.fc, op: linear, dims: { in: "2 * d_model", out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] , inputs: [mtp.concat]}
-      - { name: mtp.layers, template: qwen3_next_mtp_inner_block, repeat: "1", inputs: [mtp.fc], streams: { hidden: { carries: true } }}
+      - { name: mtp.layers, template: qwen3_next_mtp_inner_block, repeat: "1", inputs: [mtp.fc], streams: { hidden: { edge_kind: activation, carries: true } }}
       - { name: mtp.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [mtp.layers]}
       # MTP logits use the main lm_head (vLLM qwen3_5_mtp.py / qwen3_next_mtp.py compute_logits).
       - { name: mtp_logits, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: lm_head } , inputs: [mtp.norm]}

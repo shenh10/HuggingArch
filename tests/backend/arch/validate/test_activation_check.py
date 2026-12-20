@@ -273,6 +273,7 @@ def test_top_level_block_stage_in_encoder_stack_is_gated(tmp_path):
         role: aux_block
         params:
           act: { kind: component, default: silu, config: [vision_config.hidden_act] }
+        input_kinds: [activation]
         graph:
           mlp_act: { op: <act>, in: x, dim: d_model }
         outputs: [mlp_act]
@@ -297,7 +298,7 @@ def test_top_level_block_stage_in_encoder_stack_is_gated(tmp_path):
               - { name: patchify, op: patchify, inputs: [images],
                   dims: { patch: "14", temporal: "1", channels: "3", align: "14" },
                   segment: temporal_patch, source_anchor: "synthetic test" }
-              - { name: blocks, repeat: "2", streams: { hidden: { carries: true } },
+              - { name: blocks, repeat: "2", streams: {hidden: { edge_kind: activation, carries: true } },
                   template: top_vit_block, __PARAMS__inputs: [patchify] }
           - name: embed_merge
             op: scatter_rows_replace
@@ -355,6 +356,7 @@ def test_synthesized_nested_component_keeps_param_config_gate_alive(tmp_path):
         role: block
         params:
           inner: { kind: component }
+        input_kinds: [activation]
         graph:
           sub: { op: <inner>, in: x }
         outputs: [sub]
@@ -364,6 +366,7 @@ def test_synthesized_nested_component_keeps_param_config_gate_alive(tmp_path):
         params:
           norm: { kind: component, default: rmsnorm }
           act: { kind: component, default: silu, config: [vision_config.hidden_act] }
+        input_kinds: [activation]
         graph:
           n: { op: <norm>, in: x, dim: d_model }
           a: { op: <act>, in: n, dim: d_model }
@@ -382,7 +385,7 @@ def test_synthesized_nested_component_keeps_param_config_gate_alive(tmp_path):
               dims: { n_vocab: n_vocab, d_model: d_model } }
           - name: layers
             repeat: "1"
-            streams: { hidden: { carries: true } }
+            streams: {hidden: { edge_kind: activation, carries: true } }
             template: outer_wrapper
             params:
               inner:

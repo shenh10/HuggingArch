@@ -33,6 +33,6 @@ model_inputs:
 model:
   - { name: transformer.embedding.word_embeddings, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
   - { name: transformer.rotary_pos_emb, op: rotary_inv_freq_buffer, dim: rope_inv_freq_len, weight_axes: [{ replicated: true }] }
-  - { name: transformer.encoder.layers, repeat: n_layers, template: chatglm_block, inputs: [transformer.embedding.word_embeddings], streams: { hidden: { carries: true } }}
+  - { name: transformer.encoder.layers, repeat: n_layers, template: chatglm_block, inputs: [transformer.embedding.word_embeddings], streams: { hidden: { edge_kind: activation, carries: true } }}
   - { name: transformer.encoder.final_layernorm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [transformer.encoder.layers]}
   - { name: transformer.output_layer, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] , inputs: [transformer.encoder.final_layernorm]}

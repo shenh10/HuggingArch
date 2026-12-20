@@ -1080,7 +1080,9 @@ class Composition:
         shapes = analysis.shapes.values
         extents: Dict[int, List[Any]] = {}
         for node in block.roots:
-            if node.uid in shapes and (not node.inputs or formals & set(node.inputs)):
+            raw_inputs = {ref.raw for ref in node.inputs_obj}
+            if node.uid in shapes and (not raw_inputs
+                                       or formals & raw_inputs):
                 for dims in shapes[node.uid].ins:
                     extents.setdefault(node.uid, []).extend(dims or ())
         for node in block.output_roots():

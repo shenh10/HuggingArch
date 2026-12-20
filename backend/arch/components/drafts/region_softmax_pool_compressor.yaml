@@ -36,17 +36,18 @@ description: "Region compressor: per-channel softmax over compress_ratio consecu
 # compress_ratio steps (kernel.py:2046-2077) — its own subgraph.
 decode_variant: region_softmax_pool_compressor_decode
 inputs: [keys, gates]
+input_kinds: [activation, activation]
 cache:
   entries:
     # One summary per complete region: ⌈s_kv/m⌉ slots stored (the pending
     # region owns one), ⌊s_kv/m⌋ readable — `token_pool_compressor`'s laws.
     # FP8-E4M3 as the cache is allocated and written (kernel.py:1891-1895, :371).
-    - { node: pooled_out, kind: index_key, dtype: fp8 }
+    - { edge_kind: cache, node: pooled_out, kind: index_key, dtype: fp8 }
     # The pending region's raw index keys and gate logits, BF16,
     # region_block_size rows each (kernel.py:1896-1899); prefill leaves its
     # ragged tail there (:2034-2043) and decode fills one row per step (:2062).
-    - { state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
-    - { state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], dtype: bf16 }
+    - { edge_kind: state, state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
+    - { edge_kind: state, state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], dtype: bf16 }
 graph:
   # The step's complete regions: ragged tail dropped first, then the sequence
   # folded into (region, position-in-region) — an exact product, no rounding.

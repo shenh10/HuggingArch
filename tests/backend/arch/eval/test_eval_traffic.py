@@ -106,7 +106,7 @@ model:
       dims: {{ n_vocab: n_vocab, d_model: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, repeat: "2", template: attn_blk, inputs: [embed_tokens],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [layers],
       weight_axes: [{{ replicated: true }}] }}
   - {{ name: lm_head, op: linear, boundary_role: output_head, inputs: [norm],

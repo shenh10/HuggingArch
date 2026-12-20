@@ -24,8 +24,9 @@ description: "SWA + partial RoPE + per-head sink + asymmetric V head dim + const
 cache:
   family: SWA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_scale, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_scale, kind: kv }
+input_kinds: [activation]
 graph:
   qkv_proj:
     op: linear

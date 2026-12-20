@@ -58,8 +58,10 @@ def _flows_over_graft(analysis, serving, facts):
     priced from."""
     pre = serving.pre_program
     full_shapes = _on_program(
-        analysis.shapes, pre, serving.materialized.shapes)
-    full_shapes = _on_program(full_shapes, pre, facts.full_shapes)
+        analysis.shapes, pre, serving.materialized.shapes,
+        serving.pre_rewrite)
+    full_shapes = _on_program(full_shapes, pre, facts.full_shapes,
+                              serving.pre_rewrite)
     geometry = traffic_layer.TrafficGeometry(
         shapes=full_shapes, whole_shapes=full_shapes,
         storage=analysis.storage, formats=analysis.formats,
@@ -110,6 +112,38 @@ def test_no_conversions_no_graft():
     serving = _serving(_BF16_MODEL)
     assert not serving.casts
     assert serving.casts.program is serving.materialized.program
+
+
+def test_the_serving_chain_declares_comm_and_cast_insertions_once():
+    """The pre-fusion graft is one insertion contract, not side layers.
+
+    Both the collectives and the casts say they took no walked value. A
+    framework launch that later absorbs one names it as a member, and the
+    composed rewrite still classifies that member as inserted — so a layer
+    that stated the insertion's value combines it, and one that did not does
+    not silently price the producer again."""
+    _walk, serving, _facts, _flows = _moe_flows(
+        ParallelConfig(ep_moe=8, dp_attention=8), 8)
+    comm = set(serving.materialized.node_uid_by_event.values())
+    casts = {site.node.uid for site in serving.casts.sites}
+    inserted = comm | casts
+
+    assert comm and casts
+    assert inserted <= set(serving.pre_rewrite.inserted)
+    for uid in inserted:
+        assert serving.pre_rewrite.sources(uid) == ()
+        assert serving.pre_rewrite.is_inserted(uid)
+    assert set(serving.rewrite.inserted) >= inserted
+
+    absorbed = [
+        (fused, members)
+        for fused, members in serving.rewrite.origins.items()
+        if inserted.intersection(members)
+    ]
+    assert absorbed, "the deployed framework should absorb at least one graft"
+    for _fused, members in absorbed:
+        assert all(uid in serving.rewrite.inserted
+                   for uid in members if uid in inserted)
 
 
 def test_casts_stand_between_producer_and_consumer():
@@ -500,8 +534,22 @@ def test_the_drawn_tree_puts_the_launch_where_the_program_does():
             yield node
             yield from walk(node.children or ())
 
+    def inputs(nodes):
+        return {
+            node.uid: tuple(ref.raw for ref in node.inputs_obj or ())
+            for node in nodes
+        }
+
+    before = inputs([
+        root for _meta, roots in serving.pre_program.ir.blocks
+        for root in walk(roots)
+    ] + list(walk(serving.pre_program.ir.top_level)))
     drawn = list(walk([root for _meta, roots in tree.blocks
                        for root in roots]))
+    after = inputs(drawn)
+    for uid in set(before) & set(after):
+        assert before[uid] == after[uid], (
+            f"surviving node {uid} changed its authored input spelling")
     launches = [n for n in drawn if n.op == "fused_inv_rope"]
     assert launches
     for node in launches:

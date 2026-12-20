@@ -174,6 +174,8 @@ class CastGraft:
     #: tensor (a model input): the input of its first reader it took over,
     #: `(node uid, 0) -> (reader uid, input)` — the walk bound that one
     #: (`cache.Edges.reads`), and nothing bound the graft's.
+    #: Every grafted node is also a declared pure insertion, so fusion can
+    #: absorb it without pretending the walk priced it.
     rewrite: Rewrite = field(default_factory=Rewrite)
 
     def __bool__(self) -> bool:
@@ -194,9 +196,9 @@ class CastFacts:
     nothing, and runs when its consumer runs."""
 
     local_cost: Layer[Any]
-    local_shapes: Layer[Any]
+    local_shapes: Layer[Shape]
     full_cost: Layer[Any]
-    full_shapes: Layer[Any]
+    full_shapes: Layer[Shape]
     instances: Layer[int]
     #: The substitution records the per-rank FLOPs figures were priced from
     #: (`cost_plan.flops_bindings` for a walked leaf), so a row's formula
@@ -311,7 +313,8 @@ def _shape_and_cost(node: Any, out: Tuple[Any, ...]) -> Tuple[Any, Any]:
             Cost(flops=node.declaration.flops_fn(_folded_dims(out))))
 
 
-def cast_facts(graft: CastGraft, *, local_shapes: Any, full_shapes: Any,
+def cast_facts(graft: CastGraft, *, local_shapes: Layer[Shape],
+               full_shapes: Layer[Shape],
                instances: Any) -> CastFacts:
     """State a graft's nodes on the layers serving merges them into.
 
@@ -408,7 +411,6 @@ def _make(tree: Any, *, name: str, op: str, home: Any, producer: Any,
         template=home.template,
         component_path=home.component_path,
         dims=_folded_dims(out),
-        inputs=(),
         inputs_obj=(InputRef(src=producer, port=port,
                              external_sid="" if producer is not None
                              else external),),
@@ -577,7 +579,7 @@ class _Pending:
                 raise ValueError(
                     f"{reader.display_path}: input {at} does not read the "
                     f"edge the cast is on")
-            refs[at] = InputRef(src=node, port="")
+            refs[at] = refs[at].retarget(src=node, port="")
             reader.inputs_obj = tuple(refs)
         return node
 
@@ -659,8 +661,8 @@ def materialize_casts(analysis: Any, materialized: Any) -> CastGraft:
     # own input edge. Sorted so the graft is the same tree whichever order a mapping iterates in: two processes
     # building the same deployment must produce the same uids, or a cached
     # payload from one does not describe the other.
-    shapes = Layer(program, {**analysis.shapes.values,
-                             **materialized.shapes.values})
+    shapes = Layer(program, analysis.shapes.values).with_inserted(
+        materialized.rewrite, materialized.shapes.values)
     pending: list = []
     for uid in sorted(flows.values):
         cast = flows.values[uid].cast
@@ -726,7 +728,7 @@ def materialize_casts(analysis: Any, materialized: Any) -> CastGraft:
         program=Program(resolved=program.resolved, ir=tree,
                         schedule=program.schedule),
         sites=tuple(sites), runs_with=runs_with,
-        rewrite=Rewrite(inputs=unbound))
+        rewrite=Rewrite(inserted=frozenset(runs_with), inputs=unbound))
 
 
 def exchange_widths(analysis: Any, graft: CastGraft,
@@ -744,12 +746,19 @@ def exchange_widths(analysis: Any, graft: CastGraft,
     if not graft:
         return {}
     program = graft.program
-    shapes = dict(analysis.shapes.values)
-    shapes.update(materialized.shapes.values)
+    shapes = Layer(program, analysis.shapes.values).with_inserted(
+        materialized.rewrite, materialized.shapes.values)
+    cast_shapes = {}
     for site in graft.sites:
-        shapes[site.node.uid] = _shape_and_cost(
+        shape = _shape_and_cost(
             site.node, shapes[site.consumer].ins[site.index])[0]
-    layer = Layer(program, shapes)
+        stated = cast_shapes.get(site.node.uid)
+        if stated is not None and stated != shape:
+            raise ValueError(
+                f"{site.node.display_path}: its readers disagree on the "
+                f"tensor they read it as: {stated} vs {shape}")
+        cast_shapes[site.node.uid] = shape
+    layer = shapes.with_inserted(graft.rewrite, cast_shapes)
     out: Dict[int, float] = {}
     for event in materialized.events:
         if event.payload_role != PayloadRole.FLOW_BUFFER:

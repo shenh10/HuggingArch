@@ -38,12 +38,13 @@ description: "Qwen3.8 PLE n-gram embedding bank (one hashed table, split_ngram_p
 cache:
   entries:
     # hc·d × (s_ple_conv − 1)·n_ngram trailing conv-input columns
-    - { state: ple_conv_state, kind: conv_state, carrier: conv1d, shape: ["n_hidden_copies * d_model", "(s_ple_conv - 1) * n_ngram"], dtype: BF16 }
+    - { edge_kind: state, state: ple_conv_state, kind: conv_state, carrier: conv1d, shape: ["n_hidden_copies * d_model", "(s_ple_conv - 1) * n_ngram"], dtype: BF16 }
     # the last n_ngram − 1 int64 token ids
-    - { state: ple_ngram_ids, kind: token_window, carrier: ple_embedding.ngram_embedding, shape: ["n_ngram - 1"], dtype: I64 }
+    - { edge_kind: state, state: ple_ngram_ids, kind: token_window, carrier: ple_embedding.ngram_embedding, shape: ["n_ngram - 1"], dtype: I64 }
 # `x` is the widened hidden stream; `input_ids` the token ids the n-gram
 # hashes read (the decoder layer's `ple_ids`, hashed from them).
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 graph:
   # --- n-gram embedding bank: ONE table, 128 vocab shards on disk ---
   # ONE nn.Embedding(padded_vocab, d_ngram_head) (modeling_qwen4_exp.py:1113).

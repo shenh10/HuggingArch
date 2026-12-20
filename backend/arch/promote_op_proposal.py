@@ -5,9 +5,10 @@ Both the CLI (`scripts/promote_op_proposal.py`) and the
 here so the reviewer can insert/pytest/revert without shelling out.
 
 Pipeline:
-  1. Read `backend/arch/ops_proposals/<op_name>/`
+  1. Read `backend/arch/ops_proposals/<op_name>/` (patch.py is parsed, never
+     imported)
   2. Insert `patch.NEW_DIM_SYMBOLS` into `_CANONICAL_DIMS` in ops_base.py
-  3. Append `patch.OP_REGISTRATIONS` to ops_registry.py
+  3. Append `patch.OP_REGISTRATIONS` to ops_declarations.py
   4. Merge optional `dims.yaml` entries into the dim registry
      `backend/arch/dims.yaml`
   5. Insert optional `tests.py` methods into `TestNewPrimitivesRegistered`
@@ -25,11 +26,11 @@ from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
 from collections.abc import Sequence
-import importlib.util
+import ast
 import shutil
 import subprocess
 import textwrap
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
 import yaml
@@ -41,10 +42,10 @@ from backend.arch.dims import parse_row, validate_fragment
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 PROPOSALS_DIR = REPO_ROOT / "backend" / "arch" / "ops_proposals"
 # _CANONICAL_DIMS (with the `# Misc` anchor) lives in ops_base.py; the
-# register_op(...) blocks live in ops_registry.py alongside the _dim / _zero
-# helpers a registration snippet references.
+# register_op(...) blocks live in ops_declarations.py alongside the _dim /
+# _zero helpers a registration snippet references.
 OPS_BASE_PATH = REPO_ROOT / "backend" / "arch" / "ops_base.py"
-OPS_REGISTRY_PATH = REPO_ROOT / "backend" / "arch" / "ops_registry.py"
+OPS_REGISTRY_PATH = REPO_ROOT / "backend" / "arch" / "ops_declarations.py"
 REGISTRY_PATH = REPO_ROOT / "backend" / "arch" / "dims.yaml"
 TESTS_PATH = REPO_ROOT / "tests" / "backend" / "arch" / "test_multi_output_ops.py"
 
@@ -74,12 +75,74 @@ class PromoteResult:
     artifacts: dict = field(default_factory=dict)
 
 
-def _load_patch_module(patch_py: Path):
-    """Load patch.py as a module so we can read its attributes."""
-    spec = importlib.util.spec_from_file_location("op_proposal_patch", patch_py)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+@dataclass
+class _PatchArtifacts:
+    """The literal fields a proposal's metadata module may declare."""
+
+    DIM_SECTION_COMMENT: str = ""
+    NEW_DIM_SYMBOLS: list[str] = field(default_factory=list)
+    OP_REGISTRATIONS: str = ""
+
+
+#: The only executable-looking part of a proposal package: a literal metadata
+#: module. `read_artifacts` parses it instead of importing it, so a patch file
+#: cannot run code while its artifacts are being read.
+_PATCH_FIELDS = frozenset(_PatchArtifacts.__dataclass_fields__)
+
+
+def _patch_literal(node: ast.AST):
+    """A proposal literal, plus the one safe string transform it may apply."""
+    if (isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "strip"
+            and isinstance(node.func.value, ast.Constant)
+            and isinstance(node.func.value.value, str)
+            and not node.args
+            and not node.keywords):
+        return node.func.value.value.strip()
+    return ast.literal_eval(node)
+
+
+def _read_patch_literals(patch_py: Path) -> dict:
+    """Read the proposal's literal assignments without executing them."""
+    tree = ast.parse(patch_py.read_text(encoding="utf-8"),
+                     filename=str(patch_py))
+    values: dict[str, object] = asdict(_PatchArtifacts())
+    seen: set[str] = set()
+    for node in tree.body:
+        # A module docstring is the only statement with no assignment.
+        if (isinstance(node, ast.Expr)
+                and isinstance(node.value, ast.Constant)
+                and isinstance(node.value.value, str)):
+            continue
+        if (not isinstance(node, ast.Assign)
+                or len(node.targets) != 1
+                or not isinstance(node.targets[0], ast.Name)
+                or node.targets[0].id not in _PATCH_FIELDS):
+            raise ValueError(
+                f"patch.py may only assign {_PATCH_FIELDS} literal values "
+                "(and carry a module docstring); move other code elsewhere")
+        name = node.targets[0].id
+        if name in seen:
+            raise ValueError(f"patch.py assigns {name!r} more than once")
+        seen.add(name)
+        try:
+            values[name] = _patch_literal(node.value)
+        except (ValueError, SyntaxError) as exc:
+            raise ValueError(
+                f"patch.py field {name!r} must be a literal string, a list "
+                "of strings, or a string literal followed by .strip()"
+            ) from exc
+
+    if not isinstance(values["DIM_SECTION_COMMENT"], str):
+        raise ValueError("patch.py DIM_SECTION_COMMENT must be a string")
+    symbols = values["NEW_DIM_SYMBOLS"]
+    if (not isinstance(symbols, list)
+            or any(not isinstance(symbol, str) for symbol in symbols)):
+        raise ValueError("patch.py NEW_DIM_SYMBOLS must be a list of strings")
+    if not isinstance(values["OP_REGISTRATIONS"], str):
+        raise ValueError("patch.py OP_REGISTRATIONS must be a string")
+    return values
 
 
 def _insert_dims(ops_text: str, section_comment: str, symbols: list[str]) -> str:
@@ -192,10 +255,10 @@ def read_artifacts(op_dir: Path) -> dict:
     if not patch_py.is_file():
         raise FileNotFoundError(f"missing {patch_py}")
 
-    patch = _load_patch_module(patch_py)
-    section_comment = getattr(patch, "DIM_SECTION_COMMENT", "")
-    symbols = list(getattr(patch, "NEW_DIM_SYMBOLS", []) or [])
-    registration = getattr(patch, "OP_REGISTRATIONS", "")
+    patch = _read_patch_literals(patch_py)
+    section_comment = patch["DIM_SECTION_COMMENT"]
+    symbols = list(patch["NEW_DIM_SYMBOLS"] or [])
+    registration = patch["OP_REGISTRATIONS"]
 
     registry_entries = ""
     if registry_yaml.is_file():

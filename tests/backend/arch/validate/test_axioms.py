@@ -349,8 +349,10 @@ dims:
 blocks:
   full_owner:
     role: attention
-    cache: { family: GQA, entries: [{ node: k, kind: kv }, { node: v, kind: kv }] }
+    cache: { family: GQA, entries: [{ edge_kind: cache, node: k, kind: kv }, { edge_kind: cache, node: v, kind: kv }] }
     stream_out: { shared_v: v }
+    stream_out_kinds: { shared_v: cache }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -366,8 +368,10 @@ blocks:
     outputs: [out]
   mixed_swa:
     role: attention
-    cache: { family: SWA, entries: [{ node: k_win, kind: kv }] }
+    cache: { family: SWA, entries: [{ edge_kind: cache, node: k_win, kind: kv }] }
     reads: [shared_v]
+    read_kinds: { shared_v: cache }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -381,8 +385,8 @@ blocks:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  b0: { graph: { a: { op: full_owner, in: x } }, outputs: [a] }
-  b1: { graph: { a: { op: mixed_swa, in: x } }, outputs: [a] }
+  b0: { input_kinds: [activation], graph: { a: { op: full_owner, in: x } }, outputs: [a] }
+  b1: { input_kinds: [activation], graph: { a: { op: mixed_swa, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
@@ -390,7 +394,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, shared_v: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, shared_v: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -423,8 +427,10 @@ dims:
 blocks:
   swa_owner:
     role: attention
-    cache: { family: SWA, entries: [{ node: kv_win, kind: kv }] }
+    cache: { family: SWA, entries: [{ edge_kind: cache, node: kv_win, kind: kv }] }
     stream_out: { shared_kv: kv_win }
+    stream_out_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       kv_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -442,8 +448,10 @@ blocks:
     cache:
       family: SWA
       entries:
-        - { state: conv_state, shape: [d_model, s_conv_kernel], carrier: q_proj, kind: conv_state }
+        - { edge_kind: state, state: conv_state, shape: [d_model, s_conv_kernel], carrier: q_proj, kind: conv_state }
     reads: [shared_kv]
+    read_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       q_proj: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       qh: { op: head_split, in: q_proj, dims: { n_heads: n_heads, d_head: d_head } }
@@ -454,8 +462,8 @@ blocks:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  b0: { graph: { a: { op: swa_owner, in: x } }, outputs: [a] }
-  b1: { graph: { a: { op: state_plus_borrowed_swa, in: x } }, outputs: [a] }
+  b0: { input_kinds: [activation], graph: { a: { op: swa_owner, in: x } }, outputs: [a] }
+  b1: { input_kinds: [activation], graph: { a: { op: state_plus_borrowed_swa, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
@@ -463,7 +471,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, shared_kv: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, shared_kv: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: p, range: ["0", "0"] }
@@ -505,12 +513,16 @@ dims:
   d_head: "8"
 {sw_dim}blocks:
   kv_store:
-    cache: {{ entries: [{{ node: kv, kind: kv }}] }}
+    cache: {{ entries: [{{ edge_kind: cache, node: kv, kind: kv }}] }}
     stream_out: {{ shared_kv: kv }}
+    stream_out_kinds: {{ shared_kv: cache }}
+    input_kinds: [activation]
     graph:
 {kv_nodes}    outputs: [kv]
   kv_borrowed:
     reads: [shared_kv]
+    read_kinds: {{ shared_kv: cache }}
+    input_kinds: [activation]
     graph:
       kv: {{ op: identity, in: shared_kv }}
     outputs: [kv]
@@ -518,6 +530,7 @@ dims:
     role: attention
     cache: {{ family: SWA }}
     params: {{ kv_source: {{ kind: component }} }}
+    input_kinds: [activation]
     graph:
       q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
       kv: {{ op: <kv_source>, in: x }}
@@ -531,6 +544,7 @@ dims:
     outputs: [out]
   layer_blk:
     params: {{ attn: {{ kind: component }} }}
+    input_kinds: [activation]
     graph: {{ a: {{ op: <attn>, in: x }} }}
     outputs: [a]
 model_inputs: {{ input_ids: {{ kind: tokens }} }}
@@ -540,7 +554,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }}, shared_kv: {{}} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, shared_kv: {{ edge_kind: cache,}} }}
     per_layer:
       assign:
         - {{ type: p, range: ["0", "0"] }}

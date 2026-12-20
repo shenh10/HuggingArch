@@ -70,23 +70,29 @@ def _stream_kinds(*, streams: str, prod_so: str, cons_reads: str,
     kinds. The stack carries its hidden state (`head` reads it by name)
     beside the stream under test. `orphan` is the interface of one more
     block the spec declares and no layer binds."""
-    carried = "hidden: { carries: true }"
+    carried = "hidden: { edge_kind: activation, carries: true }"
     # A block that reads `s` consumes it: a read is an input, and a read no
     # node names is refused at load.
     cons_use = ", r: { op: identity, in: s }" if cons_reads else ""
+    prod_so = (prod_so + " stream_out_kinds: { s: activation },"
+               if prod_so else "")
+    cons_reads = (cons_reads + " read_kinds: { s: activation },"
+                  if cons_reads else "")
+    orphan = (orphan + " read_kinds: { s: activation },"
+              if orphan else "")
     orphan_use = ", r: { op: identity, in: s }" if orphan else ""
     reads_from = (', reads_from: { s: "0" }'
                   if streams and cons_reads else "")
-    streams = (streams.replace(", streams: { ", f"streams: {{ {carried}, ", 1)
-               if streams else f"streams: {{ {carried} }}")
+    streams = (streams.replace(", streams: { ", f"streams: {{{carried}, ", 1)
+               if streams else f"streams: {{{carried} }}")
     spec = f"""
 match: {{ model_type: [_stream_probe] }}
 dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
          n_vocab: config.vocab_size }}
 blocks:
-  prod: {{ {prod_so} graph: {{ mk: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [mk] }}
-  cons: {{ {cons_reads} graph: {{ u: {{ op: rmsnorm, in: x, dim: d_model }}{cons_use} }}, outputs: [u] }}
-  orphan: {{ {orphan} graph: {{ o: {{ op: rmsnorm, in: x, dim: d_model }}{orphan_use} }}, outputs: [o] }}
+  prod: {{ {prod_so} input_kinds: [activation], graph: {{ mk: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [mk] }}
+  cons: {{ {cons_reads} input_kinds: [activation], graph: {{ u: {{ op: rmsnorm, in: x, dim: d_model }}{cons_use} }}, outputs: [u] }}
+  orphan: {{ {orphan} input_kinds: [activation], graph: {{ o: {{ op: rmsnorm, in: x, dim: d_model }}{orphan_use} }}, outputs: [o] }}
 model_inputs:
   input_ids: {{ kind: tokens }}
 model:
@@ -128,7 +134,7 @@ model:
 
 def test_stream_wellformed_no_warning():
     kinds = _stream_kinds(
-        streams=", streams: { s: { shape: [B, s_query, d_model] } }",
+        streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, d_model] } }",
         prod_so="stream_out: { s: mk },",
         cons_reads="reads: [s],")
     assert kinds == set()
@@ -138,7 +144,7 @@ def test_stream_no_producer():
     # A reader of a stream no layer writes is refused where the IR is
     # built; a declaration no bound component writes is dangling here.
     kinds = _stream_kinds(
-        streams=", streams: { s: { shape: [B, s_query, d_model] } }",
+        streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, d_model] } }",
         prod_so="",                       # nobody stream_out's `s`
         cons_reads="")
     assert "cross_layer_stream_no_producer" in kinds
@@ -148,7 +154,7 @@ def test_a_component_the_stack_does_not_bind_neither_writes_nor_reads():
     """Producers and consumers are the components the declaring stack
     binds: a block the spec declares and no layer calls is not one."""
     kinds = _stream_kinds(
-        streams=", streams: { s: { shape: [B, s_query, d_model] } }",
+        streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, d_model] } }",
         prod_so="stream_out: { s: mk },",
         cons_reads="",
         orphan="reads: [s],")         # declared, read, bound by no layer
@@ -157,7 +163,7 @@ def test_a_component_the_stack_does_not_bind_neither_writes_nor_reads():
 
 def test_stream_no_consumer():
     kinds = _stream_kinds(
-        streams=", streams: { s: { shape: [B, s_query, d_model] } }",
+        streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, d_model] } }",
         prod_so="stream_out: { s: mk },",
         cons_reads="")                    # nobody reads `s`
     assert "cross_layer_stream_no_consumer" in kinds
@@ -173,10 +179,14 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
 blocks:
   w:
     stream_out: { s: n }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph: { n: { op: rmsnorm, in: x, dim: d_model } }
     outputs: [n]
   r:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph: { g: { op: mul, in: [x, s], dim: d_model } }
     outputs: [g]
 model_inputs: { input_ids: { kind: tokens } }
@@ -186,7 +196,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, s: {} }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation } }
     per_layer:
       assign:
         - { type: w, range: ["0", "2"] }
@@ -204,7 +214,7 @@ model:
         repeat: "2"
         template: r
         inputs: [layers]
-        streams: { hidden: { carries: true } }
+        streams: {hidden: { edge_kind: activation, carries: true } }
         reads_from: { s: { stack: layers, map: config.sources } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers] }
@@ -238,7 +248,7 @@ def test_stream_read_undeclared():
 
 # --- anchors: checked against the recorded source, else noted -------------
 
-_ANCHORED = ", streams: { s: { src: '`hidden, s = layer(hidden, s)`' } }"
+_ANCHORED = ", streams: { s: { edge_kind: activation, src: '`hidden, s = layer(hidden, s)`' } }"
 
 
 def test_an_anchor_in_the_recorded_source_is_silent():
@@ -267,7 +277,7 @@ def test_stream_shape_mismatch_flagged():
     """The producer node is [B, s_query, d_model]; declaring a different last
     axis must fire, and the detail names the producing variant."""
     ws = _stream_kinds(
-        streams=", streams: { s: { shape: [B, s_query, n_vocab] } }",
+        streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, n_vocab] } }",
         prod_so="stream_out: { s: mk },",
         cons_reads="reads: [s],")
     assert "cross_layer_stream_shape_mismatch" in ws
@@ -283,9 +293,9 @@ match: {{ model_type: [_stream_probe] }}
 dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
          n_vocab: config.vocab_size }}
 blocks:
-  prod_a: {{ stream_out: {{ s: mk }}, graph: {{ mk: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [mk] }}
-  prod_b: {{ stream_out: {{ s: mk }}, graph: {{ mk: {{ op: linear, in: x, dims: {{ in: d_model, out: n_vocab }} }}, h: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [h] }}
-  cons: {{ reads: [s], graph: {{ u: {{ op: rmsnorm, in: x, dim: d_model }}, r: {{ op: identity, in: s }} }}, outputs: [u] }}
+  prod_a: {{ stream_out: {{ s: mk }}, stream_out_kinds: {{ s: activation }}, input_kinds: [activation], graph: {{ mk: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [mk] }}
+  prod_b: {{ stream_out: {{ s: mk }}, stream_out_kinds: {{ s: activation }}, input_kinds: [activation], graph: {{ mk: {{ op: linear, in: x, dims: {{ in: d_model, out: n_vocab }} }}, h: {{ op: rmsnorm, in: x, dim: d_model }} }}, outputs: [h] }}
+  cons: {{ reads: [s], read_kinds: {{ s: activation }}, input_kinds: [activation], graph: {{ u: {{ op: rmsnorm, in: x, dim: d_model }}, r: {{ op: identity, in: s }} }}, outputs: [u] }}
 model_inputs:
   input_ids: {{ kind: tokens }}
 model:
@@ -294,7 +304,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }}, s: {{ shape: [B, s_query, d_stream] }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, s: {{ edge_kind: activation, shape: [B, s_query, d_stream] }} }}
     per_layer:
       assign:
         - {{ type: wide, range: ["0", "0"], dims: {{ d_stream: d_model }} }}
@@ -344,7 +354,7 @@ def test_stream_spec_rejects_unknown_key():
     load instead of silently becoming dead annotation."""
     with pytest.raises(Exception, match="bogus"):
         _stream_kinds(
-            streams=", streams: { s: { shape: [B, s_query, d_model], bogus: 1 } }",
+            streams=", streams: { s: { edge_kind: activation, shape: [B, s_query, d_model], bogus: 1 } }",
             prod_so="stream_out: { s: mk },",
             cons_reads="reads: [s],")
 
@@ -353,7 +363,7 @@ def test_stream_name_only_skips_shape_gate():
     """The catalog is the name. Omitting `shape` is valid; the publish-gate
     that compares yaml shape to the producer node does not run."""
     kinds = _stream_kinds(
-        streams=", streams: { s: { src: 'Model.forward threads s' } }",
+        streams=", streams: { s: { edge_kind: activation, src: 'Model.forward threads s' } }",
         prod_so="stream_out: { s: mk },",
         cons_reads="reads: [s],")
     assert "cross_layer_stream_shape_mismatch" not in kinds
@@ -372,7 +382,7 @@ match: {{ model_type: [_seed_probe] }}
 dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
          n_vocab: config.vocab_size }}
 blocks:
-  rw: {{ reads: [s], stream_out: {{ s: g }}, graph: {{ g: {{ op: mul, in: [x, s], dim: d_model }} }}, outputs: [g] }}
+  rw: {{ reads: [s], read_kinds: {{ s: activation }}, stream_out: {{ s: g }}, stream_out_kinds: {{ s: activation }}, input_kinds: [activation], graph: {{ g: {{ op: mul, in: [x, s], dim: d_model }} }}, outputs: [g] }}
 model_inputs:
   input_ids: {{ kind: tokens }}
 model:
@@ -382,7 +392,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }}, s: {{ seed: seed, shape: [B, s_query, {declared}] }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, s: {{ edge_kind: activation, seed: seed, shape: [B, s_query, {declared}] }} }}
     per_layer:
       assign:
         - {{ type: rw, rest: true, reads_from: {{ s: "i - 1" }} }}

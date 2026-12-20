@@ -3,6 +3,16 @@ import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkExtendedEdge, ElkNode } from "elkjs";
 import { escapeHtml, formatBytes, formatCount, formatGiB, formatSI } from "../format";
 import { tipHandlers } from "../Tip";
+import type {
+  AbsorbedParam as WireAbsorbedParam,
+  BlockEdge as WireBlockEdge,
+  BlockNode as WireBlockNode,
+  BlockGraphEntry as WireBlockGraphEntry,
+  KVRead,
+  KVMark as WireKVMark,
+  KVWrite,
+  Operand as WireOperand,
+} from "../wire";
 
 /** Inspector block-graph node — fields vanilla dag.js `buildDagNodeInner` reads. */
 // `src_port` names one of several outputs of `src` — a distinct edge. `via`
@@ -10,36 +20,97 @@ import { tipHandlers } from "../Tip";
 // input that reads it); it only steers an opened compound and is not part of
 // the edge's identity, so two `via` edges between closed boxes draw once.
 // `tensor` / `shape` / `port_label` describe the tensor on the edge (drawn as
-// the edge's label); `kind` is its edge kind (a non-activation edge — mask,
-// state, cache — draws in its kind's style, `EDGE_STYLE`). `tone` marks an
-// edge only some compared entries have: it draws dashed in that entry's colour
+// the edge's label); `kind` is its semantic edge kind, styled on the frontend
+// by `edgeStyle(kind)`.
+// `tone` marks an edge only some compared entries have: it draws dashed in
+// that entry's colour
 // (`ENTRY_PALETTE`).
 /** One input of a node: which producer it reads, which of that producer's
  *  outputs, what part it plays to this reader, and the position it holds in
- *  the declared signature. One object, not parallel arrays: a rewrite moves
- *  or drops operands, so no field can end up answering for its neighbour. */
-export type Operand = { producer: string; port?: string; role?: string; position?: number };
+ *  the declared signature. `kind` is the edge's kind (tokens / mask / state /
+ *  cache);
+ *  `usage` says whether the reader uses the operand as a value or only as
+ *  shape metadata. `routeTo` is frontend-only: a synthetic graph names the
+ *  endpoint inside a box or diff class the edge routes on to once opened.
+ *  `port` stays a real producer output. One object, not parallel arrays: a
+ *  rewrite moves or drops operands, so no field can end up answering for its
+ *  neighbour. */
+export type Operand = WireOperand & { routeTo?: string };
 
 export type BlockEdge = {
-  src?: string; dst?: string; id?: string; src_port?: string; via?: string;
-  tensor?: string; shape?: string; port_label?: string; kind?: string; tone?: number;
-};
+  [Key in keyof WireBlockEdge]?: WireBlockEdge[Key];
+} & { tone?: number };
 type EdgeLabel = { text: string; kind?: string; tone?: number } | null;
+
+type EdgeStyle = {
+  stroke: string;
+  width: number;
+  dash?: string;
+  legend: string;
+};
+
+// Visual presentation of each edge kind stays in the frontend. Shipped kinds
+// use hand-tuned styles; any future backend edge kind derives a deterministic
+// style from its name so adding one never requires a synchronized UI table.
+const EDGE_STYLE: Record<string, EdgeStyle> = {
+  activation: { stroke: "#8a99ad", width: 1.4, legend: "activation" },
+  tokens: { stroke: "#0284c7", width: 1.8, legend: "token-id edge" },
+  cache: { stroke: "#0d9488", width: 2.4, dash: "9 3", legend: "KV cache edge" },
+  mask: { stroke: "#7c3aed", width: 1.4, dash: "4 3", legend: "mask / index edge" },
+  state: { stroke: "#db2777", width: 1.4, dash: "2 3", legend: "state edge" },
+};
+
+function edgeStyle(kind?: string): EdgeStyle {
+  const key = kind || "activation";
+  const fixed = EDGE_STYLE[key];
+  if (fixed) return fixed;
+  let h = 2166136261;
+  for (let i = 0; i < key.length; i++) {
+    h ^= key.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
+  const hue = h % 360;
+  const width = 1.4 + ((h >>> 8) % 3) * 0.5;
+  const dash = (h >>> 10) & 1
+    ? undefined
+    : `${2 + ((h >>> 11) % 5)} ${2 + ((h >>> 14) % 5)}`;
+  return {
+    stroke: `hsl(${hue}, 68%, 45%)`,
+    width,
+    dash,
+    legend: key.replace(/_/g, " "),
+  };
+}
+
+function collectEdgeStyles(
+  nodes: BlockNode[],
+  edges: BlockEdge[],
+): Map<string, EdgeStyle> {
+  const out = new Map<string, EdgeStyle>([
+    ["activation", EDGE_STYLE.activation],
+  ]);
+  const walkEdges = (es: BlockEdge[]) => {
+    for (const e of es) {
+      if (e.kind && !out.has(e.kind)) {
+        out.set(e.kind, edgeStyle(e.kind));
+      }
+    }
+  };
+  const walkNodes = (ns: BlockNode[]) => {
+    for (const n of ns) {
+      walkEdges(n.child_edges || []);
+      walkNodes(n.children || []);
+    }
+  };
+  walkEdges(edges);
+  walkNodes(nodes);
+  return out;
+}
 
 // One colour per compared entry, in entry order — the same hues as the
 // `s-diff-u<k>` node styles in index.css.
 export const ENTRY_PALETTE = ["#4e79a7", "#f28e2b", "#59a14f", "#e15759", "#76b7b2", "#edc948", "#b07aa1", "#ff9da7"];
 const TONE_DASH = "6 4";
-
-// How each edge kind draws. Activation is the plain line; a cache edge (its
-// source is KV-cache data) and a mask edge (an index list) must not look alike.
-const EDGE_STYLE: Record<string, { stroke: string; width: number; dash?: string; legend: string }> = {
-  activation: { stroke: "#8a99ad", width: 1.4, legend: "activation" },
-  cache: { stroke: "#0d9488", width: 2.4, dash: "9 3", legend: "KV cache edge" },
-  mask: { stroke: "#7c3aed", width: 1.4, dash: "4 3", legend: "mask / index edge" },
-  state: { stroke: "#db2777", width: 1.4, dash: "2 3", legend: "state edge" },
-};
-const edgeStyle = (kind?: string) => EDGE_STYLE[kind || "activation"] || EDGE_STYLE.activation;
 
 // Edge labels sit at their edge's longest segment; parallel edges put theirs
 // at the same height. Keep each inside the canvas and step it down a line
@@ -86,7 +157,8 @@ function kvReadText(kv: KVMark): string {
  *  length; nothing where it was drawn for the model. */
 function kvAt(e: KVEntry, step: boolean): string {
   if (e.bytes_per_request == null) return "";
-  return ` → ${bytes(e.bytes_per_request)}/request${step ? `, ${bytes(e.bytes_per_step)}/step` : ""}`;
+  const perStep = "bytes_per_step" in e ? e.bytes_per_step : null;
+  return ` → ${bytes(e.bytes_per_request)}/request${step && perStep != null ? `, ${bytes(perStep)}/step` : ""}`;
 }
 
 function kvTitle(kv: KVMark): string {
@@ -141,12 +213,17 @@ function kvClass(kv?: KVMark): string {
 // non-activation edge kinds.
 const STYLE_LEGEND: Record<string, string> = { fused: "fused kernel", comm: "collective" };
 
-export function DagLegend({ nodes, edges }: { nodes: BlockNode[]; edges: BlockEdge[] }) {
+export function DagLegend({ nodes, edges }: {
+  nodes: BlockNode[];
+  edges: BlockEdge[];
+}) {
   const styles = new Set<string>();
-  const kinds = new Set<string>();
+  const edgeStyles = collectEdgeStyles(nodes, edges);
+  const legendStyles = new Map(
+    [...edgeStyles].filter(([kind]) => kind !== "activation"),
+  );
   let write = false, read = false, state = false;
-  (function walk(ns: BlockNode[], es: BlockEdge[]) {
-    for (const e of es) if (e.kind && e.kind !== "activation") kinds.add(e.kind);
+  (function walk(ns: BlockNode[]) {
     for (const n of ns) {
       if (n.style && STYLE_LEGEND[n.style]) styles.add(n.style);
       for (const kv of [n.kv, ...(n.compare || []).map((r) => r.kv)]) {
@@ -154,10 +231,12 @@ export function DagLegend({ nodes, edges }: { nodes: BlockNode[]; edges: BlockEd
         if (kv?.read_bytes_per_token != null) read = true;
         if (kv?.state_bytes_per_request != null) state = true;
       }
-      walk(n.children || [], n.child_edges || []);
+      walk(n.children || []);
     }
-  })(nodes, edges);
-  if (!styles.size && !kinds.size && !write && !read && !state) return null;
+  })(nodes);
+  if (!styles.size && !legendStyles.size && !write && !read && !state) {
+    return null;
+  }
   return (
     <div className="dag-legend" data-legend>
       {[...styles].map((s) => (
@@ -168,11 +247,10 @@ export function DagLegend({ nodes, edges }: { nodes: BlockNode[]; edges: BlockEd
       {write ? <span className="dag-legend-item" data-legend-item="kv:write"><span className="dag-kv-badge kv-write">KV write</span>writes the cache (bytes per token)</span> : null}
       {read ? <span className="dag-legend-item" data-legend-item="kv:read"><span className="dag-kv-badge kv-read">KV read</span>reads the cache (bytes per token × read length)</span> : null}
       {state ? <span className="dag-legend-item" data-legend-item="kv:state"><span className="dag-kv-badge kv-state">state</span>recurrent state (bytes per request)</span> : null}
-      {[...kinds].map((k) => {
-        const st = edgeStyle(k);
+      {[...legendStyles].map(([k, st]) => {
         return (
           <span key={k} className="dag-legend-item" data-legend-item={`edge:${k}`}>
-            <svg width="28" height="8" aria-hidden><line x1="0" y1="4" x2="28" y2="4" stroke={st.stroke} strokeWidth={st.width} strokeDasharray={st.dash} /></svg>
+            <svg width="28" height="8" aria-hidden><line x1="0" y1="4" x2="28" y2="4" stroke={st.stroke} strokeWidth={st.width} strokeDasharray={st.dash ?? undefined} /></svg>
             {st.legend}
           </span>
         );
@@ -186,105 +264,36 @@ export function DagLegend({ nodes, edges }: { nodes: BlockNode[]; edges: BlockEd
  *  token's row (null for a recurrent state, which has no positions), and the
  *  per-request / per-step figures are the tensor's storage (`stored`) or read
  *  (`read`) law at the graph's cache length and batch. */
-export type KVEntry = {
-  ref: string;
-  tensor: string;
-  family?: string | null;
-  display?: string | null;
-  dtype: string;
-  recurrent: boolean;
-  bytes_per_position: number | null;
-  // null on a graph drawn for the model, for a growing cache (its size is a
-  // law at a length); a recurrent state keeps its fixed size.
-  bytes_per_request: number | null;
-  stored?: string;
-  read?: string;
-  bytes_per_step?: number | null;
-  cache_len: number | null;
-  batch: number | null;
-};
+export type KVEntry = KVWrite | KVRead;
 
 /** A node's KV cache marks: what it writes and reads, with the backend's sums.
  *  A compound carries the union of its descendants'. */
-export type KVMark = {
-  writes: KVEntry[];
-  reads: KVEntry[];
-  write_bytes_per_token: number | null;
-  state_bytes_per_request: number | null;
-  read_bytes_per_token: number | null;
-  read_terms: Array<{ law: string; bytes_per_token: number }>;
-  read_bytes_per_step: number | null;
-  cache_len: number | null;
-  batch: number | null;
-};
+export type KVMark = WireKVMark;
 
-export type AbsorbedParam = {
-  label?: string;
-  tensor_out?: string;
-  detail?: string;
-  weight_dtype?: string;
-  params?: number;
-};
+export type AbsorbedParam = WireAbsorbedParam;
+
+/** A node as the renderer holds it: the wire node, plus fields only a
+ *  synthesized graph can add. The wire type itself stays exact. */
+type WireBlockNodeFields = Omit<
+  WireBlockNode,
+  "children" | "child_edges" | "operands"
+>;
 
 export type BlockNode = {
-  id?: string;
-  // The inner streams this node's output is published as.
-  stream_writes?: string[];
-  op?: string;
-  label?: string;
-  style?: string;
-  expandable?: boolean;
-  l1?: { available?: boolean; reason?: string | null; [k: string]: unknown };
-  badge?: string;
-  subtitle?: string;
-  op_formula?: string;
-  op_formula_derived?: string;
-  detail?: string;
-  detail_full?: string;
-  tensor_in?: string;
-  tensor_out?: string;
-  tensor_in_full?: string;
-  tensor_out_full?: string;
-  tensor_in_symbolic?: string;
-  tensor_out_symbolic?: string;
-  has_bias?: boolean;
-  weight_dtype?: string;
-  weight_dtype_bytes?: number;
-  weight_bytes?: number;
-  flops?: number;
-  params?: number;
-  out_bytes?: number;
-  access_bytes?: number;
-  arithmetic_intensity?: number;
-  flops_symbolic?: string;
-  flops_values?: string;
-  params_symbolic?: string;
-  params_values?: string;
-  absorbed_params?: AbsorbedParam[];
-  children?: BlockNode[];
+  [Key in keyof WireBlockNodeFields]?: WireBlockNodeFields[Key];
+} & {
   /** What the node reads — one object per operand, as the backend states it
-   *  (`backend/rendering/_operands.py`): the producer, which of its outputs
+   *  (`backend/operands.py`): the producer, which of its outputs
    *  (`port`), the part the operand plays to this reader (`role`) and the
-   *  position it holds in the reader's declared signature. A graph this
-   *  page synthesizes (the L1 boxes, the diff's classes) has no declared
-   *  signature: it states the producer, and `port` as the endpoint inside
+   *  position it holds in the reader's declared signature. A graph this page
+   *  synthesizes (the L1 boxes, the diff's classes) has no declared
+   *  signature: it states the producer and `routeTo`, the endpoint inside
    *  the box the edge routes on to once opened (`expandDst`). */
   operands?: Operand[];
-  output_port?: string;
-  // A block's own input node: the position of the block_stack's `inputs`
-  // entry bound to it.
-  formal?: number;
+  children?: BlockNode[];
   child_edges?: BlockEdge[];
-  is_source?: boolean;
-  /** The node's identity in the walk that produced this graph — the same
-   *  `uid` a per-op row of that walk carries, which is how a row is joined
-   *  to the launch it priced (`findFusedNode`). */
-  uid?: number;
-  // The serving graph's fused kernels name the fusion they stand for.
-  fused?: string;
   /** Set only on a Fused graph node carrying its runtime-table row. */
   priced_runtime?: boolean;
-  kv?: KVMark;
   // A compare view's per-entry lines: one row per entry, with that entry's
   // colour swatch (`s-diff-u<entry>`) and, where it touches the cache, its
   // own KV mark.
@@ -303,11 +312,7 @@ export type BlockNode = {
 export type CompareRow = { entry?: number; text: string; kv?: KVMark };
 
 export type BlockGraphEntry = {
-  nodes?: BlockNode[];
-  edges?: BlockEdge[];
-  template?: string;
-  params?: Record<string, string>;
-  l1?: { available?: boolean; reason?: string | null; [k: string]: unknown };
+  [Key in keyof WireBlockGraphEntry]?: WireBlockGraphEntry[Key];
 };
 
 const elk = new ELK();
@@ -523,6 +528,10 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
     indexParents(displayNodes, new Map()).forEach((n) => { if (n.id) m.set(n.id, n); });
     return m;
   }, [displayNodes]);
+  const edgeStyles = useMemo(
+    () => collectEdgeStyles(displayNodes, edges),
+    [displayNodes, edges],
+  );
   const allNodes = useMemo(() => Array.from(byId.values()), [byId]);
 
   const [sizes, setSizes] = useState<Map<string, { width: number; height: number }>>(new Map());
@@ -635,7 +644,8 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
       const wrapper = idOf.get(id)!;
       if (src) {
         // A block names which of its input nodes each outer input binds to.
-        const at = (wrapper.operands || []).flatMap((o, i) => (o.producer === src ? [i] : []));
+        const at = (wrapper.operands || []).flatMap((o, i) =>
+          o.producer === src ? [o.position ?? i] : []);
         const bound = (wrapper.children || []).filter((c) => c.formal != null && at.includes(c.formal));
         if (bound.length) return bound.flatMap((c) => expandDst(c.id!, src, srcPort));
         const targeted = (wrapper.children || []).filter((c) => (c.operands || []).some((o) => {
@@ -643,7 +653,8 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
           // outer producer either by its id or by its own namespaced
           // spelling of it.
           if (!(o.producer === src || o.producer.endsWith("." + src))) return false;
-          return srcPort ? (o.port || "") === srcPort : !o.port;
+          const route = o.routeTo ?? o.port;
+          return srcPort ? (route || "") === srcPort : !route;
         }));
         if (targeted.length) return targeted.flatMap((c) => expandDst(c.id!, src, srcPort));
       }
@@ -918,7 +929,14 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
   // Edges live at the depth they're defined; ELK returns their sections in
   // container-relative coords, so translate each by its container's absolute
   // origin into root space for the single overlay SVG.
-  const edgePaths: { key: string; d: string; edge: string; kind?: string; tone?: number }[] = [];
+  const edgePaths: {
+    key: string;
+    d: string;
+    edge: string;
+    kind?: string;
+    style: EdgeStyle;
+    tone?: number;
+  }[] = [];
   const edgeTexts: { key: string; x: number; y: number; text: string }[] = [];
   (function walkEdges(node: ElkNode, ox: number, oy: number) {
     for (const e of (node.edges as ElkExtendedEdge[]) || []) {
@@ -926,7 +944,15 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
       (e.sections || []).forEach((sec, i) => {
         const pts = [sec.startPoint, ...(sec.bendPoints || []), sec.endPoint];
         const d = pts.map((p, idx) => `${idx ? "L" : "M"} ${p.x + ox} ${p.y + oy}`).join(" ");
-        edgePaths.push({ key: `${e.id}-${i}`, d, edge: `${e.sources[0]}->${e.targets[0]}`, kind: label?.kind, tone: label?.tone });
+        const kind = label?.kind;
+        edgePaths.push({
+          key: `${e.id}-${i}`,
+          d,
+          edge: `${e.sources[0]}->${e.targets[0]}`,
+          kind,
+          style: edgeStyle(kind),
+          tone: label?.tone,
+        });
         if (i === 0 && label?.text) {
           // On the edge's longest segment, where it has room.
           let best = 0, bx = 0, by = 0;
@@ -948,7 +974,7 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
       <div className="dag-svg-container">
       <svg width={w} height={h} className="dag-edges absolute inset-0 pointer-events-none">
         <defs>
-          {Object.entries(EDGE_STYLE).map(([k, st]) => (
+          {[...edgeStyles].map(([k, st]) => (
             <marker key={k} id={`${markerId}-${k}`} markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto">
               <path d="M0,0 L6,3 L0,6 z" fill={st.stroke} />
             </marker>
@@ -960,7 +986,7 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
           ))}
         </defs>
         {edgePaths.map((e) => {
-          const st = edgeStyle(e.kind);
+          const st = e.style;
           // A toned edge (one entry's own) keeps a non-activation kind's
           // line style and takes the entry's colour.
           const tone = e.tone != null ? e.tone % ENTRY_PALETTE.length : null;
@@ -974,8 +1000,8 @@ export function BlockElkDag({ nodes, edges, legend = true, fit = false }: {
               fill="none"
               stroke={tone != null ? ENTRY_PALETTE[tone] : st.stroke}
               strokeWidth={st.width}
-              strokeDasharray={tone != null && !e.kind ? TONE_DASH : st.dash}
-              markerEnd={`url(#${markerId}-${tone != null ? `tone${tone}` : EDGE_STYLE[e.kind || "activation"] ? e.kind || "activation" : "activation"})`}
+              strokeDasharray={tone != null && !e.kind ? TONE_DASH : st.dash ?? undefined}
+              markerEnd={`url(#${markerId}-${tone != null ? `tone${tone}` : e.kind || "activation"})`}
             />
           );
         })}

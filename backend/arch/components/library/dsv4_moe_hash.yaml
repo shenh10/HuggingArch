@@ -34,6 +34,7 @@
 role: ffn_moe
 # model.py MoE.forward(x, input_ids) -> Gate.forward: `self.tid2eid[input_ids]`.
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 description: "DeepSeek-V4 MoE: hash-based routing via gate.tid2eid lookup table + 1 wide shared expert."
 graph:
   # `gate` is DSv4's custom `Gate` nn.Module — `gate.weight` is a bare

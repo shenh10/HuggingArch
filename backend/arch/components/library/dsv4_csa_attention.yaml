@@ -14,15 +14,16 @@ description: "DSv4 CSA: SWA + sink + q-LoRA + MQA-KV (k_eq_v) + grouped o-LoRA +
 cache:
   family: MLA
   entries:
-    - { node: kv_concat, kind: kv }
-    - { node: compressor, kind: compressed_kv }
-    - { node: indexer, kind: index_key }
+    - { edge_kind: cache, node: kv_concat, kind: kv }
+    - { edge_kind: cache, node: compressor, kind: compressed_kv }
+    - { edge_kind: cache, node: indexer, kind: index_key }
 
 attn_variant: CSA
 # No component-level window field: this has `cache.family: MLA`, so the SWA
 # contract doesn't apply, and per-request KV is derived per-node from each
 # cached node's storage axiom (kv_concat=windowed min(s_ctx,s_window), compressor/indexer
 # =⌈s_ctx/4⌉ per_token).
+input_kinds: [activation]
 graph:
   wq_a:          { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_norm:        { op: rmsnorm, in: wq_a, dim: d_q_lora, weight_axes: [{ replicated: true }] }

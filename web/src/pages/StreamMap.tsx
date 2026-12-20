@@ -1,10 +1,9 @@
+import type { StreamRow as WireStreamRow } from "../wire";
+
 /** One inner stream across a card's layers (`stream_map` on the card): per
  *  layer that writes or reads it, whether it writes it and whose write it
  *  reads — a layer index, or the name of the stream's seed. */
-export type StreamRow = {
-  name: string;
-  cells: { layer: number; writes: boolean; from?: number | string }[];
-};
+export type StreamRow = WireStreamRow;
 
 /** The colours a kind card's variants are told apart by, here and on their
  *  rows. */

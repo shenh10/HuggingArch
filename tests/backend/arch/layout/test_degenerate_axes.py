@@ -73,6 +73,7 @@ match: { model_type: [_begin_end_tower], model_id: [_begin_end_tower] }
 dims: { d_model: config.hidden_size, n_layers: "1" }
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
@@ -100,7 +101,7 @@ model:
   - { name: merge, op: scatter_rows_replace, inputs: [embed, vis.out],
       prompt_slots: { domain: pixel_values, defines: true, source_anchor: "a test merge" } }
   - { name: layers, template: blk, repeat: n_layers, inputs: [merge],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: { in: d_model, out: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }

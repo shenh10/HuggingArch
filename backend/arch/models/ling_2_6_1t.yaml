@@ -104,11 +104,13 @@ blocks:
   # library head's inner block hangs flat off it (`transformer` has no module);
   # the checkpoint names the trailing norm `final_layernorm`.
   bailing_mtp_decoder:
+    input_kinds: [activation]
     graph:
       layer: { op: bailing_full_moe_block, in: x, module: null, dims: { d_head: d_qk_nope } }
     outputs: [layer]
   bailing_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: mtp_block_shared_head, in: [x, inputs_embeds], module: null,
                params: { inner: bailing_mtp_decoder },
@@ -128,7 +130,7 @@ model:
     inputs: [word_embeddings]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Dense-FFN prefix (idx 0..n_dense_layers-1). All four are linear-attention.
@@ -160,7 +162,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: bailing_mtp_block

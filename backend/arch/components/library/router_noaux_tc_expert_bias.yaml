@@ -18,6 +18,7 @@
 
 role: router
 description: "Aux-loss-free top-K router with `gate.expert_bias` (Bailing/Ling). Same routing math as router_noaux_tc; differs only in bias parameter name."
+input_kinds: [activation]
 graph:
   linear:                    { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: "0" }, module: null, weight_axes: [{ replicated: true }, { replicated: true }] }
   sigmoid:                   { op: sigmoid, in: linear, dim: n_route_targets }

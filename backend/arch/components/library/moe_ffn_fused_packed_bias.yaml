@@ -72,6 +72,7 @@ custom_ops:
     couples_on: [In]
     formula: "y = dequant_mxfp4(blocks, scales) · x + bias"
     description: "MXFP4 4-bit linear with bias (compute-only; storage in sibling _blocks/_scales/_bias parameter_vector nodes. blocks/scales stay siblings; the bias is threaded in as the second operand so the tensor it reads has a reader)."
+input_kinds: [activation]
 graph:
   router:                       { op: linear, role: router, in: x, dims: { in: d_model, out: n_route_targets, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   topk_indices:                 { op: topk, in: router, dims: { in: n_route_targets, k: n_experts_active } }

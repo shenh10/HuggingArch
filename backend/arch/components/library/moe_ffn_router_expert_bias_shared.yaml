@@ -29,6 +29,7 @@
 
 role: ffn_moe
 description: "MoE + top-level expert_bias correction (sigmoid noaux) + 1 wide shared expert; router node named `router`. Hunyuan-V3 (hy_v3)."
+input_kinds: [activation]
 graph:
   router:        { op: linear, role: router, in: x, dims: { in: d_model, out: n_route_targets, bias: n_router_bias_params }, weight_axes: [{ replicated: true }, { replicated: true }] }
   expert_bias:   { op: parameter_vector, role: router, dim: n_route_targets, weight_axes: [{ replicated: true }] }

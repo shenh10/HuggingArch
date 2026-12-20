@@ -1,7 +1,7 @@
 """Every chain stack of the shared corpus declares its carried stream.
 
 A stack threads its block's output into its next iteration only when it
-declares so (`streams: { <name>: { carries: true } }`); there is no default.
+declares so (`streams: {<name>: { carries: true } }`); there is no default.
 `tools/chain_stacks.py` lists the stacks that repeat a block from the
 authored YAML, independently of the loader, and each must carry a stream in
 the spec the loader serves; what the author names it is not a fact checked

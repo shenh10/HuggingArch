@@ -45,6 +45,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.spec_tree import SpecIRNode, SpecIRTree
+from backend.arch.spec_tree.finalization import RawSpecIRTree
 from backend.arch.eval.layer import Layer
 from backend.arch.eval.program import Program
 from backend.arch.eval.values import Cost, Shape
@@ -230,8 +231,11 @@ def _compute_timing(leaves, access, *, count_per_step=None, **kwargs):
         component_roles={},
         model=[],
         custom_ops={},
+        stream_names=lambda: SimpleNamespace(produced=set()),
     )
-    resolved = SimpleNamespace(spec=spec, config={})
+    resolved = SimpleNamespace(spec=spec, config={}, site=None)
+    # This fixture is assembled through the same publication lifecycle.
+    tree = RawSpecIRTree(tree, resolved).finalize()
     program = Program(resolved=resolved, ir=tree)
     by_sid = {node.aggregation_id: node.uid for node in nodes}
     costs = Layer(program, {

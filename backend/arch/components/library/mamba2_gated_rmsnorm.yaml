@@ -24,6 +24,7 @@
 
 description: "Mamba-2 RMSNormGated: y·silu(gate), RMS-normalized per n_ssm_groups group, times a learnable γ of length n_ssm_heads·d_ssm_head. Mirror of Zamba2RMSNormGated / vLLM Mixer2RMSNormGated."
 inputs: [x, gate]
+input_kinds: [activation, activation]
 
 graph:
   gate_silu:  { op: silu, in: gate, dim: "n_ssm_heads * d_ssm_head" }

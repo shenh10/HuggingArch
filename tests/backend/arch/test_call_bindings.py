@@ -40,7 +40,7 @@ def _spec(model, extra=None):
 
 def _stack(**kw):
     return ModelLayer(name="layers", repeat="n_layers", inputs=["embed"],
-                      streams={"hidden": StreamSpec(carries=True)}, **kw)
+                      streams={"hidden": StreamSpec(edge_kind="activation", carries=True)}, **kw)
 
 
 def test_open_slots_are_the_component_params_without_default():

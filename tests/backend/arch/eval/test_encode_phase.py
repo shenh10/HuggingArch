@@ -330,6 +330,35 @@ class TestMiMoMergerNorm(unittest.TestCase):
                     if t.tensor.module == "visual.merger.ln_q"}
             self.assertEqual(spec, stored, model_id)
 
+    def test_ln_q_without_a_bias_pays_six_flops_per_element(self):
+        """The real bias-off LayerNorm: MiMo's merger `ln_q` stores only its
+        weight, so its cost must drop from seven to six scalar operations per
+        element, not carry the default beta add."""
+        program = _program("XiaomiMiMo/MiMo-V2.5")
+        deployment = Deployment(program).at(batch=1, media={
+            "pixel_values": {"n_img": 1, "img_h": 448, "img_w": 448}})
+        checked = 0
+        for encode in deployment.encoders():
+            analysis = shared_walk(encode)
+            nodes = [n for n in analysis.program.nodes()
+                     if n.name == "visual.merger.ln_q"]
+            self.assertLessEqual(len(nodes), 1)
+            for node in nodes:
+                shape = analysis.shapes.values.get(node.uid)
+                if shape is None:
+                    continue
+                batch = value_of(shape.out[0])
+                if not batch:
+                    continue
+                elements = math.prod(value_of(axis) for axis in shape.out)
+                with self.subTest(media=encode.media):
+                    self.assertEqual(
+                        value_of(analysis.cost.values[node.uid].flops),
+                        6 * elements)
+                    checked += 1
+        self.assertEqual(checked, 1,
+                         "the image encoder must reach the merger LayerNorm")
+
 
 class TestSlotsAreCountedOnce(unittest.TestCase):
     def test_deepstack_adds_onto_the_images_positions(self):
@@ -579,11 +608,13 @@ dims: { d_model: config.hidden_size, n_layers: "2", n_vocab: "16",
 blocks:
   w:
     stream_out: { s: n }
+    stream_out_kinds: { s: activation }
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
   r:
     reads: [s]
+    read_kinds: { s: activation }
     graph:
       g: { op: mul, in: [x, s], dim: d_model }
     outputs: [g]
@@ -606,14 +637,14 @@ model:
           dims: { in: "n_vis_channels * s_patch * s_patch", out: d_model },
           weight_axes: [{ replicated: true }, { replicated: true }] }
       - { name: vis.stage, template: r, repeat: n_layers, inputs: [vis.patch],
-          streams: { hidden: { carries: true }, s: {} },
+          streams: {hidden: { edge_kind: activation, carries: true }, s: {} },
           reads_from: { s: { stack: layers, layer: "0" } } }
   - { name: merge, op: scatter_rows_replace, inputs: [embed, vis.stage],
       prompt_slots: { domain: pixel_values, defines: true, source_anchor: "a test merge" } }
   - name: layers
     repeat: n_layers
     inputs: [merge]
-    streams: { hidden: { carries: true }, s: {} }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation } }
     per_layer:
       assign: [{ type: w, rest: true }]
       map: { w: { template: w } }

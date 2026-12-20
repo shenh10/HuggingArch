@@ -1,8 +1,9 @@
-"""
-Op Registry — Primitive compute operations with FLOPs/Params formulas.
+"""Primitive op runtime declarations and consumers.
 
-Only truly atomic operations live here. Everything else (attention, FFN, MoE)
-is defined as sub-DAGs in the YAML spec's `components` section.
+The declaration contract itself is owned by `op_contract`; this module keeps
+the primitive `OpSpec` dataclass and the shape/cost machinery its registered
+rows consume. Custom-op compilation lives in `custom_op_projection`, and
+registry writes live in `registry_projection`.
 """
 from __future__ import annotations
 
@@ -12,160 +13,49 @@ import dataclasses
 from dataclasses import dataclass, field
 from enum import Enum
 from typing import (
-    Any, Callable, Dict, Iterable, List, Mapping, Optional, Protocol, Sequence,
+    Any, Callable, Dict, List, Mapping, Optional, Protocol, Sequence,
     Set, Tuple, Union,
 )
 
 import sympy as sp
-from pydantic import BaseModel, model_validator
-
 from backend.arch.dtypes import canonical
+
+from .op_contract import (
+    AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES,
+    completed_output_kind as completed_output_kind,
+    frozen_mapping as frozen_mapping,
+    AXIS_USE_RECURRENT as AXIS_USE_RECURRENT,
+    AxisUseDecl as AxisUseDecl,
+    EDGE_KIND_VOCABULARY as EDGE_KIND_VOCABULARY,
+    INPUT_ROLE_VOCABULARY as INPUT_ROLE_VOCABULARY,
+    INPUT_ROLES as INPUT_ROLES,
+    INPUT_SELECTION_ROLES as INPUT_SELECTION_ROLES,
+    INPUT_USAGE_VOCABULARY as INPUT_USAGE_VOCABULARY,
+    InputRole as InputRole,
+    LAYOUT_FAMILIES as LAYOUT_FAMILIES,
+    LINEAR_FAMILY as LINEAR_FAMILY,
+    RECURRENT_FAMILY as RECURRENT_FAMILY,
+    ShapeKind as ShapeKind,
+    ShapeKindLike as ShapeKindLike,
+    declared_input_kind as declared_input_kind,
+    declared_input_usage as declared_input_usage,
+    declared_secondary_output_kind as declared_secondary_output_kind,
+    declaration_contract_gap as declaration_contract_gap,
+    edge_kinds_compatible as edge_kinds_compatible,
+    is_preserving_source as is_preserving_source,
+    is_preserving_view_source as is_preserving_view_source,
+    preserved_input_position as preserved_input_position,
+    preserving_source_declaration_gap as preserving_source_declaration_gap,
+    recurrent_declaration_gap as recurrent_declaration_gap,
+    resolve_declared_output_kind as resolve_declared_output_kind,
+    secondary_output_kinds_declaration_gap as secondary_output_kinds_declaration_gap,
+    secondary_output_ports_declaration_gap as secondary_output_ports_declaration_gap,
+    unnamed_label_gap as unnamed_label_gap,
+)
+
 from backend.arch.eval import dim as _dim
 from backend.arch.eval.refusal import SpecRefusal
 from sympy import Expr, Integer
-
-# Shape transform taxonomy. Replaces fixed-rank `shape_in` / `shape_out`
-# templates as the source of truth for downstream shape inference. The
-# template fields stay for documentation / fallback display; the kind
-# (and its associated parameters) drives `infer_shape`, which
-# propagates the actual rank from each upstream node's output.
-#
-# Each member documents its semantics; pick the most specific one when
-# registering a new op so the engine can derive shape from the kind
-# (or a DimMap for an irregular case).
-class ShapeKind(str, Enum):
-    PRESERVE = "preserve"
-    """Output identical to first input (rmsnorm, silu, …)."""
-
-    BROADCAST = "broadcast"
-    """Standard trailing-axis broadcast across every input (add, mul)."""
-
-    AXIS_REPLACE = "axis_replace"
-    """One axis dim swapped to dims[out_key] (linear, slice, …)."""
-
-    AXIS_SELECT = "axis_select"
-    """One axis becomes a bounded selection index:
-    `min(input_axis, dims[out_key])` (top-k)."""
-
-    AXIS_CONCAT = "axis_concat"
-    """One axis dim = sum of inputs' axis dims (concat)."""
-
-    PERMUTE = "permute"
-    """Axes reordered, dims unchanged (transpose)."""
-
-    CONTRACT = "contract"
-    """2-input bilinear contraction over a shared axis:
-    `(..., M, d_reduce) · (..., d_reduce, d_out) → (..., M, d_out)`. Generalizes matmul
-    and `attention_apply` (A · V). The contracted d_reduce axis is
-    eliminated; output prefix comes from input[0], last dim from
-    input[1]. (Note: `attention_score` looks like contract but
-    needs an implicit Kᵀ — registered as `EXPLICIT` instead.)
-    """
-
-    EXPLICIT = "explicit"
-    """Irregular geometry written as a DimMap (view_split, permute,
-    attention_score, …)."""
-
-    SOURCE = "source"
-    """Zero-input op whose shape is the bound dims named by `shape_out`
-    (parameter_vector, rotary_inv_freq_buffer)."""
-
-
-# Accept either the enum member or the legacy string when registering
-# an op, so existing `shape_kind="preserve"` call sites keep working
-# without a sweep through 60+ register_op calls.
-ShapeKindLike = Union[ShapeKind, str]
-
-# Edge semantics vocabulary (7.1): what flows along an edge, not just its
-# shape. `activation` is the default — a tensor in the forward stream;
-# `tokens` is an integer id tensor produced or consumed at a model boundary;
-# `state` is a recurrent/cache state read or written; `mask` is a
-# selection (top-k indices, attention mask, position ids); `cache` is a
-# KV cache tensor. Declared on OpSpec (`input_kinds` per input position,
-# `output_kind` for the op's product); BlockGraph validation checks every
-# edge's producer kind against the consumer's expectation.
-EDGE_KIND_VOCABULARY = frozenset({
-    "activation", "tokens", "state", "mask", "cache"})
-
-# Parts an operand can play (OpSpec.input_roles). Attention: the score reads a
-# query `q` against keys `k`, optionally gated by a `select`ion; the apply
-# weighs values `v` by the normalized scores `probs`. MoE: `permute` sends
-# `tokens` to experts by a `routing` decision; `combine` merges `expert_out`
-# back by the same routing. Linear attention: a recurrence reads q/k/v plus a
-# `decay` of its state and a `write` strength (gated delta rule's g and beta).
-@dataclass(frozen=True)
-class InputRole:
-    """One part an operand can play, and how a reader names that operand."""
-    key: str
-    label: str
-
-
-#: The closed vocabulary, in reading order (the order structure views list
-#: the paths that compute each operand). A new role is one line here.
-INPUT_ROLES: Tuple[InputRole, ...] = (
-    InputRole("q", "Q"), InputRole("k", "K"), InputRole("v", "V"),
-    InputRole("select", "Selection"), InputRole("probs", "Scores"),
-    InputRole("tokens", "Tokens"), InputRole("routing", "Routing"),
-    InputRole("expert_out", "Expert output"),
-    InputRole("decay", "State decay"), InputRole("write", "Write strength"),
-)
-INPUT_ROLE_VOCABULARY = frozenset(role.key for role in INPUT_ROLES)
-
-
-#: The closed categories of `axis_use` — how an op couples along an axis:
-#: contract produces a partial sum, normalize wants the whole axis unless an
-#: online plan exists, window / recurrent gate context sharding, route marks
-#: a dispatch seam, separable is a reviewed "not a dataflow dependence".
-#: `backend/arch/layout/axis_use.py` reads this tuple; the layout tables for
-#: registered ops use the same vocabulary.
-AXIS_USE_CATEGORIES = (
-    "separable", "contract", "normalize", "window", "recurrent", "route")
-
-#: The category that tags an axis a recurrence streams its state along, named
-#: because `LAYOUT_FAMILIES` spells one of its families the same word: a
-#: reader comparing both — `recurrent_declaration_gap` does — would otherwise
-#: match one literal against two vocabularies. `layout/axis_use.py` binds its
-#: `RECURRENT` to this.
-AXIS_USE_RECURRENT = "recurrent"
-
-
-class AxisUseDecl(BaseModel):
-    """How a custom op couples along one axis — the author's answer to the
-    question `couples_on` only poses. `param` names the whole-axis
-    statistic (contract / normalize) or the window reach (window).
-
-    A `recurrent` axis takes no `param`. It once named "the state axis",
-    read by a law that selected one tagged axis by it; the law now holds
-    whole every axis the declaration tags, so nothing reads it — and a
-    declared field with no reader is written wrongly without anything going
-    red (`param: state` on the wrong axis, or on two). What a tag needs
-    saying beyond its category goes in `note`.
-    """
-    model_config = {"extra": "forbid"}
-
-    category: str
-    param: str = ""
-    plan: str = ""
-    note: str = ""
-
-    @model_validator(mode="after")
-    def _closed_and_parameterized(self) -> "AxisUseDecl":
-        if self.category not in AXIS_USE_CATEGORIES:
-            raise ValueError(
-                f"axis_use category {self.category!r} is not one of "
-                f"{list(AXIS_USE_CATEGORIES)}")
-        if self.category in ("contract", "normalize", "window") and not self.param:
-            raise ValueError(
-                f"axis_use category {self.category!r} names its statistic / "
-                "reach in `param`")
-        if self.category == AXIS_USE_RECURRENT and self.param:
-            raise ValueError(
-                f"axis_use category {AXIS_USE_RECURRENT!r} takes no `param` "
-                f"(got {self.param!r}): the state is `carries_recurrent_state` "
-                "and the axes it runs along are the tagged ones, which is all "
-                "the recurrent layout law reads. Put why in `note`")
-        return self
-
 
 
 @dataclass(frozen=True)
@@ -665,13 +555,6 @@ DISPATCH_OP = "permute"
 COMBINE_OP = "combine"
 
 
-#: The layout families an op can declare instead of a hand-written handler,
-#: each the law `layout/propagation.py` `family_handler` dispatches to.
-LINEAR_FAMILY = "linear"
-RECURRENT_FAMILY = "recurrent"
-LAYOUT_FAMILIES = (LINEAR_FAMILY, RECURRENT_FAMILY)
-
-
 def decoded_operands(raw: Any) -> Tuple[Tuple[Any, ...], ...]:
     """One declared form's per-operand axis labels, out of `shape_in`'s
     encoding: a flat tuple of axis names for one operand, a tuple of those
@@ -690,135 +573,6 @@ def decoded_operands(raw: Any) -> Tuple[Tuple[Any, ...], ...]:
     if isinstance(raw[0], (tuple, list)):
         return tuple(tuple(shape) for shape in raw)
     return (tuple(raw),)
-
-
-def unnamed_label_gap(operand_shapes: Sequence[Sequence[Any]],
-                      labels: Iterable[str], what: str) -> Optional[str]:
-    """Labels that name no axis of any operand, as one sentence, or None.
-
-    A coupled axis is named, and the name is the join: `couples_on` and
-    `axis_use` name a label, the op's operand shapes put that label at a
-    position, and the layout law looks the tag up BY NAME at every position
-    its operands name (`layout/recurrent.py::recurrence`). So a label no
-    operand carries is not a stricter declaration — it is a tag the law
-    never matches, which holds nothing whole and prices no gather.
-
-    Both declaration kinds ask it of their own encoding of the same fact
-    (`operand_shapes`): a `CustomOpSpec`'s `signature:` and an `OpSpec`'s
-    `shape_in`. It was asked only of the YAML side, so a registered
-    proposal could tag `s_ctxx` and pass every gate.
-    """
-    present = sorted({str(label) for shape in operand_shapes
-                      for label in shape if isinstance(label, str)})
-    unknown = sorted({str(label) for label in labels} - set(present))
-    if not unknown:
-        return None
-    return (f"{what} names shape label(s) {unknown} not present in "
-            f"signature shapes {present} — the layout law matches a tag to "
-            "an operand axis by this name, so a name no operand carries "
-            "tags no axis at all")
-
-
-def recurrent_declaration_gap(family: Optional[str], carries_state: bool,
-                              axis_use: Mapping[str, Any]) -> Optional[str]:
-    """What a recurrence still owes the law that lays it out, or None.
-
-    The recurrent family's law (`layout/recurrent.py::recurrence`) is read
-    off the declaration: it holds whole, on every operand carrying it, each
-    axis the declaration tags `recurrent`, and it reads where those axes sit
-    from the operand shapes. So the declaration owes it two halves of one
-    fact — the node streams a state across steps, and the axes that state
-    runs along — and either half alone is a declaration the law cannot
-    place: a tagged axis with no state is a coupling of some other kind,
-    while a state with no tagged axis would be laid out as if it were
-    separable along its own recurrence.
-
-    One rule, asked by both declaration kinds that can enter the family: an
-    `OpSpec` naming it outright (an op proposal) and a `CustomOpSpec`, whose
-    `carries_recurrent_state` puts it there. Restating it on either side is
-    how the YAML side came to check nothing at all.
-
-    Asked BY FAMILY, because this is the recurrent law's requirement and no
-    other law reads these tags. A `[Out, In]` weight is laid out by the
-    linear law, which derives its one tag and refuses a declared `axis_use`
-    (`CustomOpSpec._axis_use_matches_coupling`), so holding a linear map to
-    this rule asked for the one field another validator forbids and left
-    "a weight that carries a state" unwritable in any form. It is still
-    refused — no law places both halves — but by the sentence below, which
-    says which laws those are and what to write instead.
-
-    Both refusals this states have the same cause and the same expiry. The
-    recurrent law places a weight-bearing recurrence as far as holding the
-    tagged axes whole; what it cannot do is turn the weight's `in` axis
-    into a Partial, because that takes a `contract` tag and this law reads
-    only `recurrent` ones. A declaration that mixes the two is refused for
-    exactly that reason, and the day the law combines the tags of each axis
-    — a reduced axis's Partial alongside a streamed axis held whole — both
-    sentences come out.
-    """
-    tagged = sorted(axis for axis, use in axis_use.items()
-                    if use.category == AXIS_USE_RECURRENT)
-    if family == LINEAR_FAMILY:
-        if not carries_state:
-            return None
-        return (
-            "this declaration asks for two laws at once: a `[Out, In]` "
-            "weight is laid out by the linear law (which contracts the "
-            "operand's last axis and derives its own axis use) and "
-            "`carries_recurrent_state` says a state streams across decode "
-            "steps along axes something must hold whole. No law does both, "
-            "and the linear one would place this op as separable along the "
-            "axis its state runs over. Declare the projection and the "
-            "recurrence as the two ops they are — a `linear` feeding a "
-            "weightless recurrence, which is how every recurrence in the "
-            "corpus is written — or register the kernel in `ops.py`, where "
-            "a hand-written law can do both")
-    if family != RECURRENT_FAMILY and not carries_state and not tagged:
-        return None
-    others = sorted(axis for axis, use in axis_use.items()
-                    if use.category != AXIS_USE_RECURRENT)
-    if family == RECURRENT_FAMILY and others:
-        # The same judgement as the linear case above, applied to the other
-        # direction: the recurrent law reads `recurrent` tags and nothing
-        # else, so a reduced / normalized / windowed axis in this
-        # declaration is a tag no law reads. Being silent about it costs a
-        # number, not a crash: a cut contract axis would leave no Partial
-        # and no all-reduce, and the output would claim to be Block.
-        kinds = sorted({str(axis_use[axis].category) for axis in others})
-        return (
-            f"the recurrent layout law reads `{AXIS_USE_RECURRENT}` tags "
-            f"and no others, and this declaration tags {others} as "
-            f"{kinds}. It would be placed as if those axes were separable: "
-            "a cut contract axis leaves no Partial and no all-reduce, so "
-            "the number comes out optimistic with nothing refused. Declare "
-            "the reduction as the op it is — a registered reduce / norm / "
-            "`topk` feeding a weightless recurrence — or register the "
-            "kernel in `ops.py`, where a hand-written law can read both. "
-            "The refusal goes away once the law learns these categories: a "
-            "recurrence that tags an axis as reduced should emit that "
-            "statistic's Partial on it, as the linear law does for its "
-            "`in` axis, while still holding the tagged axes whole — the "
-            "rule combines the tags of each axis rather than reading one "
-            "category per family")
-    if carries_state and tagged:
-        return None
-    owed = []
-    if not carries_state:
-        owed.append("`carries_recurrent_state`, the state it streams across "
-                    "decode steps (named by a `state:` cache entry's "
-                    "`carrier:`)")
-    if not tagged:
-        owed.append("an `axis_use` tag of `recurrent` on every axis that "
-                    "state runs along, with `couples_on` naming the same "
-                    "axes")
-    return ("a recurrence declares both halves of one fact, and this "
-            f"declaration still owes {' and '.join(owed)}. The recurrent "
-            "layout law holds whole exactly the tagged axes, at the "
-            "positions the op's own operand shapes put them, so either "
-            "half alone is a declaration no law can place: a tagged axis "
-            "with no state is a coupling of some other kind (window / "
-            "contract / normalize), and a state with no tagged axis would "
-            "be laid out as separable along its own recurrence")
 
 
 class ProcessorStep(str, Enum):
@@ -856,10 +610,16 @@ class OpView(Protocol):
     weight_tensor_suffix: str
     weight_shape: Any
     secondary_outputs: Mapping[str, Any]
+    secondary_output_kinds: Mapping[str, str]
     out_key: Optional[str]
     axis_locked: Optional[int]
     carries_recurrent_state: bool
     input_roles: Any
+    input_usages: Any
+    input_kinds: Any
+    preserving_sources: Any
+    output_kind: Optional[str]
+    preserves_input_kind: bool
     input_rank_is_exact: bool
     #: Whether the score's formula divides by `√d_head` (`attention_score`,
     #: `dsa_attention_score`, `swa_attention_score`); False everywhere else,
@@ -879,7 +639,7 @@ class OpView(Protocol):
     permute_to: Optional[Tuple[int, ...]]
 
 
-@dataclass
+@dataclass(frozen=True)
 class OpSpec:
     """A primitive compute operation.
 
@@ -903,8 +663,8 @@ class OpSpec:
     #   • rendering._node_build: `if not shape_in` marks zero-input ops
     #     as DAG sources (parameter_vector, rotary_inv_freq_buffer, …)
     #     so the SVG renderer doesn't draw spurious incoming edges.
-    #   • rendering._shapes._port_label: multi-input ops' incoming-edge
-    #     labels come from the per-input template's last dim.
+    #   • rendering._shapes.build_edges: multi-input ops' incoming-edge
+    #     labels come from the operand role projected from `input_roles`.
     #   • engine display fallback: when zero-input ops have no upstream
     #     shape, `shape_in_list = self._resolve_shape(shape_in, dims)`.
     # Runtime SHAPE INFERENCE (the per-node `shape_out` value the engine
@@ -936,7 +696,28 @@ class OpSpec:
     # this pair (producer's output_kind vs consumer's input kind at that
     # position).
     input_kinds: Tuple[str, ...] = ()
-    output_kind: str = "activation"
+    #: How each input is used, aligned with the input positions. This is a
+    #: separate question from `input_kinds`: an activation edge can carry
+    #: only shape metadata, while a mask edge can be a value a consumer
+    #: computes on. Rendering projects non-default usage onto the operand
+    #: contract.
+    input_usages: Tuple[str, ...] = ()
+    #: Input positions carrying the declared preserving-source concept. A view
+    #: with `preserves_input_kind` emits the concept arriving at its one
+    #: source; an attention kernel's K / V source may read either a live
+    #: activation or cache-resident rows. This declaration, not a role or a KV
+    #: flag, owns that polymorphism.
+    preserving_sources: Tuple[int, ...] = ()
+    #: The static kind of the primary output. `None` is not an unstated guess:
+    #: it is the preserving-source contract, resolved from the one source a
+    #: preserving view declares. Every non-preserving op gets `activation`
+    #: unless it states another kind.
+    output_kind: Optional[str] = None
+    #: Whether the primary output carries the edge concept arriving at the
+    #: op's one preserving source. A row-padding or row-stripping view is not
+    #: inherently an activation: padded token ids are still token ids, and
+    #: padded activations are still activations.
+    preserves_input_kind: bool = False
     # What each input IS TO THE OP, aligned with graph input positions like
     # `input_kinds` (which says what flows on the edge). Score reads its
     # query at 0 and its keys at 1; `permute` routes its tokens (0) by a
@@ -951,9 +732,9 @@ class OpSpec:
     # A part is for telling an op's operands apart, so declaring one is
     # also what makes the node an anchor the structure view groups around
     # (`views.abstraction.is_anchor`) — do not reach for a part to mark an
-    # operand as metadata ABOUT a tensor. That is `input_kinds` (mask /
-    # state / cache), which is where a reader asks which operand carries
-    # the tensor (`rendering._operands.reads_tensor`).
+    # operand as metadata ABOUT a tensor. That is `input_usages` (value /
+    # shape), which is where a reader asks which operand carries the
+    # tensor (`backend.operands.reads_tensor`).
     input_roles: Tuple[Optional[str], ...] = ()
     # --- Shape transform kind ---
     # See ShapeKind for the taxonomy. Accepts either the enum member or
@@ -1034,6 +815,10 @@ class OpSpec:
     # template of dim symbols, same encoding as YAML `secondary_outputs`.
     # The main `out` port still comes from `shape_kind` / DimMap.
     secondary_outputs: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
+    # What each secondary output port carries, keyed by the same port names.
+    # An omitted port is unstated, not activation: the edge-kind checker skips
+    # it until the contract is declared.
+    secondary_output_kinds: Dict[str, str] = field(default_factory=dict)
     # Explicit list of dim keys that `flops_fn` / `params_fn` rely on
     # (read via `dims["<key>"]` or `dims.get("<key>")`). The schema's
     # BlockGraph validator
@@ -1150,6 +935,17 @@ class OpSpec:
     # family (the linear family's is derived).
     axis_use: Mapping[str, AxisUseDecl] = field(default_factory=dict)
 
+    def __freeze_declaration_maps(self) -> None:
+        """Nested declaration maps are read by every registry consumer;
+        a frozen dataclass that still owns mutable dicts shares its fields
+        with whoever reaches into them. Wrap them read-only at
+        construction, after the declaration contract has checked them."""
+        for name in ("secondary_outputs", "secondary_output_kinds",
+                     "axis_use"):
+            value = getattr(self, name)
+            object.__setattr__(
+                self, name, frozen_mapping(value))
+
     # Every tensor this op owns on disk, in checkpoint order. A module with a
     # bias puts TWO entries in the file under two names, and which axis the bias
     # follows is a fact about the op — `linear` biases the first axis of
@@ -1260,7 +1056,7 @@ class OpSpec:
     #: (`Lookup`): an embedding table, or a parameter table handed in on an
     #: edge. None for every op that gathers from no table.
     lookup: Optional["Lookup"] = None
-    #: The input port whose ACTIVATION the output is an index gather of —
+    #: The input port whose records the output is an index gather of —
     #: one of its elements per element written (`gather`'s per-token pick,
     #: `permute`'s routed rows). A launch reads at most what it writes of
     #: that input, and at most the input once, so the edge is billed
@@ -1734,7 +1530,8 @@ class OpSpec:
                 f"{self.is_comm_op}, reduction={self.reduction!r}")
         if self.processor_step is not None:
             try:
-                self.processor_step = ProcessorStep(self.processor_step)
+                object.__setattr__(self, "processor_step",
+                                   ProcessorStep(self.processor_step))
             except ValueError as e:
                 raise ValueError(
                     f"OpSpec({self.name!r}): unknown processor_step "
@@ -1745,7 +1542,8 @@ class OpSpec:
         # dispatch can use identity comparisons.
         if isinstance(self.shape_kind, str):
             try:
-                self.shape_kind = ShapeKind(self.shape_kind)
+                object.__setattr__(self, "shape_kind",
+                                   ShapeKind(self.shape_kind))
             except ValueError as e:
                 raise ValueError(
                     f"OpSpec({self.name!r}): unknown shape_kind "
@@ -1768,38 +1566,20 @@ class OpSpec:
             raise ValueError(
                 f"OpSpec({self.name!r}): weight_shape {self.weight_shape!r} "
                 f"disagrees with tensors[0].shape {self.tensors[0].shape!r}")
-        # Operand roles: closed vocabulary, no duplicates, and consistent
-        # with the edge kinds — a position that carries a mask is the op's
-        # selection, whatever else it is.
-        named = [r for r in self.input_roles if r is not None]
-        for r in named:
-            if r not in INPUT_ROLE_VOCABULARY:
-                raise ValueError(
-                    f"OpSpec({self.name!r}): unknown input role {r!r}. "
-                    f"Valid: {sorted(INPUT_ROLE_VOCABULARY)}")
-        if len(set(named)) != len(named):
-            raise ValueError(
-                f"OpSpec({self.name!r}): duplicate input role in {self.input_roles!r}")
-        for i, k in enumerate(self.input_kinds):
-            if k == "mask" and i < len(self.input_roles) and self.input_roles[i] != "select":
-                raise ValueError(
-                    f"OpSpec({self.name!r}): input {i} is a mask edge but its "
-                    f"role is {self.input_roles[i]!r}, not 'select'")
-        # Edge-kind vocabulary is a closed set (see the fields above).
-        for k in (*self.input_kinds, self.output_kind):
-            if k not in EDGE_KIND_VOCABULARY:
-                raise ValueError(
-                    f"OpSpec({self.name!r}): unknown edge kind {k!r}. "
-                    f"Valid: {sorted(EDGE_KIND_VOCABULARY)}"
-                )
+        # The shared declaration contract owns roles, usages, edge kinds,
+        # preserving sources, output defaults, and secondary-port kinds.
+        object.__setattr__(
+            self, "output_kind", completed_output_kind(self))
+        gap = declaration_contract_gap(
+            self,
+            where=f"OpSpec({self.name!r}): ",
+            enforce_position_counts=False,
+        )
+        if gap is not None:
+            raise ValueError(gap)
         if self.lookup is not None:
             self.lookup.check(self)
-        if self.gather_source is not None and not (
-                isinstance(self.gather_source, int)
-                and 0 <= self.gather_source < self.arity()):
-            raise ValueError(
-                f"OpSpec({self.name!r}): gather_source {self.gather_source!r} "
-                f"is not one of its {self.arity()} input(s)")
+        self.__freeze_declaration_maps()
 
     @property
     def linear_labels(self) -> Optional[Tuple[str, str]]:
@@ -1871,9 +1651,18 @@ class OpSpec:
     def input_kind(self, position: int) -> str:
         """Kind of the edge this op expects at input `position`
         (default `activation` — most edges in the graph)."""
-        if 0 <= position < len(self.input_kinds):
-            return self.input_kinds[position]
-        return "activation"
+        return declared_input_kind(self, position)
+
+    def input_usage(self, position: int) -> str:
+        """How input `position` is used (default `value` — the op computes
+        on it)."""
+        return declared_input_usage(self, position)
+
+    def produced_kind(self, input_kind: str) -> str:
+        """The edge kind this op's primary output carries for `input_kind`."""
+        return resolve_declared_output_kind(
+            self, lambda _position: input_kind,
+            where=f"OpSpec({self.name!r})")
 
     # Display string in canonical Symbols, used by `spec_worker.py` for
     # the LLM-facing op-registry table. Evaluation does not read this;
@@ -2234,122 +2023,6 @@ def resolve_shape_template(template, dims: Dict[str, Any]):
     return tuple(out)
 
 
-def reject_divisible_parameter_names(name: str, cop,
-                                      local: Optional[Mapping[str, Any]] = None) -> None:
-    """A custom op may not name a parameter after a symbol some parallelism
-    divides.
-
-    The shard policy divides on READ, under the name a value is bound to — so
-    the key in `dims: {…}` decides whether an axis shards, and the expression
-    only supplies the extent. That is the right rule for a model symbol, where
-    the name IS the axis's identity. It is the wrong rule for an op's own
-    parameter, which means whatever each call site binds to it: `In` is the
-    contraction width of THIS call, and two calls may bind a width one
-    parallelism splits and a width none does.
-
-    Both custom ops that borrowed `n_indexer_heads` for that parameter were
-    wrong in the same way and neither said so. GPT-OSS's `mxfp4_fused_linear`
-    bound it to `d_model`; the policy divides a DSA head count, so at TP=8 the
-    expert `gate_up_proj` reported an eighth of its FLOPs and an eighth of its
-    weight read, while `down_proj` — bound to `d_ffn_expert`, which happens to
-    split by the same factor — came out right and made the pair look
-    consistent. Inkling's `packed_expert_linear` repeated it verbatim.
-
-    An unregistered name has no such second identity: it resolves against the
-    per-rank frame, so `In: n_heads` still fans out to this rank's heads and
-    `In: d_model` stays whole. Renaming is therefore always at least as
-    correct, which is why this is a rejection and not a warning.
-
-    Exempt are the engine-supplied symbols — `B`, `s_ctx`, `s_query`, `s_kv`
-    and friends. Those are not parameters: no call site binds them, they arrive
-    from the enclosing frame, and a signature that writes `[B, s_ctx, In]` is
-    naming the real sequence axis, which CP really does divide. Each symbol
-    declares that about itself, so this reads the registry rather than keeping
-    a list.
-
-    Scoped to the shape declarations — signature, `weight_shape`, `out_key` —
-    and not to `flops` / `params`. A shape symbol is an axis of the op's own
-    tensors, so a call has to say how wide it is; a cost expression may also
-    read a model quantity the frame already holds (`n_experts_active`, a head
-    count nobody rebinds), and rejecting those would be a rule about where a
-    number comes from rather than about what an axis is called.
-    """
-    import backend.arch.dims as _dims
-
-    # dims.yaml's symbols and, when the spec's own `dim_symbols` are given
-    # (`SpecLoader` checks each custom op once with them), those; never
-    # another loaded spec's.
-    known = {**_dims.base_symbols(), **_dims.local_symbols(local or {})}
-    divisible = {n: s.kind for n, s in known.items()
-                 if s.kind not in ("whole", "constant")
-                 and not s.engine_supplied}
-    names: set = set()
-    for shape in (cop.signature or {}).values():
-        names.update(str(x) for x in shape if isinstance(x, str))
-    names.update(str(x) for x in (cop.weight_shape or ()) if isinstance(x, str))
-    if cop.out_key:
-        names.add(str(cop.out_key))
-    clash = sorted(n for n in names if n in divisible)
-    if clash:
-        raise ValueError(
-            f"custom op '{name}' names parameter(s) {clash} after registered "
-            f"dim symbol(s) a parallelism divides "
-            f"({', '.join(f'{c}={divisible[c]}' for c in clash)}). An op "
-            f"parameter means what the call site binds to it; a name the shard "
-            f"policy knows divides the axis by the NAME instead, and the two "
-            f"disagree wherever a call site binds a width that parallelism "
-            f"does not split. Rename it (`In` / `Out` / `H`) and bind the "
-            f"model symbol at the call site."
-        )
-
-
-def build_custom_op_spec(name: str, cop) -> Any:
-    """Construct a real `OpSpec` from a `CustomOpSpec`'s declarations, so a
-    spec-scoped custom op is a first-class equivalent of a registered
-    primitive. SymPy-string fields (flops / params) become callables via
-    `eval_dim_expr`; dim-name templates (weight_shape / secondary_outputs)
-    stay templates; the signature's operand shapes become the op's
-    positional `shape_in`. Every OpSpec field an author cannot reach from YAML
-    keeps its OpSpec default here — a custom op that needs another value is an
-    op for `register_op`.
-    """
-    reject_divisible_parameter_names(name, cop)
-
-    def _expr_fn(s, zero=False):
-        if s is None or s == "":
-            return (lambda d: 0) if zero else None
-        return lambda d, _s=str(s): _dim.eval_dim_expr(_s, d)
-
-    sec = {
-        port: tuple(str(x) for x in tmpl)
-        for port, tmpl in (cop.secondary_outputs or {}).items()
-    }
-
-    # The engine reads positional input shapes; the signature is where the
-    # author states them, one per named operand, in call order. A single
-    # operand's shape is the flat tuple, matching how registered primitives
-    # declare `shape_in` — nesting is what marks arity > 1.
-    shapes = [tuple(shape) for shape in cop.signature.values()]
-    shape_in = tuple(shapes) if len(shapes) > 1 else shapes[0]
-
-    return OpSpec(
-        name=name,
-        flops_fn=_expr_fn(cop.flops, zero=True),
-        params_fn=_expr_fn(cop.params, zero=True),
-        shape_in=shape_in,
-        shape_kind=cop.shape_kind,
-        out_key=cop.out_key,
-        axis_locked=cop.axis_locked,
-        formula=cop.formula,
-        description=cop.description,
-        weight_shape=tuple(cop.weight_shape or ()),
-        weight_tensor_suffix=cop.weight_tensor_suffix,
-        secondary_outputs=sec,
-        carries_recurrent_state=cop.carries_recurrent_state,
-        couples_on=tuple(cop.couples_on),
-        input_roles=tuple(cop.input_roles or ()),
-        input_rank_is_exact=cop.input_rank_is_exact,
-    )
 
 
 def weight_leading_axes(op: Any, dims: Mapping[str, Any]) -> Tuple[Any, ...]:
@@ -2433,6 +2106,8 @@ def weight_shape_of(op: str, declaration: Any,
     else:
         if not declaration.weight_shape:
             return None
+        from .custom_op_projection import build_custom_op_spec
+
         spec = build_custom_op_spec(op, declaration)
     template = spec.weight_shape
     if not template:
@@ -2443,38 +2118,23 @@ def weight_shape_of(op: str, declaration: Any,
     return (*weight_leading_axes(spec, dims), *shape)
 
 
-#: Hugging Face `hidden_act` string → the activation op that computes it,
-#: built from every op's `config_names` as the op registers. One config name
-#: names one function, so two ops declaring the same name is a registry error
-#: raised at import, not a lookup that quietly takes whichever came first.
-CONFIG_NAME_TO_OP: Dict[str, str] = {}
+#: Compatibility exports for callers predating the projection split.
+#: New imports should name `custom_op_projection` or `registry_projection`.
+_COMPAT_PROJECTION_EXPORTS = {
+    "build_custom_op_spec": "backend.arch.custom_op_projection",
+    "reject_divisible_parameter_names": "backend.arch.custom_op_projection",
+    "CONFIG_NAME_TO_OP": "backend.arch.registry_projection",
+    "register_op": "backend.arch.registry_projection",
+    "op_for_config_name": "backend.arch.registry_projection",
+}
 
 
-def register_op(spec: OpSpec) -> None:
-    previous = OP_REGISTRY.get(spec.name)
-    if previous is not None:
-        for name in previous.config_names:
-            CONFIG_NAME_TO_OP.pop(name, None)
-    for name in spec.config_names:
-        owner = CONFIG_NAME_TO_OP.get(name)
-        if owner is not None and owner != spec.name:
-            raise ValueError(
-                f"op {spec.name!r} declares config name {name!r}, which op "
-                f"{owner!r} already declares; a config activation name names "
-                f"exactly one function")
-        if name != name.lower():
-            raise ValueError(
-                f"op {spec.name!r}: config name {name!r} must be lower-case "
-                f"(config strings are matched lower-cased)")
-    OP_REGISTRY[spec.name] = spec
-    for name in spec.config_names:
-        CONFIG_NAME_TO_OP[name] = spec.name
+def __getattr__(name: str):
+    module_name = _COMPAT_PROJECTION_EXPORTS.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    from importlib import import_module
 
-
-def op_for_config_name(name: Optional[str]) -> Optional[str]:
-    """The registered op a config's activation string names (`gelu` → the
-    erf form, `gelu_pytorch_tanh` → `gelu_tanh`); None when no op declares
-    it — a custom activation the spec can only approximate."""
-    if not name:
-        return None
-    return CONFIG_NAME_TO_OP.get(str(name).lower())
+    value = getattr(import_module(module_name), name)
+    globals()[name] = value
+    return value

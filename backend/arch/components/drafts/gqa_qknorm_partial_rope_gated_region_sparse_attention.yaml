@@ -67,11 +67,12 @@ cache:
     # (kernel.py:1887-1890) and `write_kv` stores every token (:1914-1918).
     # No window on these layers (Step5Cache gives them a DSALayerCache,
     # model.py:1043-1054).
-    - { node: key_concat, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
     # The indexer's FP8 region summaries plus the pending region's rings, all
     # declared by the `region_softmax_pool_compressor` sub-component.
-    - { node: summary, kind: index_key, dtype: fp8 }
+    - { edge_kind: cache, node: summary, kind: index_key, dtype: fp8 }
+input_kinds: [activation]
 graph:
   # ---------------- main GQA projections (one fused GEMM, three tensors) ----
   q_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }

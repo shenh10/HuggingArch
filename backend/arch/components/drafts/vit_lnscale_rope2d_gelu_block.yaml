@@ -12,6 +12,7 @@
 # Required dims: d_vis_model, n_vis_heads, d_vis_head, d_vis_ffn.
 role: block
 description: "ViT encoder block: biased pre-LayerNorm + LayerScale on both branches, separate-QKV 2-D-RoPE attention, biased GELU MLP. Inkling-2 vision tower."
+input_kinds: [activation]
 graph:
   ln_1:          { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   self_attn:     { op: vit_bias_rope2d_attention, in: ln_1 }

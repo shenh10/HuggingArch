@@ -178,10 +178,13 @@ blocks:
     # and the tap is `h.mean(dim=2)` (source/model.py:1266) — parameter-free,
     # computed here before the concat.
     reads: [mtp_hc_pre_mix, main_hidden_37, main_hidden_38, main_hidden_39]
+    read_kinds: { mtp_hc_pre_mix: activation, main_hidden_37: activation, main_hidden_38: activation, main_hidden_39: activation }
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     stream_out:
       mtp_hc_pre_mix: hc_ffn_split
       main_x: main_norm
+    stream_out_kinds: { mtp_hc_pre_mix: activation, main_x: activation }
     graph:
       # The taps: mean over the hc copies of each tapped layer input, then
       # `torch.cat(main_hiddens, dim=-1)` (source/model.py:1271).
@@ -235,9 +238,12 @@ blocks:
 
   dspark_stage_mid:
     reads: [mtp_hc_pre_mix, main_x]
+    read_kinds: { mtp_hc_pre_mix: activation, main_x: activation }
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     stream_out:
       mtp_hc_pre_mix: hc_ffn_split
+    stream_out_kinds: { mtp_hc_pre_mix: activation }
     graph:
       hc_attn_fn:    { op: parameter_tensor, role: hyper_connection, shape: [d_hc_mix, "n_hidden_copies * d_model"], weight_axes: [{ replicated: true }, { replicated: true }] }
       hc_attn_base:  { op: parameter_vector, role: hyper_connection, dim: d_hc_mix, weight_axes: [{ replicated: true }] }
@@ -264,7 +270,9 @@ blocks:
 
   dspark_stage_last:
     reads: [mtp_hc_pre_mix, main_x]
+    read_kinds: { mtp_hc_pre_mix: activation, main_x: activation }
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     graph:
       hc_attn_fn:    { op: parameter_tensor, role: hyper_connection, shape: [d_hc_mix, "n_hidden_copies * d_model"], weight_axes: [{ replicated: true }, { replicated: true }] }
       hc_attn_base:  { op: parameter_vector, role: hyper_connection, dim: d_hc_mix, weight_axes: [{ replicated: true }] }
@@ -361,7 +369,7 @@ model:
       # `h = h.unsqueeze(2).repeat(1, 1, self.hc_mult, 1)` (source/model.py:1258)
       # happens before the loop and `h` keeps the copy axis until the exit
       # reduce after it (`hc_exit`).
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       # Single-pass HC: a layer publishes its FFN sinkhorn's `pre` and the NEXT
       # layer's attention reduce consumes it (`return x, ffn_pre` /
       # `x = self.hc_pre(x, pre_mix)`). Before layer 0 the loop seeds it with
@@ -369,6 +377,7 @@ model:
       # called at :1260): the stream's `seed`, `hc_seed`. Topology only: the
       # reduce itself is `hc_weighted_reduce` and carries no weight.
       hc_pre_mix:
+        edge_kind: activation
         seed: hc_seed
         shape: [B, s_ctx, n_hidden_copies]
         src: "return x, ffn_pre   (Block.forward, source/model.py:994; consumed at :983 `x = self.hc_pre(x, pre_mix)`)"
@@ -383,9 +392,11 @@ model:
       # compressed rows on the cp-divided axis would hand that score a key made
       # of two different cuts.
       compress_kv:
+        edge_kind: cache
         shape: [B, "s_kv // compress_ratio", d_head]
         src: "source/model.py:748 `shared_attn.compress_kv = self.compress_kv_cache`  (read back by every consumer at :763 `return shared_attn.compress_kv[:bsz, :compress_len], idxs`)"
       index_k:
+        edge_kind: cache
         shape: [B, "s_kv // compress_ratio", d_indexer_head]
         src: "source/model.py:548 `shared_attn.index_k = self.k_cache`  (consumed at :554 `index_k = shared_attn.index_k[:bsz, : end_pos // ratio]`)"
       # The candidate blocks, chosen once at the single
@@ -395,11 +406,13 @@ model:
       # expands them to an s_kv/ratio-wide mask (source/model.py:570); the
       # later layers here score only the candidates (sparse_table.py:303-323).
       candidates:
+        edge_kind: mask
         shape: [B, s_ctx, "Min(n_topk_blocks, s_kv // compress_ratio // s_sparse_block)"]
         src: "source/model.py:570 `shared_attn.candidates = select_candidate_blocks(`  (consumed by every later index source at :575 `index_score = index_score.masked_fill(~shared_attn.candidates, -torch.inf)`)"
       # The chosen key ids, published by each index source and reused by the
       # layers between it and the next one.
       csa_topk:
+        edge_kind: mask
         shape: [B, s_ctx, n_topk_keys]
         src: "source/model.py:736 `shared_attn.topk_idxs = idxs`  (consumed at :726 `return shared_attn.topk_idxs`)"
       # `main_hiddens.append(h.mean(dim=2))` for i in dspark_target_layer_ids
@@ -412,11 +425,11 @@ model:
       # `mtp.0.main_proj`. `dspark_target_layer_ids` is a per-layer config list,
       # but `before:` takes iterations one stream at a time, so the three
       # indices are literals.
-      main_hidden_37: { from: hidden, before: [37],
+      main_hidden_37: { edge_kind: activation, from: hidden, before: [37],
                         src: "source/model.py:1266 `main_hiddens.append(h.mean(dim=2))`  (i = 37 ∈ dspark_target_layer_ids, appended before layer 37 runs; concatenated at :1271 `main_hidden = torch.cat(main_hiddens, dim=-1)`)" }
-      main_hidden_38: { from: hidden, before: [38],
+      main_hidden_38: { edge_kind: activation, from: hidden, before: [38],
                         src: "source/model.py:1266 `main_hiddens.append(h.mean(dim=2))`  (i = 38 ∈ dspark_target_layer_ids, appended before layer 38 runs; concatenated at :1271)" }
-      main_hidden_39: { from: hidden, before: [39],
+      main_hidden_39: { edge_kind: activation, from: hidden, before: [39],
                         src: "source/model.py:1266 `main_hiddens.append(h.mean(dim=2))`  (i = 39 ∈ dspark_target_layer_ids, appended before layer 39 runs; concatenated at :1271)" }
     # Nine variants, from three orthogonal per-layer facts:
     #   compress_ratios[i]            -> 0 (SWA-only) / 2 / 1
@@ -574,7 +587,7 @@ model:
         inputs: [mtp_hc_flat, input_ids]
         repeat: n_mtp_layers
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
           # `hc_pre_mix` is re-seeded by the MTP loop with
           # `make_identity_pre_mix(h, self.hc_mult)` (source/model.py:1277) and
           # threaded through the stages exactly as in the backbone (:1278-1279):
@@ -587,16 +600,18 @@ model:
           # producer, reads the appended main_hidden_* streams, which an
           # isolated per-variant evaluation cannot seed.
           mtp_hc_pre_mix:
+            edge_kind: activation
             seed: mtp_hc_seed
             src: "source/model.py:1278-1279 `h, pre_mix = self.mtp[i](h, ..., pre_mix)`  (the Block.forward `return x, ffn_pre` of :994, consumed at :983 `x = self.hc_pre(x, pre_mix)`)"
           # `main_x` is built once by stage 0 and passed to every stage's attention.
           main_x:
+            edge_kind: activation
             src: "source/model.py:1276 `h, main_x = self.mtp[0].forward_embed(main_hidden, input_ids)`  (built at :1130 `main_x = self.main_norm(self.main_proj(main_hidden))`)"
           # The backbone's three tap streams; stage 0 reads element 0 of each
           # (the only element) at an inner node.
-          main_hidden_37: { read: each }
-          main_hidden_38: { read: each }
-          main_hidden_39: { read: each }
+          main_hidden_37: { edge_kind: activation, read: each }
+          main_hidden_38: { edge_kind: activation, read: each }
+          main_hidden_39: { edge_kind: activation, read: each }
         per_layer:
           assign:
             - { type: first, layers: ["0"], reads_from: { mtp_hc_pre_mix: "i - 1" } }

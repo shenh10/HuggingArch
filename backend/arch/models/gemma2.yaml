@@ -56,7 +56,7 @@ model:
     inputs: [embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Even layers (0, 2, 4, …): sliding-window attention, KV caps at s_window.

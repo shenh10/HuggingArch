@@ -56,14 +56,17 @@ dims:
   n_dfly_local_window: config.dfly_context_local_window ?? "0"
 blocks:
   target_blk:
+    input_kinds: [activation]
     graph:
       attn: { op: mla_dsa_gated_sink_attention, in: x, params: { rope: rope_emb } }
     outputs: [attn]
   shared_target_blk:
+    input_kinds: [activation]
     graph:
       attn: { op: mla_dsa_gated_sink_attention_shared, in: x, params: { rope: rope_emb } }
     outputs: [attn]
   draft_blk:
+    input_kinds: [activation]
     graph:
       attn: { op: mla_dsa_gated_sink_borrowed_kv_attention, in: x, params: { rope: rope_emb } }
     outputs: [attn]
@@ -75,10 +78,10 @@ model:
     inputs: [embed]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
-      dsa_topk: {}
-      mla_latent: {}
-      mla_rope_key: {}
+      hidden: { edge_kind: activation, carries: true }
+      dsa_topk: { edge_kind: activation, }
+      mla_latent: { edge_kind: activation, }
+      mla_rope_key: { edge_kind: activation, }
     template: target_blk
   - name: dfly
     group: true
@@ -91,7 +94,7 @@ model:
         template: draft_blk
         inputs: [layers]
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
         reads_from:
           dsa_topk: { stack: layers, map: config.dfly_target_index_layer }
           mla_latent: { stack: layers, map: config.dfly_target_kv_layers }
@@ -140,26 +143,23 @@ blocks:
     cache:
       family: GQA
       entries: []
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k_proj: { op: linear, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
       v_proj: { op: linear, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
       qh: { op: head_split, in: q, dims: { n_heads: n_heads, d_head: d_head } }
-      k_cached: { op: kv_cache_view, in: k_proj, dims: { compress_ratio: "1" } }
-      v_cached: { op: kv_cache_view, in: v_proj, dims: { compress_ratio: "1" } }
       k_live: { op: step_kv, in: k_proj, dims: { s_live: s_ctx, causal: "1" } }
       v_live: { op: step_kv, in: v_proj, dims: { s_live: s_ctx } }
-      k_union: { op: kv_stream_concat, in: [k_cached, k_live] }
-      v_union: { op: kv_stream_concat, in: [v_cached, v_live] }
-      kh: { op: head_broadcast, in: k_union, dims: { n_heads: n_heads } }
-      vh: { op: head_broadcast, in: v_union, dims: { n_heads: n_heads } }
+      kh: { op: head_broadcast, in: k_live, dims: { n_heads: n_heads } }
+      vh: { op: head_broadcast, in: v_live, dims: { n_heads: n_heads } }
       score: { op: attention_score, in: [qh, kh], dims: { n_heads: n_heads, d_head: d_head } }
       probs: { op: softmax, in: score, dims: { n_heads: n_heads } }
       ctx: { op: attention_apply, in: [probs, vh], dims: { n_heads: n_heads, d_head: d_head } }
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: "n_heads * d_head", out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  blk: { graph: { a: { op: bad_attn, in: x } }, outputs: [a] }
+  blk: { input_kinds: [activation], graph: { a: { op: bad_attn, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
@@ -167,7 +167,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     template: blk
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -189,8 +189,9 @@ blocks:
     cache:
       family: GQA
       entries:
-        - { node: k_marker, kind: kv }
-        - { node: v_marker, kind: kv }
+        - { edge_kind: cache, node: k_marker, kind: kv }
+        - { edge_kind: cache, node: v_marker, kind: kv }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k_proj: { op: linear, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -206,14 +207,14 @@ blocks:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: "n_heads * d_head", out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  blk: { graph: { a: { op: gap_attn, in: x } }, outputs: [a] }
+  blk: { input_kinds: [activation], graph: { a: { op: gap_attn, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     template: blk
   - { name: head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }
 """

@@ -45,6 +45,7 @@
 role: aux_block
 description: "DeepSeek-V4 MTP block: entry combiner + dsv4_block-style HC pre/post + SWA attn + sigmoid MoE + HC head reduce + final norm. Shares main embed + lm_head."
 inputs: [x, e, input_ids]   # x: [B,s_ctx,n_hidden_copies,d_model] backbone stream, e: [B,s_ctx,d_model] shared-embedding output, input_ids: the token ids its ffn reads (model.py MTPBlock.forward -> Block.forward)
+input_kinds: [activation, activation, tokens]
 
 graph:
   # ========================================================

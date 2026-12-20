@@ -30,13 +30,14 @@ cache:
   entries:
     # Stored as the reference forward quantises it (MXFP4); the model
     # declares that per checkpoint (`quant_context.cache_formats.index_key`).
-    - { node: compressor, kind: index_key }
+    - { edge_kind: cache, node: compressor, kind: index_key }
 # The indexer owns a SEPARATE kv_cache for its compressed index keys
 # (model.py::Indexer.__init__ L399: `zeros(B, max_seq_len//ratio, index_head_dim)`,
 # MQA). Declared here so the wrapping attention's KV accounting counts it
 # (the indexer only OUTPUTS topk indices, so it can't be reached as a
 # top-level cached node — see kv_topology's sub-component recursion).
 inputs: [x, q_a_norm]
+input_kinds: [activation, activation]
 graph:
   weights_proj: { op: linear, role: attention_indexer, in: x, dims: { in: d_model, out: n_indexer_heads }, weight_axes: [{ replicated: true }, { replicated: true }] }
   wq_b:         { op: linear, in: q_a_norm, dims: { in: d_q_lora, out: "n_indexer_heads * d_indexer_head" }, weight_axes: [{ replicated: true }, { replicated: true }] }

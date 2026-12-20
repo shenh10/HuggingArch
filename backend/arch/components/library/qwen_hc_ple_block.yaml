@@ -15,6 +15,7 @@ role: block
 # Formals: the widened stream `x`, and the token ids `input_ids` the PLE
 # hashes (every decoder layer receives them; this one reads them).
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 description: "Qwen3.8 PLE layer block on a linear-attention layer: Gated DeltaNet linear attention + PLE n-gram embedding + MoE, with Hyper-Connections."
 graph:
   # ===================== PLE (on the widened stream, before attn HC) =====================

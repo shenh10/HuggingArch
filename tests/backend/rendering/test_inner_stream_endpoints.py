@@ -94,6 +94,8 @@ dims: { d_model: config.hidden_size, n_layers: config.num_hidden_layers,
 blocks:
   prod:
     stream_out: { s: mk }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph: { mk: { op: rmsnorm, in: x, dim: d_model,
                    weight_axes: [{ replicated: true }] } }
     outputs: [mk]
@@ -111,8 +113,9 @@ model:
     inputs: [embed]
     layers:
       - { name: layers_a, repeat: n_layers, template: prod, inputs: [embed],
-          streams: { hidden: { carries: true },
-                     s: { shape: [B, s_query, d_model] } } }
+          streams: { hidden: { edge_kind: activation, carries: true },
+                     s: { edge_kind: activation,
+                          shape: [B, s_query, d_model] } } }
       - { name: mix_a, op: mul, dim: d_model, inputs: [layers_a, s] }
   - name: head_b
     group: true
@@ -121,8 +124,9 @@ model:
     inputs: [embed]
     layers:
       - { name: layers_b, repeat: n_layers, template: prod, inputs: [embed],
-          streams: { hidden: { carries: true },
-                     s: { shape: [B, s_query, d_model] } } }
+          streams: { hidden: { edge_kind: activation, carries: true },
+                     s: { edge_kind: activation,
+                          shape: [B, s_query, d_model] } } }
       - { name: mix_b, op: mul, dim: d_model, inputs: [layers_b, s] }
   - { name: head, op: linear, boundary_role: output_head, inputs: [embed],
       dims: { in: d_model, out: n_vocab },

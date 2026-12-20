@@ -28,6 +28,7 @@ role: ffn_moe
 # model.py MoE.forward(x, input_ids): every V4 MoE receives the token ids;
 # the score-routed gate does not read them (`dsv4_moe_hash` does).
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 description: "DeepSeek-V4 MoE: sqrtsoftplus + top-level correction bias + 1 wide shared expert."
 graph:
   # `gate` is DSv4's custom `Gate` nn.Module — `gate.weight` is a bare

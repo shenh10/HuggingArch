@@ -23,17 +23,20 @@ match: {{ model_type: [_tied_tower], model_id: [_tied_tower] }}
 dims: {{ d_model: config.hidden_size, n_layers: "1" }}
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [n]
   tower:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }},
               weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
     outputs: [proj]
   other_tower:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }},
               weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -62,7 +65,7 @@ model:
   - {{ name: merge, op: scatter_rows_replace, inputs: [embed, vis.tower],
       prompt_slots: {{ domain: pixel_values, defines: true, source_anchor: "a test merge" }} }}
   - {{ name: layers, template: blk, repeat: n_layers, inputs: [merge],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -124,10 +127,12 @@ match: { model_type: [_tied_group], model_id: [_tied_group] }
 dims: { d_model: config.hidden_size, n_layers: "1", n_vis_layers: "2" }
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
   vblk:
+    input_kinds: [activation]
     graph:
       fc: { op: linear, in: x, dims: { in: d_model, out: d_model },
             weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -151,14 +156,14 @@ model:
       - { name: vis.proj, op: linear, inputs: [vis.patchify], dims: { in: d_model, out: d_model },
           weight_axes: [{ replicated: true }, { replicated: true }] }
       - { name: vis.blocks, template: vblk, repeat: n_vis_layers, inputs: [vis.proj],
-          streams: { hidden: { carries: true } } }
+          streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: other, call: vis, inputs: [other_pixels] }
   - { name: merge, op: scatter_rows_replace, inputs: [embed, vis.blocks],
       prompt_slots: { domain: pixel_values, defines: true, source_anchor: "a test merge" } }
   - { name: merge_other, op: scatter_rows_replace, inputs: [merge, other.blocks],
       prompt_slots: { domain: other_pixels, defines: true, source_anchor: "a test merge" } }
   - { name: layers, template: blk, repeat: n_layers, inputs: [merge_other],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: { in: d_model, out: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -218,9 +223,9 @@ def _load(text: str, model_type: str):
 
 def test_a_call_is_the_called_group_written_out_under_its_name():
     text = _GROUPS.replace(
-        "          streams: { hidden: { carries: true } } }\n  - { name: other,",
-        "          streams: { hidden: { carries: true },\n"
-        "                     feats: { from: hidden, after: every, index: block,\n"
+        "          streams: {hidden: { edge_kind: activation, carries: true } } }\n  - { name: other,",
+        "          streams: {hidden: { edge_kind: activation, carries: true },\n"
+        "                     feats: { edge_kind: activation, from: hidden, after: every, index: block,\n"
         "                              src: \"feats.append(hidden)\" } } }\n"
         "  - { name: other,")
     spec = _load(text, "_tied_group").spec
@@ -261,9 +266,9 @@ def test_a_call_runs_an_encoder_tower_not_any_layer():
     # A second call of the language model's stack.
     text = _GROUPS.replace(
         "  - { name: layers, template: blk, repeat: n_layers, inputs: [merge_other],\n"
-        "      streams: { hidden: { carries: true } } }",
+        "      streams: {hidden: { edge_kind: activation, carries: true } } }",
         "  - { name: layers, template: blk, repeat: n_layers, inputs: [merge_other],\n"
-        "      streams: { hidden: { carries: true } } }\n"
+        "      streams: {hidden: { edge_kind: activation, carries: true } } }\n"
         "  - { name: layers2, call: layers, inputs: [layers] }")
     with pytest.raises(Exception, match="a top-level encoder `group:`"):
         _load(text, "_tied_group")

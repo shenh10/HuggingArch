@@ -377,13 +377,18 @@ class TestLegacyBindingMigration(unittest.TestCase):
         # to 3 FLOPs per rotated element (4 mul + 2 add per pair, vLLM
         # pos_encoding_kernels.cu:31-32): −3,144,941,568 = 62 MLA layers ×
         # 3 × 2048 × 64 × (128 + 1) — the q_pe (128 heads) and k_pe rotations.
+        # Re-pinned after `443ca90a8` corrected primitive FLOPs coefficients
+        # (`silu` 4 → 5, `rmsnorm` 2 → 4):
+        #   ffn_flops:       +2,340,421,632 = +1 × 2048 × (3×18432 + 59×9×2048)
+        #   attention_flops: +520,093,696   = +2 × 2048 × 62 × (1536 + 512)
+        #   total_flops:     +6,618,611,712 = ffn + attn + 2×2048×7168×128
         self.assertEqual(s["total_params"],     684_489_845_504,
                          "DSv3 total_params changed (params_fn untouched in PR-1/PR-2)")
-        self.assertEqual(s["ffn_flops"],        101_120_057_475_072,
-                         "DSv3 ffn_flops changed (FFN primitives untouched in PR-1/PR-2)")
-        self.assertEqual(s["attention_flops"],  58_259_400_556_544,
+        self.assertEqual(s["ffn_flops"],        101_122_397_896_704,
+                         "DSv3 ffn_flops changed — re-pin baseline if intentional")
+        self.assertEqual(s["attention_flops"],  58_259_920_650_240,
                          "DSv3 attention_flops changed — re-pin baseline if intentional")
-        self.assertEqual(s["total_flops"],      167_397_297_946_624,
+        self.assertEqual(s["total_flops"],      167_403_916_558_336,
                          "DSv3 total_flops changed — re-pin baseline if intentional")
 
 

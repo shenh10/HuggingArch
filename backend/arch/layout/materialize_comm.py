@@ -11,7 +11,7 @@ from typing import (Any, Dict, Iterator, List, Mapping, Optional, Sequence,
 
 from backend.arch.eval.dim import Dim, as_python, expr_of, value_of, varies
 from backend.arch.eval.transition import RedistributeSite
-from backend.arch.eval.layer import Layer
+from backend.arch.eval.layer import Layer, Rewrite
 from backend.arch.eval.program import Program
 from backend.arch.eval.values import Cost, Shape
 from backend.arch.ops import OP_REGISTRY
@@ -97,7 +97,8 @@ def rewrite_refs(node_of: Any, targets: Sequence[RewriteTarget],
             raise ValueError(
                 f"{what} rewrite {target!r} reads {actual!r}, not semantic "
                 f"source {source!r}")
-        refs[target.input_index] = InputRef(src=graft, port="")
+        refs[target.input_index] = refs[target.input_index].retarget(
+            src=graft, port="")
         consumer.inputs_obj = tuple(refs)
 
 
@@ -255,7 +256,11 @@ def payload_fields(op: str, group_size: int, count: int,
 
 @dataclass(frozen=True)
 class MaterializedCommTree:
-    """A copied IR tree with one node for every typed physical event."""
+    """A copied IR tree with one node for every typed physical event.
+
+    The graft is a `Rewrite`, not only a set of side layers: every collective
+    is a pure insertion, so a later fusion that absorbs it can name it as a
+    member while the composition still says its value was not a walked one."""
 
     tree: SpecIRTree
     program: Program
@@ -266,6 +271,7 @@ class MaterializedCommTree:
     instances: Layer[int]
     comm_bytes: Layer[float]
     comm_meta: Layer[Dict[str, Any]]
+    rewrite: Rewrite = field(default_factory=Rewrite)
 
     def with_payload_widths(self, widths: Mapping[int, float]
                             ) -> "MaterializedCommTree":
@@ -387,7 +393,6 @@ class _CommGraft:
             template=attribution.template,
             component_path=attribution.component_path,
             dims=dims,
-            inputs=(),
             inputs_obj=(InputRef(src=source, port=source_port),),
             children=[],
             provenance="comm",

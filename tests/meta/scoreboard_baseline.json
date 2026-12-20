@@ -33,11 +33,11 @@
   },
   "undecided_decisions": {
     "start": 204,
-    "baseline": 100
+    "baseline": 108
   },
   "symbol_skipping_gates": {
     "start": 11,
-    "baseline": 11
+    "baseline": 10
   },
   "fact:op_has_weight": {
     "start": 3,

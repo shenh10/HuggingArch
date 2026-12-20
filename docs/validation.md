@@ -120,7 +120,7 @@ its warnings; §7 uses these levers. Sub-levers: `weight` implies `packing`,
 | Rotary sections (`structural`) | `mrope_section` / `xdrope_section` | text rotary sections contradicting the config (`rotary_position_mismatch`) | `_rotary_positions` |
 | Attention masks (`structural`) | each mask-reading node's `is_causal` / `is_chunked` | an encoder attention that does not state its mask (the causal default prices its full matrix at half); score, softmax and apply of one attention stating different masks; a bidirectional band with even `s_window` | `_attention_masks` |
 | Stored parameters without a reader (`structural`) | the program's edges (`in:`, `inputs:`, stream reads, `tied_weight:`); `stored_without_graph_reader: {kind, reason, source_anchor}` with `kind` ∈ {`forward_unread`, `unmodelled_reader`} | a lookup table (other than the input embedding) or parameter source that no edge reads and that does not declare why (`unread_lookup_table`, `unread_stored_parameter`); a declaration on a node that is read (`stored_without_graph_reader_is_read`) or is not a parameter (`stored_without_graph_reader_not_a_parameter`) | `_unread_parameters` |
-| Cross-layer streams (`source`) | declared inner and appended streams; the `src` anchor in the forward source; the producer node's evaluated shape | a stream with no producer or reader; a read of an undeclared stream; an anchor absent from the source; a declared width disagreeing with its producer; a `reads_from` refusal raised when the IR is built (`spec_tree.build._StreamTable`) | `_cross_layer_channels` |
+| Cross-layer streams (`source`) | declared inner and appended streams; the `src` anchor in the forward source; the producer node's evaluated shape | a stream with no producer or reader; a read of an undeclared stream; an anchor absent from the source; a declared width disagreeing with its producer; a `reads_from` refusal raised when the IR is built (`spec_tree.stream_table._StreamTable`) | `_cross_layer_channels` |
 | Layout dispatch, weight identity (`analysis`) | the layout walk's dispatch for every reached op, prefill and decode; the per-rank weight join at one GPU | an op no layout law places; one block template bound by two live model layers of one stack; a spec with no `d_model` / `n_vocab` | `_analysable` |
 | Analysis replay (`analysis`; publication entry point only) | the product's `estimate_capacity` (prefill and decode) on one GPU, TP, EP with DP-attention (plus an `ep8 + dp8` audit deployment for dense models) and CP under each scheme the cache allows, each at its highest legal degree up to 8, each passing the SOL closure (§10); engine-only (`framework_bindings.THEORY`); memoised by spec, config and engine | a spec refusal naming declaration and fix (`analysis_refusal`); an engine gap for a correctly stated construct (`analysis_engine_refusal`; `blocked_by_engine` when every error is one); a refusal whose raise site declares neither (`analysis_refusal_unattributed`) | `backend/inference/analysable.py` |
 
@@ -375,7 +375,10 @@ Two experiments asked whether each guard is necessary.
   complete for every model or fault.
 
 The levers (`HA_ABLATE_GUARDS`) and op stripping (`HA_STRIP_OPS`) remain in the
-code and are inert when unset.
+code and are inert when unset. `HA_STRIP_OPS` and `HA_PENDING_OP_PATCH` are
+also no longer import-time side effects: `backend.inference.validate`
+configures the registry of its process before validation, and a proposal's
+literal `patch.py` metadata is read by parsing, not by executing the module.
 
 ---
 

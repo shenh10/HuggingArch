@@ -15,6 +15,17 @@ adding `name:` back to keep the old identity is the mistake this rules out.
 match:
   model_type: [type1, type2]     # config.model_type values this spec matches
 
+derived_from: <ancestor_spec>     # optional lineage, by spec/file name
+
+dim_symbols:                      # optional rows for dims.yaml to adopt later
+  <SYMBOL>: <dims.yaml row>
+
+view:                             # display facts read from config
+  <VIEW_KEY>: config.<field>
+
+model_inputs:
+  <INPUT_NAME>: { kind: <input kind> }
+
 components:
   attention: <component_name>     # default attention component
   attention_swa: <comp_name>      # (optional) alternate attention for SWA layers
@@ -28,6 +39,20 @@ dims:
 
 model:
   - <model_layer>                 # ordered list of model layers
+
+checkpoint: { root: model }       # optional checkpoint root
+
+blocks:                           # fully-written graphs
+  <BLOCK_NAME>: <block graph>
+
+drafts: [<component_name>]        # generated components visible to this spec
+
+custom_ops: {}                    # atomic novel primitives
+
+quant_context: <quant context>    # required when any weight is quantized
+
+validation_exemptions:            # narrow opt-outs, each with a reason
+  <check>: <reason>
 ```
 
 ### Dimension binding syntax
@@ -138,12 +163,16 @@ are rejected rather than ignored:
 
 | form | required discriminator | form-specific fields |
 |---|---|---|
-| direct op | `op:` | `boundary_role`, `dims` or `dim`, `axis`, `shape`, `weight_axes`, `expert_weight`, `stored_axes`, `tied_weight`, `quant_metadata`, `module`, `inner_modules`, `checkpoint: {path, index: local}` |
-| homogeneous block | `template:` | `params`, optional repeated-stack `streams`, `checkpoint: {prefix, index}` when repeated, `checkpoint: {root}` when not |
+| direct op | `op:` | `boundary_role`, `role`, `dims` or `dim`, `axis`, `shape`, `weight_axes`, `expert_weight`, `stored_axes`, `stored_split`, `stored_without_graph_reader`, `host_offload`, `tied_weight`, `quant_metadata`, `module`, `inner_modules`, `checkpoint: {path, index: local}` |
+| homogeneous block | `template:` | `params`, optional repeated-stack `streams`, `reads_from`, `loop`, `step_loop`, `checkpoint: {prefix, index}` when repeated, `checkpoint: {root}` when not |
 | heterogeneous block | `per_layer:` | repeated-stack `streams`, `checkpoint: {prefix, index}`; `repeat` is required |
-| auxiliary group | `group: true` | non-empty `layers`, `aux_kind`, `checkpoint: {prefix, index}` when it contains an indexed block stack, `checkpoint: {root}` when its tensors hang off another path than the model's |
+| auxiliary group | `group: true` | non-empty `layers`, `aux_kind`, `speculative_mode`, `prompt_slots`, `checkpoint: {prefix, index}` when it contains an indexed block stack, `checkpoint: {root}` when its tensors hang off another path than the model's |
 
-`name`, `in` and `repeat` are shared structural fields.
+`name`, `in`, `repeat` and `call` are shared structural fields. `step_loop`
+declares a dynamic execution loop over one stored template (`steps` may
+resolve to zero); a speculative group says how it runs with
+`speculative_mode: per_token` (one forward per draft token) or
+`speculative_mode: block_parallel` (one forward over the whole verify width).
 
 **Checkpoint addresses.** Every stored tensor's name is composed from the
 spec and must equal a checkpoint header name. The spec's top-level
@@ -164,7 +193,7 @@ or group, and do not put template `params` on a direct op.
 
 Every repeated stack that hands its block's output to its next iteration
 declares that hidden state as its carried stream:
-`streams: { hidden: { carries: true } }`. There is no default: a
+`streams: { hidden: { carries: true, edge_kind: activation } }`. There is no default: a
 stack without it hands nothing on. Declare it where the repeat is — on the
 `template:` / `per_layer:` stack, on a repeated `group:` whose block does not
 repeat itself (the MTP example below), or, under a repeated group around a
@@ -253,7 +282,7 @@ The `model:` entries, one per kind of layer:
 ```yaml
 # Simple op layer
 - { name: embed_tokens, op: embedding, inputs: [input_ids], boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
-- { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true } } }
+- { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true, edge_kind: activation } } }
 - { name: final_norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [layers] }
 - { name: lm_head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], inputs: [final_norm] }
 - { name: lm_head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: embed_tokens, when: config.tie_word_embeddings }, inputs: [final_norm] }
@@ -287,7 +316,7 @@ The `model:` entries, one per kind of layer:
     - { name: vision, template: vision_tower, inputs: [vision.patchify] }
 
 # Homogeneous repeated block (all layers identical)
-- { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true } } }
+- { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true, edge_kind: activation } } }
 
 # Heterogeneous layers — `per_layer`: generators + a type→template map.
 # Each `assign` entry is a GENERATOR that stamps a `type` onto a set of
@@ -297,7 +326,7 @@ The `model:` entries, one per kind of layer:
 - name: layers
   repeat: n_layers
   inputs: [embed_tokens]
-  streams: { hidden: { carries: true } }
+  streams: { hidden: { carries: true, edge_kind: activation } }
   per_layer:
     assign:
       - { type: dense, range: ["0", "n_dense_layers - 1"] }   # contiguous prefix
@@ -310,7 +339,7 @@ The `model:` entries, one per kind of layer:
 - name: layers
   repeat: n_layers
   inputs: [embed_tokens]
-  streams: { hidden: { carries: true } }
+  streams: { hidden: { carries: true, edge_kind: activation } }
   per_layer:
     assign:
       - { type: dense,  range: ["0", "n_dense_layers - 1"] }
@@ -330,7 +359,7 @@ The `model:` entries, one per kind of layer:
   aux_kind: mtp
   in: final_norm
   repeat: n_mtp_layers
-  streams: { hidden: { carries: true } }   # on the group: the block does not repeat itself
+  streams: { hidden: { carries: true, edge_kind: activation } }   # on the group: the block does not repeat itself
   checkpoint: { prefix: mtp.layers, index: local }
   layers:
     - { name: mtp, template: mtp_block, in: final_norm }
@@ -401,7 +430,7 @@ blocks:
       out:                { op: add, in: [prev, mlp], dim: d_model }
     outputs: [out]
 model:
-  - { name: layers, template: my_layer, repeat: n_layers, inputs: [embed_tokens], streams: { hidden: { carries: true } } }
+  - { name: layers, template: my_layer, repeat: n_layers, inputs: [embed_tokens], streams: { hidden: { carries: true, edge_kind: activation } } }
 ```
 Component invocations (`op: mla_attention`, `op: moe_ffn`, etc.) inside the
 block graph are recursively evaluated — DO NOT expand them into raw
@@ -441,10 +470,14 @@ window axis, not the feature dim).
 ### Cross-iteration state (`streams:`)
 
 Every value that flows across layers is a stream, declared on the stack.
+Every stream also declares `edge_kind` — what the edge carries, from the
+same closed vocabulary as op edges ({edge_kinds}). A component's
+`read_kinds` / `stream_out_kinds` state the
+same contract at its boundary and must agree with the stack.
 How it attaches decides what else is written:
 
 - **At the block boundary** — the hidden state the stack hands from one
-  iteration to the next: `hidden: { carries: true }` (see
+  iteration to the next: `hidden: { carries: true, edge_kind: activation }` (see
   "Model layer types"). A component never names it: it arrives on the
   block's first formal and leaves as the block's output. A component the
   stack binds naming it in `reads:` / `stream_out:` is refused, and so is
@@ -469,6 +502,7 @@ carried one:
 ```yaml
 streams:
   aux_state:
+    edge_kind: activation
     src: "MyModel.forward threads `aux_state` across layers"
     shape: [B, s_query, d_stream]    # optional
 ```
@@ -476,11 +510,13 @@ streams:
 | field | meaning |
 |---|---|
 | (key) | stream name; a component `reads` / `in:` this string |
+| `edge_kind` | required edge contract, from the closed vocabulary {edge_kinds} |
 | `src` | forward-source anchor (same truthfulness treatment as an op `source_anchor`) |
 | `shape` | optional publish-gate: dim expressions compared to the `stream_out` node's evaluated shape (B=1, S=4096; per-variant via `per_layer.assign[].dims`) |
 
-The producing component declares `stream_out: {<name>: <node>}`. The
-consuming component declares `reads: [<name>]`, which makes the name
+The producing component declares `stream_out: {<name>: <node>}` and
+`stream_out_kinds: {<name>: <kind>}`. The consuming component declares
+`reads: [<name>]` and `read_kinds: {<name>: <kind>}`, which makes the name
 legal in any node's `in:`. Producer and consumer may be the same
 component or different per-layer variants.
 Eval binds a reader to the producer tensor — the output of the node that
@@ -582,8 +618,9 @@ model:
     repeat: n_layers
     inputs: [embed_tokens]
     streams:
-      hidden: { carries: true }
+      hidden: { carries: true, edge_kind: activation }
       aux_state:
+        edge_kind: activation
         src: "MyModel.forward threads `aux_state` across layers"
     per_layer:
       assign:
@@ -620,14 +657,15 @@ model:
     template: encoder_block      # stream_out + cache.entries
     inputs: [embed_tokens]
     streams:
-      hidden: { carries: true }
+      hidden: { carries: true, edge_kind: activation }
       kv:
+        edge_kind: cache
         src: "Model.forward: encoder writes KV; decoder reads it"
   - name: decoder
     repeat: n_decoder_layers
     template: decoder_block      # reads: [kv]
     inputs: [encoder]
-    streams: { hidden: { carries: true } }
+    streams: { hidden: { carries: true, edge_kind: activation } }
 ```
 
 ### Appended streams: values a stack hands on after chosen iterations
@@ -653,9 +691,10 @@ model:
         repeat: n_vis_layers
         inputs: [visual.pos_add]
         streams:
-          hidden: { carries: true }
+          hidden: { carries: true, edge_kind: activation }
           deepstack: { from: hidden, after: config.vision_config.deepstack_visual_indexes,
-                       index: block, src: "if layer_num in self.deepstack_visual_indexes:" }
+                       index: block, edge_kind: activation,
+                       src: "if layer_num in self.deepstack_visual_indexes:" }
       # Reads `deepstack` at its block boundary: iteration j binds element j.
       - name: visual.deepstack_merger_list
         template: qwen3_vl_deepstack_merger
@@ -664,7 +703,7 @@ model:
         inputs: [deepstack]
         streams:
           deepstack_feat: { from: out, after: every, index: block,
-                            src: "deepstack_feature_lists.append(deepstack_feature)" }
+                            edge_kind: activation, src: "deepstack_feature_lists.append(deepstack_feature)" }
       # ... final merger ...
   - { name: language_model.embed_merge, op: scatter_rows_replace,
       inputs: [language_model.embed_tokens, visual.merger.linear_fc2] }
@@ -674,8 +713,8 @@ model:
     repeat: n_layers
     inputs: [language_model.embed_merge]
     streams:
-      hidden: { carries: true }
-      deepstack_feat: { read: each }
+      hidden: { carries: true, edge_kind: activation }
+      deepstack_feat: { read: each, edge_kind: activation }
     per_layer:
       assign:
         - { type: ds, range: ["0", "n_deepstack - 1"] }
@@ -734,24 +773,25 @@ EAGLE-3 head reading the backbone's auxiliary hidden states (layers
 is the whole layer boundary, residual added):
 
 ```yaml
-      - name: vision_tower.blocks
-        ...
-        streams:
-          hidden: { carries: true }
-          # `config.<path>` names a list, or an int `vision_feature_layer: -2` (one element, read as is).
-          feature: { from: hidden, after: config.vision_feature_layer, index: hidden_states,
-                     order: declared, slice: { axis: 1, start: 1 },
-                     src: "hs_pool = [image_outputs.hidden_states[layer_idx] for layer_idx in vision_feature_layer]" }
-  - { name: multi_modal_projector.linear_1, op: linear, inputs: [feature], axis: -1,
-      dims: { in: "n_feature_layers * d_vis_model", out: d_model } }
+- name: vision_tower.blocks
+  # ... graph omitted ...
+  streams:
+    hidden: { carries: true, edge_kind: activation }
+    # `config.<path>` names a list, or an int `vision_feature_layer: -2` (one element, read as is).
+    feature: { from: hidden, after: config.vision_feature_layer, index: hidden_states,
+               order: declared, slice: { axis: 1, start: 1 }, edge_kind: activation,
+               src: "hs_pool = [image_outputs.hidden_states[layer_idx] for layer_idx in vision_feature_layer]" }
+- { name: multi_modal_projector.linear_1, op: linear, inputs: [feature], axis: -1,
+    dims: { in: "n_feature_layers * d_vis_model", out: d_model } }
 
-  - name: layers
-    streams:
-      hidden: { carries: true }
-      aux: { from: hidden, after: [2, "n_layers // 2", "n_layers - 3"], index: hidden_states,
-             src: "aux_hidden_states.append(hidden_states + residual)" }
-  - name: eagle ...           # group, aux_kind: speculative
-      streams: { hidden: { carries: true }, aux: { read: concat, axis: -1 } }
+- name: layers
+  streams:
+    hidden: { carries: true, edge_kind: activation }
+    aux: { from: hidden, after: [2, "n_layers // 2", "n_layers - 3"], index: hidden_states,
+           edge_kind: activation, src: "aux_hidden_states.append(hidden_states + residual)" }
+- name: eagle                # group, aux_kind: speculative
+  streams: { hidden: { carries: true, edge_kind: activation },
+             aux: { read: concat, axis: -1, edge_kind: activation } }
 ```
 
 Kimi-K3's AttnRes (`modeling_kimi_linear.py`): the entry of layers 0, K,
@@ -762,10 +802,11 @@ Kimi-K3's AttnRes (`modeling_kimi_linear.py`): the entry of layers 0, K,
     repeat: n_layers
     inputs: [language_model.model.embed_merge]
     streams:
-      hidden: { carries: true }
+      hidden: { carries: true, edge_kind: activation }
       block_residual: { from: hidden, before: { every: Kar }, read: all,
-                        src: "block_residual = torch.cat(" }
-    per_layer: ...   # layer 0 (empty history, `stack_init`), layers K, 2K, … (`stack_append`), the rest
+                        edge_kind: activation, src: "block_residual = torch.cat(" }
+    # layer 0 (empty history, `stack_init`), layers K, 2K, … (`stack_append`), the rest
+    per_layer: { ... }
   - { name: language_model.model.output_attn_res, op: attn_res_combine,
       inputs: [language_model.model.layers, block_residual,
                language_model.model.output_attn_res_norm, language_model.model.output_attn_res_proj] }
@@ -1003,7 +1044,7 @@ the option and citing the source:
 ```yaml
 embed:
   op: hash_embedding
-  ...
+  # ... input and dims omitted ...
   host_offload: >-
     vLLM EngramConfig.cpu_offload, on by default (VLLM_PLE_CPU_OFFLOAD=1)
     (vllm/config/engram.py:26-47)
@@ -1115,6 +1156,18 @@ lengths in another order); omit it when the checkpoint matches the op. Only a
 single-tensor weight saved unquantized may declare it — a bias sibling or a
 quantized format is refused.
 
+A checkpoint may also cut one logical weight axis into consecutive shards.
+Declare that with `stored_split`: `axis` is the position in the op's weight
+shape, `parts` is the number of stored tensors, and `segment` is the shard's
+name suffix with `{i}` exactly once.
+
+```yaml
+embed:
+  op: hash_embedding
+  # ... input and dims omitted ...
+  stored_split: { axis: 0, parts: n_gram_shards, segment: "shard_{i}" }
+```
+
 Do NOT author process-group degrees, collectives, activation layouts, pending
 reductions, routed load, or attention execution plans in a spec. If a required
 dim symbol has no suitable `kind`/`shardable_by` entry in `dims.yaml`, or a new
@@ -1192,7 +1245,9 @@ custom_ops:
     couples_on: [d_head]
     axis_use: { d_head: { category: contract, param: sum } }
     shape_kind: contract                       # (...,s_query,d_head) x (...,d_head,s_kv)
-    input_roles: [q, k]                        # what each operand IS to the op, in signature order
+    input_roles: [q, select]                   # what each operand IS to the op, in signature order
+    input_usages: [value, value]               # whether each operand is a value or shape metadata
+    input_kinds: [activation, mask]            # what each operand carries (defaults to activation)
     formula: "scores = contract(q, kt) with a top-k mask"
     description: "Sparse score over the selected keys only; no primitive contracts against a gathered key set."
 
@@ -1218,6 +1273,13 @@ custom_ops:
 # Any node that uses the custom op by name:
 merge: { op: qwen35_spatial_merge, in: x, dims: { d_vis_model: d_vis_model, n_spatial_merge: n_spatial_merge, Out: "n_spatial_merge * n_spatial_merge * d_vis_model" } }
 ```
+
+The complete `custom_ops` entry key set is `flops`, `params`, `signature`,
+`formula`, `description`, `shape_kind`, `out_key`, `axis_locked`,
+`secondary_outputs`, `secondary_output_kinds`, `carries_recurrent_state`,
+`input_roles`, `input_usages`, `input_kinds`, `output_kind`,
+`preserves_input_kind`, `preserving_sources`, `couples_on`,
+`weight_tensor_suffix`, `weight_shape`, `axis_use`, and `input_rank_is_exact`.
 
 Rules for custom_ops:
 - Keep names distinct from built-in ops (`linear`, `rmsnorm`, `slice`, ...).
@@ -1284,6 +1346,30 @@ Rules for custom_ops:
   (the fusion matcher telling Q's rope from K's, the structure view) find
   which operand a node computes from it. Omit it for ops that are no such
   core. No duplicates; at most one role per signature operand.
+- `input_usages` (optional) says whether each operand is the tensor the op
+  computes on (`value`) or metadata about that tensor (`shape`), aligned with
+  `signature` order, from the closed vocabulary {input_usages}. Omitted
+  positions and the whole field mean `value`. Declare `shape` only for a
+  metadata operand, not to make an op an anchor or to change its edge kind.
+- `input_kinds` (optional) says what each operand carries, aligned with
+  `signature` order, from the closed vocabulary {edge_kinds}. Omitted
+  positions and the whole field mean `activation`; declare `tokens` for an
+  id tensor or `mask` for a selection. `output_kind` uses the same
+  vocabulary and defaults to `activation`. A view that keeps the edge concept
+  of its source must set `preserves_input_kind: true`, omit `output_kind`,
+  and name that source with `preserving_sources` (exactly one signature
+  position). The source must be a value operand, not `shape` metadata and not
+  a `select` role. An attention-like op may instead name one or more
+  preserving sources without `preserves_input_kind`; only those positions may
+  read either live `activation` rows or `cache`-resident rows. Roles, usage,
+  and KV flags never infer or broaden that compatibility.
+- `secondary_output_kinds` states what each secondary port carries. Its keys
+  must be exactly the `secondary_outputs` keys, and every value is one of
+  {edge_kinds}. The contract is not optional once a secondary port exists:
+  the loader refuses a port with no kind rather than guessing `activation`.
+- `input_rank_is_exact: true` says `signature:` states exact operand ranks and
+  shared-axis identities rather than an illustrative template. It cannot be
+  combined with `shape_kind: broadcast` or an empty operand template.
 - Unknown keys are rejected. A behavior with no field here (sharding modes,
   KV positions per query, view-op / comm-op status, dtype overrides) is not
   authorable in a spec — register the op in `ops.py` instead, where it can
@@ -1305,9 +1391,10 @@ and ensure the following fields. Schema and loader errors reject malformed
 graphs; role and description omissions are structural warnings.
 
 The loader's complete authored block/component key set is `attn_variant`,
-`cache`, `custom_ops`, `decode_variant`, `description`,
-`graph`, `inputs`, `outputs`, `params`, `reads`, `role`, `secondary_outputs`,
-`stream_out` and `variant_phases`.
+`cache`, `custom_ops`, `decode_variant`, `description`, `graph`, `inputs`,
+`input_kinds`, `outputs`, `params`, `reads`, `read_kinds`, `role`,
+`runtime_dims`, `secondary_output_kinds`, `secondary_outputs`,
+`stream_out`, `stream_out_kinds` and `variant_phases`.
 `decode_variant` names the component used at decode when that graph is not
 the prefill graph (MLA absorbed; a prefill-only window view);
 `variant_phases: [prefill, decode]` beside it says prefill runs that form too
@@ -1320,14 +1407,38 @@ authored could only agree or drift. The retired `kv_cached`, `kv_cache_dtype`,
 are also explicit load errors. On a graph node, the retired checkpoint-naming
 spellings `rename`, `hf`, `hf_inner`, and `primary` are load errors too —
 use `module` / `inner_modules`; a one-node adapter is detected from the graph.
+`runtime_dims` names only activation axes a caller may rebind at a template
+call; it may not name stored geometry, copy counts, expert banks, or cache
+state.
 
 ```yaml
 role: attention                      # a registered role (table under "Roles on architecture-bearing components")
 description: "One-line structural description"
 # `inputs: [x]` is the default; it may be written explicitly.
+input_kinds: [activation]            # one kind per formal, in `inputs:` order
 graph: { ... }                       # node DAG (op + dims + inputs)
 outputs: [<node_name>]               # the node whose value it hands its caller
 ```
+
+`input_kinds` uses the closed vocabulary {edge_kinds}, aligned with `inputs`.
+A component that writes `inputs:` must state every formal's kind: the
+loader refuses an unstated formal instead of leaving the caller→formal edge
+unchecked. For example a component that receives token ids writes
+`inputs: [x, ids]` and `input_kinds: [activation, tokens]`. The one
+exemption is a formal a preserving output chain traces back to (the
+caller's edge kind is the answer, not the component's); a formal with any
+other use — a value read, a fixed-kind secondary port, or a stream —
+must say its kind. The unwritten default formal `x` is not an exemption
+either: it must also declare `input_kinds` unless a preserving output
+chain makes the formal polymorphic. Callers are checked against the
+stated formal kinds, and the component's primary output kind is read from
+its first output root.
+
+`secondary_output_kinds` uses the same closed vocabulary. Its keys must be
+exactly the `secondary_outputs` keys, and every secondary port must state its
+kind; the loader refuses an unstated port instead of treating it as an
+activation. BlockGraph, the model spine, and the spec IR all read this one
+contract.
 
 **A direct weight-bearing attention component MUST declare
 `cache: {family: ...}`.** `family` is one of the families registered in
@@ -1343,8 +1454,8 @@ role: attention
 cache:
   family: GQA                        # KV-cache class — a STORAGE fact
   entries:                           # stored graph nodes appended per token
-    - { node: k_rope, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { node: k_rope, kind: kv, edge_kind: cache }
+    - { node: v_split_heads, kind: kv, edge_kind: cache }
 # attn_variant IS the attention label shown to users (the family alone is only
 # KV-cache STORAGE accounting). Set it WHENEVER the compute flavor differs from
 # the coarse cache family — omitting it MISLABELS the model. Use the mechanism's
@@ -1365,6 +1476,9 @@ declared, because no node outputs it).
 
 Every entry declares `kind:`, what the slot holds (`cache_families.yaml`
 `slot_kinds:`; the loader rejects any other):
+`edge_kind` is required and follows the storage law: `cache` for a `node:`
+entry, `state` for a `state:` entry. Reads and writes of that entry carry
+that one edge kind.
 
 {cache_slot_kinds_table}
 

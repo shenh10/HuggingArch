@@ -111,6 +111,7 @@ blocks:
   # the checkpoint names the trailing norm `final_layernorm` and the decoder's
   # second norm `pre_mlp_layernorm`.
   mimo_v2_5_mtp_decoder:
+    input_kinds: [activation]
     graph:
       layer: { op: pre_norm, in: x, module: null,
                params: { attn: swa_partial_rope_sink_fused_qkv_vscale_attention, ffn: swiglu_ffn },
@@ -118,6 +119,7 @@ blocks:
     outputs: [layer]
   mimo_v2_5_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: mtp_block_shared_head, in: [x, inputs_embeds], module: null,
                params: { inner: mimo_v2_5_mtp_decoder },
@@ -136,6 +138,7 @@ blocks:
   # Qwen2Attention: q/k/v biased, o_proj not; full RoPE; encoder, no cache.
   mimo_v2_5_audio_attention:
     description: "Biased-QKV MHA + full RoPE, bidirectional attention within fixed groups of group_size (= 4) frames (encoder, no cache)."
+    input_kinds: [activation]
     graph:
       q_proj:          { op: linear, in: x, dims: { in: d_audio_model, out: "n_audio_heads * d_audio_head", bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k_proj:          { op: linear, in: x, dims: { in: d_audio_model, out: "n_audio_heads * d_audio_head", bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -153,6 +156,7 @@ blocks:
     outputs: [o_proj]
 
   mimo_v2_5_audio_block:
+    input_kinds: [activation]
     graph:
       input_layernorm:          { op: rmsnorm, in: x, dim: d_audio_model, weight_axes: [{ replicated: true }] }
       self_attn:                { op: mimo_v2_5_audio_attention, in: input_layernorm }
@@ -217,7 +221,7 @@ model:
         inputs: [visual.patch_embed.proj]
         repeat: n_vis_layers
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
         per_layer:
           assign:
             - { type: full, from: config.vision_config.fullatt_block_indexes }
@@ -283,7 +287,7 @@ model:
     inputs: [audio_splice]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Layers with moe_layer_freq == 0 (layer 0): full GQA + dense SwiGLU FFN (no sink)
@@ -317,7 +321,7 @@ model:
       - name: layers
         repeat: n_mtp_layers
         inputs: [norm, embed_tokens]
-        streams: { hidden: { carries: true } }
+        streams: { hidden: { edge_kind: activation, carries: true } }
         per_layer:
           assign:
             - { type: mtp, rest: true }

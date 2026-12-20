@@ -20,6 +20,7 @@
 
 role: router
 description: "LongCat-Flash router: classifier → softmax → bias-shifted top-k → gather → optional renormalization → scale."
+input_kinds: [activation]
 graph:
   classifier:                { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # LongcatFlashTopkRouter.forward: `scores = router_logits.softmax(dim=-1)`.

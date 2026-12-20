@@ -48,6 +48,7 @@ role: block
 description: "Pre-norm decoder block (input_layernorm / self_attn / post_attention_layernorm / mlp) wrapped in manifold-constrained Hyper-Connections: hc_pre sinkhorn-collapses n_hidden_copies streams into one, the sublayer runs on it, hc_post re-spreads and mixes back."
 
 inputs: [x]   # x: [B, s_ctx, n_hidden_copies, d_model] — the widened HC stream
+input_kinds: [activation]
 params:
   attn: { kind: component }
   ffn:  { kind: component }

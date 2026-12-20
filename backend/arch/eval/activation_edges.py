@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Dict, FrozenSet, List, Optional, Tuple
 
+from .activation_surface import ActivationProgramSurface
 from .layer import Rewrite
 
 
@@ -21,7 +22,8 @@ def tensor_id(uid, port: str):
     return uid if not port or port == "out" else f"{uid}#port={port}"
 
 
-def iteration_classes(program, rewrite: Rewrite, uid: int
+def iteration_classes(program: ActivationProgramSurface, rewrite: Rewrite,
+                      uid: int
                       ) -> Tuple[FrozenSet[Optional[int]], ...]:
     """The iteration classes leaf `uid` runs in (`Rewrite.iteration_classes`
     of its block, at the iterations it runs at); one for a model-level
@@ -34,7 +36,8 @@ def iteration_classes(program, rewrite: Rewrite, uid: int
                  if c & its)
 
 
-def leaf_input_ids(program, rewrite: Optional[Rewrite] = None, *,
+def leaf_input_ids(program: ActivationProgramSurface,
+                   rewrite: Optional[Rewrite] = None, *,
                    edges=None
                    ) -> Dict[int, Dict[FrozenSet[Optional[int]], List]]:
     """Per leaf uid the step runs, per iteration class it runs in → its

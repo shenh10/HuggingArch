@@ -7,6 +7,7 @@
 role: block
 description: "Qwen3.5-MoE / Qwen3-VL ViT encoder layer: pre-norm with biased fused QKV, 2-D vision RoPE on Q/K, output projection, tanh-GELU MLP."
 
+input_kinds: [activation]
 graph:
   norm1:              { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   attn.qkv:           { op: linear, in: norm1, dims: { in: d_vis_model, out: "3 * d_vis_model", bias: "1" }, weight_axes: [{ segments: [{ segment: q, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: k, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: v, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }] }, { replicated: true }] }

@@ -201,6 +201,28 @@ def test_conflicting_declarations_racing_install_one():
     assert len(kinds) == 1
 
 
+def test_a_local_context_sees_only_its_own_layer():
+    first = dims.declare_local("first", ROWS)
+    second = dims.declare_local("second", {
+        "n_context_probe": dict(ROWS["d_test_width"]),
+    })
+    try:
+        with dims.local_symbols_context(
+                {"n_context_isolated": dict(ROWS["d_test_width"])},
+                owner="consumer") as table:
+            assert "n_test_rows" not in table
+            assert "n_context_probe" not in table
+            assert "n_context_isolated" in table
+            assert dims.get("n_context_isolated") is not None
+            assert dims.get("n_test_rows") is None
+        assert dims.get("n_test_rows") is not None
+        assert dims.get("n_context_probe") is not None
+        assert dims.get("n_context_isolated") is None
+    finally:
+        dims.withdraw_local(first)
+        dims.withdraw_local(second)
+
+
 # -- through the loader -------------------------------------------------------
 
 def test_a_declared_symbol_shards_as_its_row_says(tmp_path):

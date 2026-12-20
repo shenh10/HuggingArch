@@ -20,6 +20,7 @@
 # Required dims: d_model, d_ffn_expert, d_ffn_shared, n_experts, n_experts_active.
 role: ffn_moe
 description: "MoE: noaux_tc router + non-gated relu2 expert bank (hidden space) + wide non-gated relu2 shared expert. NemotronH non-latent variant."
+input_kinds: [activation]
 graph:
   # Routing pipeline. The router's `linear` has module: null so it produces
   # `mixer.gate.weight` directly (not `mixer.gate.gate.weight`).

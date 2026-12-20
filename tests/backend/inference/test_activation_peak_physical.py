@@ -90,6 +90,7 @@ def test_peak_leaf_uids_match_the_serving_rewrite(model_id: str, seq_len: int):
     pre_shapes = _on_program(
         physical_kernel_shapes(analysis),
         serving.pre_program, serving.materialized.shapes,
+        serving.pre_rewrite,
     )
     if serving.casts:
         # Mirrors build_serving_layers (serving.py): a grafted cast is a
@@ -101,15 +102,18 @@ def test_peak_leaf_uids_match_the_serving_rewrite(model_id: str, seq_len: int):
             full_shapes=_on_program(
                 analysis.shapes,
                 serving.pre_program, serving.materialized.shapes,
+                serving.pre_rewrite,
             ),
             instances=_on_program(
                 analysis.recount(
                     analysis.instances, analysis.layer_multiplicity()),
                 serving.pre_program, serving.materialized.instances,
+                serving.pre_rewrite,
             ),
         )
         pre_shapes = _on_program(
             pre_shapes, serving.pre_program, cast_layers.local_shapes,
+            serving.pre_rewrite,
         )
     cached = (
         cache_mod.cached_node_uids(analysis.program)
@@ -155,6 +159,7 @@ def test_fused_leaf_inputs_do_not_reference_deleted_sids():
     pre_shapes = _on_program(
         physical_kernel_shapes(analysis),
         serving.pre_program, serving.materialized.shapes,
+        serving.pre_rewrite,
     )
     cached = (
         cache_mod.cached_node_uids(analysis.program)
@@ -333,6 +338,7 @@ def test_published_fusion_bytes_are_conserved():
     pre_shapes = _on_program(
         physical_kernel_shapes(analysis),
         serving.pre_program, serving.materialized.shapes,
+        serving.pre_rewrite,
     )
     cached = (
         cache_mod.cached_node_uids(analysis.program)

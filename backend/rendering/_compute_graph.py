@@ -15,7 +15,7 @@ the same `NodeBuilder` the Inspector uses.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Tuple
 
 from backend.arch.ops import is_out_in_matrix, is_side_buffer
 from backend.arch.eval.dim import as_extent, expr_of
@@ -27,7 +27,8 @@ from backend.inference.fusion_plans import FUSION_SCHEMES
 
 from ._consts import STYLE_BY_OP, STYLE_BY_ROLE
 from ._node_build import NodeBuilder, strip_transport_keys
-from . import _operands
+from .projection import validate_serving_graph as _validate_serving_graph
+from .. import operands as _operands
 from ._shapes import _fmt_shape, _fmt_shape_factored, build_edges, dim_glossary
 
 
@@ -142,51 +143,76 @@ def _absorb_view_ops(siblings: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         # The producer the host now reads THROUGH a view it absorbed takes
         # over the slot that view fed: the kernel reads it as its query
         # whether or not a reshape sits in between. The one that does is
-        # the operand carrying the TENSOR the view re-indexes — a view that
+        # the operand carrying the VALUE the view re-indexes — a view that
         # also reads metadata about it (`unpad`'s second operand says which
-        # of the padded rows are real) declares that operand's kind, and
-        # metadata plays no part in the host's signature. A view whose
-        # declaration leaves which is which unsaid (several tensors in, no
-        # kinds) hands the slot to none of them rather than guessing.
+        # of the padded rows are real) declares that operand `shape`-only,
+        # and metadata plays no part in the host's signature. A view whose
+        # declaration leaves which is which unsaid (several value operands)
+        # hands the slot to none of them rather than guessing.
         operands: List[Dict[str, Any]] = []
-        seen_producers: set = set()
 
-        def _add(operand: Dict[str, Any], slot: Optional[Dict[str, Any]],
-                 into: List[Dict[str, Any]] = operands,
-                 seen: set = seen_producers) -> None:
-            key = (operand["producer"], _operands.port_of(operand))
-            if key in seen:
-                return
-            seen.add(key)
-            merged = dict(operand)
-            if slot is not None:
-                # What it plays and where it sits are the HOST's signature
-                # now: the slot's, or — for an operand that takes over no
-                # slot — nothing.
-                merged.pop("role", None)
-                merged.pop("position", None)
-                merged.update({k: v for k, v in slot.items()
-                               if k in ("role", "position")})
-            into.append(merged)
+        # One host slot can pass through a CHAIN of absorbed views before it
+        # reaches the external operand. Record the slot against that operand
+        # — the view that owns it and its occurrence in that view — so two
+        # paths to the same producer stamp their own host slots, not every
+        # slot on every path.
+        slots_for_carrier: Dict[Tuple[str, int], List[Dict[str, Any]]] = {}
 
-        slot_through: Dict[str, Dict[str, Any]] = {}
+        def propagate_slot(view_id: str, slot: Dict[str, Any],
+                           seen: set) -> Tuple[str, int] | None:
+            value_operands = [
+                (index, operand)
+                for index, operand in enumerate(_operands.of(by_id[view_id]))
+                if _operands.reads_tensor(operand)
+            ]
+            if len(value_operands) != 1:
+                return None
+            carrier_index, carrier = value_operands[0]
+            producer = carrier["producer"]
+            if producer in absorbed:
+                if producer not in seen:
+                    return propagate_slot(producer, slot, seen | {producer})
+                return None
+            return view_id, carrier_index
+
+        slots_for_view: Dict[str, List[Dict[str, Any]]] = {}
         for operand in _operands.of(host):
             producer = operand["producer"]
             if producer in absorbed:
-                slot_through.setdefault(producer, operand)
+                slots_for_view.setdefault(producer, []).append(operand)
             else:
-                _add(operand, None)
+                operands.append(dict(operand))
+        for view_id, slots in slots_for_view.items():
+            for slot in slots:
+                carrier = propagate_slot(view_id, slot, {view_id})
+                if carrier is not None:
+                    slots_for_carrier.setdefault(carrier, []).append(slot)
+
         for v in views:
-            external = [operand for operand in _operands.of(v)
-                        if operand["producer"] not in absorbed]
-            carriers = [(operand["producer"], _operands.port_of(operand))
-                        for operand in external
-                        if _operands.reads_tensor(operand)]
-            slot = slot_through.get(v["id"])
-            for operand in external:
-                key = (operand["producer"], _operands.port_of(operand))
-                takes = slot if (slot is not None and carriers == [key]) else {}
-                _add(operand, takes)
+            for operand_index, operand in enumerate(_operands.of(v)):
+                if operand["producer"] in absorbed:
+                    continue
+                slots = slots_for_carrier.get((v["id"], operand_index))
+                if not slots:
+                    # No host slot took this operand over. It may still carry
+                    # the view's edge kind / shape-only usage, but the host
+                    # declares no role or signature position for it.
+                    merged = dict(operand)
+                    merged.pop("role", None)
+                    merged.pop("position", None)
+                    operands.append(merged)
+                    continue
+                # A slot is the HOST's declared answer. Role, position, edge
+                # kind and usage therefore win over the view's answers; the
+                # producer and port are the external tensor's, and stay.
+                for slot in slots:
+                    merged = dict(operand)
+                    for field in ("role", "position", "kind", "usage"):
+                        if field in slot:
+                            merged[field] = slot[field]
+                        else:
+                            merged.pop(field, None)
+                    operands.append(merged)
         _operands.set_(host, operands)
         host["children"] = views + (host.get("children") or [])
         host["expandable"] = True
@@ -263,16 +289,6 @@ def _build_shape_index(program, shapes, full_shapes, name_to_value=None):
                 )
                 for port, row in shape.ports.items() if row
             }
-            full_ports = full.ports if full is not None else {}
-            different = {
-                port: _fmt_shape_factored(
-                    dims(full_ports[port]), axes(row), name_to_value
-                )
-                for port, row in shape.ports.items()
-                if port in full_ports and dims(full_ports[port]) != dims(row)
-            }
-            if different:
-                entry["tensor_outs_full"] = different
         if entry:
             idx[uid] = entry
     return idx
@@ -318,7 +334,11 @@ def _stamp_read_ports(nodes: List[Dict[str, Any]], shapes, full_shapes,
         for d in ds:
             uid = d.get("uid")
             if uid is not None:
-                for index, producer in enumerate(_operands.producers(d)):
+                for operand in _operands.of(d):
+                    producer = operand["producer"]
+                    index = operand.get("position")
+                    if index is None:
+                        continue
                     if producer in wanted and producer not in found:
                         shaped = port(uid, index)
                         if shaped:
@@ -332,7 +352,11 @@ def _stamp_read_ports(nodes: List[Dict[str, Any]], shapes, full_shapes,
             continue
         formals = {c["formal"]: c["id"] for c in d.get("children") or ()
                    if "formal" in c}
-        for index, producer in enumerate(_operands.producers(d)):
+        for operand in _operands.of(d):
+            producer = operand["producer"]
+            index = operand.get("position")
+            if index is None:
+                continue
             inner = formals.get(index)
             if producer in wanted and producer not in found and inner in found:
                 found[producer] = found[inner]
@@ -516,15 +540,6 @@ def serialize_post_tree(post_tree, resolved_spec, *,
         # `<anchor>.<port>`. Mirrors the parallel case above.
         for absorbed_sid, port_name in match.get("absorbed_output_ports", ()):
             absorbed_to_port[absorbed_sid] = (_anchor(match), port_name)
-        # A member's SECONDARY output the launch publishes: keyed by the
-        # member and the origin port a pre-fusion ref names (`split.post`),
-        # so two tensors of one member reach two different ports.
-        for absorbed_sid, origin_port, port_name in match.get(
-                "absorbed_secondary_ports", ()):
-            absorbed_to_port[(absorbed_sid, origin_port)] = (
-                _anchor(match), port_name)
-    absorbed_sids = {key[0] if isinstance(key, tuple) else key
-                     for key in absorbed_to_port}
 
     # Per-template pre-fusion node index: {aggregation_id: pre SpecIRNode}.
     # Built per block for scope locality (each block's _expand_fused only
@@ -744,17 +759,8 @@ def serialize_post_tree(post_tree, resolved_spec, *,
                     rewritten.append({**operand,
                                       "producer": f"{sid}/{producer}"})
                     continue
-                if producer in absorbed_sids:
-                    # A member can publish more than one tensor: the
-                    # operand's own port says which origin output it reads,
-                    # and the fusion's absorbed-port map is keyed by that
-                    # pair. Producers never carry a port suffix, so this is
-                    # the whole parse.
-                    origin_port = operand.get("port") or ""
-                    key = ((producer, origin_port)
-                           if (producer, origin_port) in absorbed_to_port
-                           else producer)
-                    anchor_sid, anchor_port = absorbed_to_port[key]
+                if producer in absorbed_to_port:
+                    anchor_sid, anchor_port = absorbed_to_port[producer]
                     rewritten.append({**operand, "producer": anchor_sid,
                                       **({"port": anchor_port} if anchor_port
                                          else {})})
@@ -1001,10 +1007,14 @@ def serialize_post_tree(post_tree, resolved_spec, *,
     # What the model receives from outside its graph (`model_inputs:`): one
     # boundary input each, read by name like any stage. Not an IR node — its
     # tensor is the one its readers' input ports carry (`_stamp_read_ports`).
-    nodes.extend({"id": name, "op": "input", "label": name,
-                  "style": "io", _operands.KEY: [],
-                  "_model_input": True}
-                 for name in program.walked_inputs)
+    nodes.extend(
+        {**({"output_kind": input_spec.edge_kind}
+            if (input_spec := resolved_spec.spec.model_inputs.get(name)) is not None
+            and input_spec.edge_kind != "activation" else {}),
+         "id": name, "op": "input", "label": name,
+         "style": "io", _operands.KEY: [],
+         "_model_input": True}
+        for name in program.walked_inputs)
     # What an encoder hands the language model (`Program.handoffs`): the
     # encoder runs in its own encode walk, so the step receives the tensor
     # at the boundary, as it receives a model input.
@@ -1176,15 +1186,21 @@ def serialize_post_tree(post_tree, resolved_spec, *,
                 # what it plays to this one: a part the declaration named
                 # for a slot (`_node_build` stamped it) rides along, keyed
                 # by that slot and not by where it lands in this list.
-                declared = {op["position"]: (op.get("role"), op.get("kind"))
-                            for op in _operands.of(d)} if attached else {}
+                declared = {
+                    op["position"]: (op.get("role"), op.get("kind"),
+                                     op.get("usage"))
+                    for op in _operands.of(d) if "position" in op
+                } if attached else {}
                 _operands.set_(d, [
-                    _operands.make(ref,
-                                   role=(declared.get(position)
-                                         or (None, None))[0],
-                                   kind=(declared.get(position)
-                                         or (None, None))[1],
-                                   position=position)
+                    _operands.make(
+                        ref,
+                        role=(declared.get(position)
+                              or (None, None, None))[0],
+                        kind=(declared.get(position)
+                              or (None, None, None))[1],
+                        usage=(declared.get(position)
+                               or (None, None, None))[2],
+                        position=position)
                     for position, ref in enumerate(spine)])
                 backbone.append(node.display_path)
             nodes.append(d)
@@ -1353,7 +1369,7 @@ def serialize_post_tree(post_tree, resolved_spec, *,
     edges = build_edges(nodes)
     strip_transport_keys(nodes)
 
-    return {"nodes": nodes, "edges": edges}
+    return _validate_serving_graph({"nodes": nodes, "edges": edges})
 
 
 def slice_pipeline_fragment(graph: Dict[str, Any], stage: Any

@@ -17,6 +17,7 @@ by domain/fact gates and code review.
 """
 from __future__ import annotations
 
+import ast
 import sys
 import textwrap
 from pathlib import Path
@@ -72,6 +73,39 @@ def test_every_name_list_exemption_declares_a_reason() -> None:
         "NAME_LIST_EXEMPT entries must declare a non-empty owner/gate reason: "
         f"{missing_reason}"
     )
+
+
+def test_every_name_list_exemption_targets_a_scanned_site() -> None:
+    """An exemption that points nowhere cannot silence a future site."""
+    offenders: list[str] = []
+    for relative, name in sb.NAME_LIST_EXEMPT:
+        if not relative.startswith(("backend/", "kernel_bench/")):
+            offenders.append(f"{relative}:{name} is outside the scanner scope")
+        if not sb._UPPER.match(name):
+            offenders.append(f"{relative}:{name} is not an UPPER_SNAKE target")
+        path = sb.REPO / relative
+        if not path.exists():
+            offenders.append(f"{relative}:{name} has no source file")
+            continue
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        assignments = {
+            target.id: statement.value
+            for statement in tree.body
+            if isinstance(statement, (ast.Assign, ast.AnnAssign))
+            for target in (
+                statement.targets
+                if isinstance(statement, ast.Assign)
+                else [statement.target]
+            )
+            if isinstance(target, ast.Name)
+        }
+        if name not in assignments:
+            offenders.append(f"{relative}:{name} is not a module assignment")
+        elif not sb._is_str_container(assignments[name]):
+            offenders.append(
+                f"{relative}:{name} is not a scanner-recognized string container"
+            )
+    assert not offenders, "\n".join(offenders)
 
 
 def test_name_list_sites_catches_new_sites_and_honors_exemptions(

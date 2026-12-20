@@ -171,7 +171,7 @@ Component yaml / inline `blocks:` 里**不能出现 quant sibling tensor 名**�
 ### 2.7 依赖方向是单向的，不靠 lazy import 藏环
 
 - `arch/eval/` 核心（analysis / capacity / evaluator / fusion / cache_view / op_ref …）**不得 import `arch.layout`、`inference`、`rendering`**。per-rank 投影是 rule 契约的一部分：基类 `eval/rule.py` 的 `Rule` 携带恒等答案（local == global），`LayoutPropagation` 覆写 `local_tensors` / `local_instances` / `resident_weights` —— **不要用 `getattr(rule, …, None)` 探针**，那是 `test_eval_boundary` 的 ratchet 会拦的 defensive access。fusion 注册表由调用方注入（`Fusion.named(name, schemes)` / `Framework.of(binding, schemes)` / `fusion_matches(..., schemes)`）。
-- 唯一例外：`eval/transforms.py` 是组合根（`Deployment.analyze` 装配 walk + layout rule），只允许它 import layout。
+- 唯一例外：transform ownership family 是组合根（`Deployment.analyze` 装配 walk + layout rule）。允许 import layout 的只有 `eval/transforms.py` facade、`eval/transforms_workload.py` 和 `eval/transforms_deployment.py`；`eval/transforms_callsite.py` 仍不得 import layout。
 - `rendering` 可读 `arch` 和 `inference` 的事实；`arch` 和 `inference` 都不得 import `rendering`。
 - 修 bug 时不要靠函数级 lazy import 掩盖反向依赖 —— 那是信号，说明符号放错了层：下沉事实、调用方编排，或加规则钩子。
 - 以上三条由 `tests/meta/test_eval_boundary.py::test_dependency_direction_holds` 以 AST 扫描硬断言（函数级 lazy import 同样计入），越界即红。

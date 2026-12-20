@@ -36,6 +36,6 @@ model_inputs:
 
 model:
   - { name: embed_tokens, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
-  - { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true } }}
+  - { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
   - { name: final_norm, op: layernorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [layers]}
   - { name: lm_head, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: embed_tokens, when: config.tie_word_embeddings } , inputs: [final_norm]}

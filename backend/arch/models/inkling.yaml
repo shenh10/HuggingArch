@@ -71,6 +71,7 @@ quant_context:
 
 blocks:
   inkling_block_local_dense:
+    input_kinds: [activation]
     graph:
       attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       attn:       { op: inkling_local_attention, in: attn_norm }
@@ -83,6 +84,7 @@ blocks:
     outputs: [mlp_add]
 
   inkling_block_local_moe:
+    input_kinds: [activation]
     graph:
       attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       attn:       { op: inkling_local_attention, in: attn_norm }
@@ -95,6 +97,7 @@ blocks:
     outputs: [mlp_add]
 
   inkling_block_global_moe:
+    input_kinds: [activation]
     graph:
       attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       attn:       { op: inkling_global_attention, in: attn_norm }
@@ -111,6 +114,7 @@ blocks:
   # decoder layer: its short convs sit on the sublayer outputs (vLLM
   # models/inkling/nvidia/mtp.py builds InklingDecoderLayer, force_dense_mlp).
   inkling_mtp_local:
+    input_kinds: [activation]
     graph:
       embed_norm:                   { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       hidden_norm:                  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -127,6 +131,7 @@ blocks:
     outputs: [mlp_add]
 
   inkling_mtp_global:
+    input_kinds: [activation]
     graph:
       embed_norm:                   { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       hidden_norm:                  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -191,7 +196,7 @@ model:
     inputs: [llm.audio_merge]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         - { type: local_dense, range: ["0", "Dmi - 1"] }
@@ -216,7 +221,7 @@ model:
         inputs: [llm.norm]
         repeat: n_mtp_layers
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
         per_layer:
           assign:
             - { type: mtp_global, layers: ["1", "3"] }

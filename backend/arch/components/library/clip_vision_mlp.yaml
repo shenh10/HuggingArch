@@ -7,6 +7,7 @@
 # Required dims: d_vis_model, d_vis_ffn
 role: ffn_dense
 description: "CLIP ViT MLP: fc1 -> gelu -> fc2, both biased. MiniMax-M3 vision tower."
+input_kinds: [activation]
 graph:
   fc1:  { op: linear, in: x, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
   gelu: { op: gelu, in: fc1, dim: d_vis_ffn }

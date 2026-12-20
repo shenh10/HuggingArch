@@ -46,13 +46,15 @@
 
 description: "CSA2 indexer, key-owning + candidate-source form: as csa2_indexer plus level one of the two-level top-K (candidate blocks). Publishes index_k, candidates and csa_topk."
 inputs: [x, q_norm, latent]
+input_kinds: [activation, activation, activation]
 cache:
   entries:
-    - { node: k_cache, kind: index_key }
+    - { edge_kind: cache, node: k_cache, kind: index_key }
 stream_out:
   index_k: k_read
   candidates: cand_group_topk
   csa_topk: topk_idx
+stream_out_kinds: { index_k: cache, candidates: mask, csa_topk: mask }
 graph:
   keys: { op: csa2_index_keys, in: latent, module: null }
   k_cache:

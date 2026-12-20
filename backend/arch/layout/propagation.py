@@ -19,7 +19,7 @@ from backend.arch.op_names import (
     membership_is,
     op_keyed,
 )
-from backend.arch.ops_registry import OP_REGISTRY
+from backend.arch.ops_declarations import OP_REGISTRY
 from backend.arch.ops_base import LINEAR_FAMILY, RECURRENT_FAMILY
 from backend.arch.schema.custom_ops import CustomOpSpec
 from backend.arch.eval.analysis import TensorRow
@@ -1455,12 +1455,13 @@ from . import recurrent as _recurrent
 #: table: the walk uses the last node's state inside the component. Nor are
 #: spec-declared ops: `custom_handler` dispatches them by family.
 #:
-#: `covers` is the whole of the membership rule, and it is wider than it
-#: looks: EVERY registered op a spec can write needs a law here, because a
-#: node reaching `transition` with no law is refused and the model cannot be
-#: published. The only ops outside it are the ones no author may write
-#: (`OpSpec.never_authored`), which can therefore only arrive grafted onto
-#: an already-walked program. `head_repeat` sat outside it with
+#: `covers` is the whole of the membership rule: every authored registered
+#: op needs a law — a hand-written one here, or a declared
+#: `OpSpec.layout_family` the walk dispatches from that declaration —
+#: because a node reaching `transition` with no law is refused and the
+#: model cannot be published. The only ops outside it are the ones no
+#: author may write (`OpSpec.never_authored`), which can therefore only
+#: arrive grafted onto an already-walked program. `head_repeat` sat outside it with
 #: nothing saying so — declared in four of the five tables that key a layout
 #: law by op name, and absent from the one that places it.
 _HANDLERS = op_keyed({
@@ -1583,8 +1584,11 @@ _HANDLERS = op_keyed({
 }, covers=membership_is(
     "every op the walk can place — which is every registered op but the "
     "ones no spec may write (`OpSpec.never_authored`), those arriving only "
-    "as grafts onto a program the walk has already finished",
-    lambda name, spec: not spec.never_authored))
+    "as grafts onto a program the walk has already finished, and the ones "
+    "that declare their own law (`OpSpec.layout_family`): the walk "
+    "dispatches those by family straight from the declaration, which is "
+    "why `layout_handler` has that fallback",
+    lambda name, spec: not spec.never_authored and not spec.layout_family))
 
 
 def family_handler(family: Optional[str]):

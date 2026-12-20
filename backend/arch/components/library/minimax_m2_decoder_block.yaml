@@ -26,6 +26,7 @@ description: "MiniMax-M2 decoder block: GQA + custom inline MoE with HF-specific
 # it the expert intermediate is invisible to tensor parallelism, and vLLM's
 # FusedMoE partitions exactly that axis (w13/w3 column, w2 row).
 
+input_kinds: [activation]
 graph:
   input_layernorm:           { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   self_attn:                 { op: gqa_flat_qknorm_partial_rope_attention,

@@ -87,18 +87,19 @@ def _window_program(
     """Build a minimal `Program` whose KV marker lives inside a component so
     `cache.entries` truly registers `prod` in `cached_node_uids`."""
     cache_line = (
-        "cache: { family: MLA, entries: [{ node: prod, kind: latent }] }\n"
+        "cache: { family: MLA, entries: [{ edge_kind: cache, node: prod, kind: latent }] }\n"
         if cached else ""
     )
     win_dims = (
         "s_live: s_window" if op == "step_kv" else "s_window: s_window"
     )
     comp_yaml = f"""\
-{cache_line}graph:
+{cache_line}input_kinds: [activation]
+graph:
   prod: {{ op: rmsnorm, in: x, dim: d_model,
            weight_axes: [{{ replicated: true }}] }}
   win: {{ op: {op}, in: prod, dims: {{ {win_dims} }} }}
-outputs: [win]
+outputs: [prod]
 """
     model_yaml = f"""\
 match: {{ model_type: [{name}], model_id: [{name}] }}
@@ -109,6 +110,7 @@ dims:
   s_window: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       sub: {{ op: win_comp, in: x }}
     outputs: [sub]
@@ -120,7 +122,7 @@ model:
        dims: {{ n_vocab: n_vocab, d_model: d_model }},
        weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, template: blk, repeat: n_layers, inputs: [embed],
-       streams: {{ hidden: {{ carries: true }} }} }}
+       streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head,
        dims: {{ in: d_model, out: n_vocab }}, inputs: [layers],
        weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -136,11 +138,12 @@ def _main_attention_kv_view_program(name: str, *, cached: bool) -> Program:
         "cache:\n"
         "  family: MLA\n"
         "  entries:\n"
-        "    - { node: kv_norm, kind: latent }\n"
+        "    - { edge_kind: cache, node: kv_norm, kind: latent }\n"
         if cached else ""
     )
     comp_yaml = f"""\
-{cache_block}graph:
+{cache_block}input_kinds: [activation]
+graph:
   q_proj: {{ op: linear, in: x, dims: {{ in: d_model, out: "n_heads * d_head" }},
              weight_axes: [{{ world: attention, parts: n_heads, fit: replica_cells }},
                            {{ replicated: true }}] }}
@@ -177,6 +180,7 @@ dims:
   d_head: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       attn: {{ op: mini_attn, in: x }}
     outputs: [attn]
@@ -188,7 +192,7 @@ model:
        dims: {{ n_vocab: n_vocab, d_model: d_model }},
        weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, template: blk, repeat: n_layers, inputs: [embed],
-       streams: {{ hidden: {{ carries: true }} }} }}
+       streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head,
        dims: {{ in: d_model, out: n_vocab }}, inputs: [layers],
        weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -362,7 +366,8 @@ def test_cached_producer_through_head_split_passes_cp_and_raises_engine_gap_unde
 cache:
   family: GQA
   entries:
-    - { node: prod, kind: kv }
+    - { edge_kind: cache, node: prod, kind: kv }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model,
           weight_axes: [{ replicated: true }] }
@@ -384,6 +389,7 @@ dims:
   s_window: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       sub: { op: split_win_comp, in: x }
     outputs: [sub]
@@ -395,7 +401,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -498,9 +504,11 @@ def test_component_sliding_window_kv_on_direct_input_x_is_spec_refusal():
     component formal (`grafted=True`), not a borrowed cached stream, so CP
     raises `SpecRefusal(declaration='cache.entries')`, never `ValueError`."""
     comp_yaml = """\
+input_kinds: [activation]
 graph:
   win: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
-outputs: [win]
+  act: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
+outputs: [act]
 """
     model_yaml = """\
 match: { model_type: [direct_x_win], model_id: [direct_x_win] }
@@ -511,6 +519,7 @@ dims:
   s_window: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       sub: { op: direct_x_comp, in: x }
     outputs: [sub]
@@ -522,7 +531,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -564,13 +573,16 @@ def test_borrowed_cross_layer_cached_stream_is_not_mistaken_for_uncached():
 cache:
   family: MLA
   entries:
-    - { node: prod, kind: latent }
+    - { edge_kind: cache, node: prod, kind: latent }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [prod]
 """
     read_comp = """\
 reads: [index_k]
+read_kinds: { index_k: cache }
+input_kinds: [activation]
 graph:
   kv_view: { op: kv_cache_view, in: index_k, dims: { compress_ratio: "1" } }
 outputs: [kv_view]
@@ -584,11 +596,14 @@ dims:
 blocks:
   blk0:
     stream_out: { index_k: p }
+    stream_out_kinds: { index_k: cache }
+    input_kinds: [activation]
     graph:
       p: { op: prod_comp, in: x }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [y]
   blk1:
+    input_kinds: [activation]
     graph:
       u: { op: read_comp, in: x }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -603,7 +618,7 @@ model:
   - name: layers
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true }, index_k: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, index_k: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: blk0, layers: ["0"] }
@@ -691,19 +706,23 @@ def test_component_formal_shadowing_cached_stream_is_spec_refusal():
 cache:
   family: MLA
   entries:
-    - { node: prod, kind: latent }
+    - { edge_kind: cache, node: prod, kind: latent }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [prod]
 """
     stream_reader = """\
 reads: [s]
+read_kinds: { s: activation }
+input_kinds: [activation]
 graph:
   r: { op: rmsnorm, in: s, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [r]
 """
     view_comp = """\
 inputs: [inp]
+input_kinds: [activation]
 graph:
   v: { op: kv_cache_view, in: inp, dims: { compress_ratio: "1" } }
 outputs: [v]
@@ -717,12 +736,15 @@ dims:
 blocks:
   blk0:
     stream_out: { s: p }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       p: { op: prod_comp, in: x }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [y]
   blk1:
     inputs: [s]
+    input_kinds: [activation]
     graph:
       other: { op: stream_reader, in: s }
       u: { op: view_comp, in: s }
@@ -738,7 +760,7 @@ model:
   - name: layers
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true }, s: {} }
+    streams: { hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation } }
     per_layer:
       assign:
         - { type: blk0, layers: ["0"] }
@@ -793,13 +815,15 @@ def test_component_formal_rewritten_to_cached_stream_name_is_spec_refusal():
 cache:
   family: MLA
   entries:
-    - { node: prod, kind: latent }
+    - { edge_kind: cache, node: prod, kind: latent }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [prod]
 """
     comp_pair2 = """\
 inputs: [a, k_shared]
+input_kinds: [cache, activation]
 graph:
   win: { op: sliding_window_kv, in: a, dims: { s_window: s_window } }
 outputs: [win]
@@ -814,12 +838,16 @@ dims:
 blocks:
   blk0:
     stream_out: { k_shared: p }
+    stream_out_kinds: { k_shared: cache }
+    input_kinds: [activation]
     graph:
       p: { op: prod_comp, in: x }
       h_out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [h_out]
   blk1:
     reads: [k_shared]
+    read_kinds: { k_shared: cache }
+    input_kinds: [activation]
     graph:
       u: { op: comp_pair2, in: [k_shared, x] }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -834,7 +862,7 @@ model:
   - name: layers
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true }, k_shared: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, k_shared: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: blk0, layers: ["0"] }
@@ -879,13 +907,15 @@ def test_component_multi_input_positional_override_preserves_cached_lineage():
 cache:
   family: MLA
   entries:
-    - { node: prod, kind: latent }
+    - { edge_kind: cache, node: prod, kind: latent }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [prod]
 """
     comp_swap = """\
 inputs: [k_shared, x]
+input_kinds: [activation, cache]
 graph:
   win: { op: sliding_window_kv, in: k_shared, dims: { s_window: s_window } }
 outputs: [win]
@@ -900,12 +930,16 @@ dims:
 blocks:
   blk0:
     stream_out: { k_shared: p }
+    stream_out_kinds: { k_shared: cache }
+    input_kinds: [activation]
     graph:
       p: { op: prod_comp, in: x }
       h_out: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [h_out]
   blk1:
     reads: [k_shared]
+    read_kinds: { k_shared: cache }
+    input_kinds: [activation]
     graph:
       u: { op: comp_swap, in: [x, k_shared] }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -920,7 +954,7 @@ model:
   - name: layers
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true }, k_shared: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, k_shared: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: blk0, layers: ["0"] }
@@ -977,8 +1011,9 @@ def test_cached_concat_and_kv_stream_concat_preserve_cached_lineage():
 cache:
   family: MLA
   entries:
-    - { node: k1, kind: latent }
-    - { node: k2, kind: rope_key }
+    - { edge_kind: cache, node: k1, kind: latent }
+    - { edge_kind: cache, node: k2, kind: rope_key }
+input_kinds: [activation]
 graph:
   k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -997,6 +1032,7 @@ dims:
   s_window: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       sub: { op: concat_comp, in: x }
     outputs: [sub]
@@ -1008,7 +1044,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -1038,8 +1074,9 @@ model:
 cache:
   family: MLA
   entries:
-    - { node: k1, kind: latent }
-    - { node: k2, kind: rope_key }
+    - { edge_kind: cache, node: k1, kind: latent }
+    - { edge_kind: cache, node: k2, kind: rope_key }
+input_kinds: [activation]
 graph:
   k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -1069,8 +1106,9 @@ outputs: [out]
 cache:
   family: MLA
   entries:
-    - { node: k1, kind: latent }
-    - { node: k2, kind: rope_key }
+    - { edge_kind: cache, node: k1, kind: latent }
+    - { edge_kind: cache, node: k2, kind: rope_key }
+input_kinds: [activation]
 graph:
   k1: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   k2: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -1113,7 +1151,8 @@ def test_carried_cross_layer_cached_edge_preserves_cached_lineage():
 cache:
   family: MLA
   entries:
-    - { node: prod, kind: latent }
+    - { edge_kind: cache, node: prod, kind: latent }
+input_kinds: [activation]
 graph:
   prod: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
 outputs: [prod]
@@ -1127,10 +1166,12 @@ dims:
   s_window: "4"
 blocks:
   blk0:
+    input_kinds: [activation]
     graph:
       p: { op: prod_comp, in: x }
     outputs: [p]
   blk1:
+    input_kinds: [activation]
     graph:
       win: { op: sliding_window_kv, in: x, dims: { s_window: s_window } }
       y: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -1145,7 +1186,7 @@ model:
   - name: layers
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: blk0, layers: ["0"] }

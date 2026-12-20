@@ -20,6 +20,7 @@
 role: aux_block
 description: "Step-3.7-Flash Perception-Encoder ViT vision tower: patch conv + posembed + ln_pre + n_vis_layers ViT blocks (LayerScale) + 2x downsampler conv + projector to text d_model. Singleton wrapper — emits flat HF tensor paths."
 
+input_kinds: [activation]
 graph:
   vision_model.positional_embedding:    { op: parameter_tensor, shape: [n_vis_pos_slots, d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }] }
   vision_model.conv1:                   { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }

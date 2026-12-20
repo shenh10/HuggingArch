@@ -12,8 +12,9 @@ description: "GQA + partial RoPE + asymmetric V head dim, fused QKV projection."
 cache:
   family: GQA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   qkv_proj:
     op: linear

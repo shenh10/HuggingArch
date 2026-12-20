@@ -998,9 +998,9 @@ class FormatPolicy:
             bits = _scheme_bits(scheme, why)
         bits = int(bits)
         variant = _variant(scheme, config.get("format"))
-        storage = _variant_field(variant, "storage_dtype", bits) \
+        storage = _variant_storage_dtype(variant, bits) \
             or dtype_hint or self.default_dtype
-        packing = int(_variant_field(variant, "packing_factor", bits) or 1)
+        packing = int(_variant_packing_factor(variant, bits) or 1)
 
         # The node's own dims sit UNDER the stored tensor's, never over them.
         # A sibling shape may need `n_kv_heads` or `d_head` — symbols no weight
@@ -1339,14 +1339,22 @@ def _variant(scheme: Any, name: Optional[str]) -> Any:
     return variants.get(name or "default") or next(iter(variants.values()), None)
 
 
-def _variant_field(variant: Any, field_name: str, bits: int) -> Any:
-    """A variant states a field either flat or per-num_bits."""
+def _variant_storage_dtype(variant: Any, bits: int) -> Optional[str]:
+    """A variant states its stored dtype either flat or per-num_bits."""
     if variant is None:
         return None
-    flat = getattr(variant, field_name)
-    if flat is not None:
-        return flat
-    return (getattr(variant, f"{field_name}_per_num_bits") or {}).get(bits)
+    if variant.storage_dtype is not None:
+        return variant.storage_dtype
+    return (variant.storage_dtype_per_num_bits or {}).get(bits)
+
+
+def _variant_packing_factor(variant: Any, bits: int) -> Optional[int]:
+    """A variant states its packing either flat or per-num_bits."""
+    if variant is None:
+        return None
+    if variant.packing_factor is not None:
+        return variant.packing_factor
+    return (variant.packing_factor_per_num_bits or {}).get(bits)
 
 
 def _entry_fields(entry: Any, scheme: Any) -> Dict[str, Any]:

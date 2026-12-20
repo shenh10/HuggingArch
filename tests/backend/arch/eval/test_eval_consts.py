@@ -98,16 +98,17 @@ def test_an_unpublished_constant_is_absent_not_defaulted():
     assert not any(n.uid in analysis.consts.values for n in clamps)
 
 
-def test_clamp_max_matches_clamp_cost_and_declares_clamp_limit():
+def test_clamp_max_declares_clamp_limit_and_costs_one_bound():
     """`clamp_max` is upper-only (`min(x, clamp_limit)`) and `clamp` is
     two-sided (`min(max(x, -clamp_limit), clamp_limit)`); both take
-    `clamp_limit` and cost identically (1 FLOP/elem, 0 params) so migrating
-    upper-only gate clamps causes zero numerical drift."""
+    `clamp_limit`, but the one-sided form performs one compare-select and
+    the two-sided form performs two."""
     c, cm = OP_REGISTRY["clamp"], OP_REGISTRY["clamp_max"]
     d = {"B": 2, "s_ctx": 16, "dim": 64}
     assert c.consts == ("clamp_limit",)
     assert cm.consts == ("clamp_limit",)
-    assert cm.flops_fn(d) == c.flops_fn(d) == 2 * 16 * 64
+    assert c.flops_fn(d) == 2 * (2 * 16 * 64)
+    assert cm.flops_fn(d) == 2 * 16 * 64
     assert cm.params_fn(d) == c.params_fn(d) == 0
     assert (cm.shape_in, cm.shape_out) == (c.shape_in, c.shape_out)
 
@@ -120,13 +121,13 @@ def test_clamp_max_matches_clamp_cost_and_declares_clamp_limit():
     ("stepfun-ai/Step-5-Preview", 7.0, False),
     ("zai-org/GLM-5.3-Flash", 10.0, True),
 ])
-def test_six_clamped_models_bind_limit_and_preserve_zero_drift(
+def test_six_clamped_models_bind_limit_and_preserve_fusion_drift(
     model_id, limit, expects_fused,
 ):
     """All 6 clamped published models run `clamp_max` on the upper-only gate
-    branch and `clamp` on the two-sided up branch with identical per-node FLOPs,
-    finite `clamp_limit` in `Analysis.consts`, and exact FLOPs conservation
-    across `silu_and_mul_with_clamp` fusion."""
+    branch and `clamp` on the two-sided up branch, with one vs two
+    compare-selects per element, finite `clamp_limit` in `Analysis.consts`,
+    and exact FLOPs conservation across `silu_and_mul_with_clamp` fusion."""
     from backend.arch.eval.fusion import Framework, rebase_analysis
     from backend.inference.framework_bindings import CardEnvironment, get_binding
     from backend.inference.fusion_plans import FUSION_SCHEMES
@@ -147,9 +148,11 @@ def test_six_clamped_models_bind_limit_and_preserve_zero_drift(
             a.consts.values.get(n.uid) == {"clamp_limit": limit}
             for n in cmax + cboth
         ), (model_id, phase)
+        # Every clamp pair has the same shape, so the two-sided rows cost
+        # exactly twice the one-sided rows under the corrected coefficient.
         assert (
-            sum(int(a.cost.values[n.uid].flops) for n in cmax)
-            == sum(int(a.cost.values[n.uid].flops) for n in cboth)
+            sum(int(a.cost.values[n.uid].flops) for n in cboth)
+            == 2 * sum(int(a.cost.values[n.uid].flops) for n in cmax)
         ), (model_id, phase)
 
         fused_prog, rewrite = fw.rewrite(a.program, a)

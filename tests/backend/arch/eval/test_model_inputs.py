@@ -38,6 +38,7 @@ dims: { d_model: config.hidden_size, n_layers: "1", n_vocab: "16",
         n_vis_channels: "3", s_patch: "2" }
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
@@ -61,7 +62,7 @@ model:
   - { name: merge, op: scatter_rows_replace, inputs: [embed, vis.patch],
       prompt_slots: { domain: pixel_values, defines: true, source_anchor: "a test merge" } }
   - { name: layers, template: blk, repeat: n_layers, inputs: [merge],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: { in: d_model, out: n_vocab },
       weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -395,6 +396,7 @@ _PROJ = (
 
 _TOWER = (
     "  tower:\n"
+    "    input_kinds: [activation]\n"
     "    graph:\n"
     "      proj: { op: linear, in: x, dims: { in: \"n_vis_channels * s_patch * s_patch\", out: d_model },\n"
     "              weight_axes: [{ replicated: true }, { replicated: true }] }\n"
@@ -436,20 +438,27 @@ class TestReadersTakeWhatTheInputIs(unittest.TestCase):
         text = _ENCODER.replace(
             "  - { name: merge, op: scatter_rows_replace",
             _LOOKUP_OF_A_SUM + "  - { name: merge, op: scatter_rows_replace")
-        with self.assertRaisesRegex(SpecRefusal, r"table \(embedding\) looks "
-                                    r"ids up(.|\n)*output of 'summed'"):
-            _analyze(text)
+        # The spine now refuses this before the walk: the producer is a
+        # primitive whose activation feeds an embedding's token-id slot.
+        with self.assertRaisesRegex(
+                ValueError,
+                r"Model layer 'table' input 0 reads 'summed': kind mismatch"):
+            _load(text)
 
     def test_a_lookup_of_an_input_with_a_width_is_refused(self):
         text = _AUDIO.replace(
             "      - { name: aud.proj, op: linear, inputs: [frames],",
             "      - { name: aud.table, op: embedding, inputs: [frames],\n"
-            "          dims: { n_vocab: n_vocab, d_model: d_model },\n"
-            "          weight_axes: [{ replicated: true }, { replicated: true }] }\n"
-            "      - { name: aud.proj, op: linear, inputs: [frames],")
-        with self.assertRaisesRegex(SpecRefusal, r"model input 'frames' "
-                                    r"of width"):
-            _analyze(text)
+                "          dims: { n_vocab: n_vocab, d_model: d_model },\n"
+                "          weight_axes: [{ replicated: true }, { replicated: true }] }\n"
+                "      - { name: aud.proj, op: linear, inputs: [frames],")
+        # A width-carrying input is an activation, so the load-time spine
+        # check refuses the token-id slot before the walk's width check runs.
+        with self.assertRaisesRegex(
+                ValueError,
+                r"Model layer 'aud.table' input 0 reads 'frames': "
+                r"kind mismatch"):
+            _load(text)
 
     def test_a_width_is_traced_as_the_walk_binds_a_colliding_name(self):
         """`inner` reads its formal `z`; the call passes `[good, x]`, so the
@@ -459,12 +468,14 @@ class TestReadersTakeWhatTheInputIs(unittest.TestCase):
         text = _AUDIO.replace("blocks:\n", "blocks:\n" + (
             "  inner:\n"
             "    inputs: [x, z]\n"
+            "    input_kinds: [activation, activation]\n"
             "    graph:\n"
             "      proj: { op: linear, in: z, dims: { in: \"n_vis_channels * s_patch * s_patch\", out: d_model },\n"
             "              weight_axes: [{ replicated: true }, { replicated: true }] }\n"
             "    outputs: [proj]\n"
             "  outer:\n"
             "    inputs: [good, x]\n"
+            "    input_kinds: [activation, activation]\n"
             "    graph:\n"
             "      call: { op: inner, in: [good, x] }\n"
             "    outputs: [call]\n"), 1).replace(
@@ -488,12 +499,14 @@ class TestReadersTakeWhatTheInputIs(unittest.TestCase):
         text = _ENCODER.replace("blocks:\n", "blocks:\n" + (
             "  inner:\n"
             "    inputs: [ids, z]\n"
+            "    input_kinds: [tokens, tokens]\n"
             "    graph:\n"
             "      table: { op: embedding, in: z, dims: { n_vocab: n_vocab, d_model: d_model },\n"
             "               weight_axes: [{ replicated: true }, { replicated: true }] }\n"
             "    outputs: [table]\n"
             "  outer:\n"
             "    inputs: [input_ids, ids]\n"
+            "    input_kinds: [tokens, tokens]\n"
             "    graph:\n"
             "      call: { op: inner, in: [input_ids, ids] }\n"
             "    outputs: [call]\n"), 1).replace(
@@ -501,9 +514,12 @@ class TestReadersTakeWhatTheInputIs(unittest.TestCase):
             "  - { name: ids, op: sum_reduce, inputs: [embed], dims: { in: d_model } }\n"
             "  - { name: use, template: outer, inputs: [input_ids, ids] }\n"
             "  - { name: merge, op: scatter_rows_replace")
-        with self.assertRaisesRegex(SpecRefusal, r"table \(embedding\) looks "
-                                    r"ids up(.|\n)*'ids'"):
-            _analyze(text)
+        # Formal `input_kinds` now refuses this at load time before the walk:
+        # `ids` is an activation feeding `outer`'s token-id formal.
+        with self.assertRaisesRegex(
+                ValueError,
+                r"Model layer 'use' input 1 reads 'ids': kind mismatch"):
+            _load(text)
 
     def test_the_check_reads_only_the_inputs_the_walk_bound(self):
         """A source op reads nothing even where its node carries an edge

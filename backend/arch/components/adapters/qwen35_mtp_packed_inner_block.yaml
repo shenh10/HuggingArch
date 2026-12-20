@@ -13,6 +13,7 @@
 role: block
 description: "Qwen3.5-MoE MTP inner block (packed fused experts): pre-norm + fused-QZ sigmoid-gated GQA + scaled-shared MoE FFN."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

@@ -32,6 +32,7 @@
 
 role: ffn_moe
 description: "MoE + noaux_tc routing (sigmoid + e_score_correction_bias), packed 3D-Parameter expert bank with clamped SwiGLU routed experts (swiglu_limit), one unclamped shared SwiGLU. Hy4."
+input_kinds: [activation]
 graph:
   gate:    { op: router_noaux_tc, in: x }
   permute: { op: permute, in: [x, gate] }

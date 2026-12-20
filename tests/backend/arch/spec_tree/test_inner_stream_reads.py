@@ -73,16 +73,21 @@ def test_a_stream_written_and_never_read_is_no_finding(model_id):
 
 _BLOCKS = """\
   w:
+    input_kinds: [activation]
     stream_out: { s: n }
+    stream_out_kinds: { s: activation }
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
   r:
+    input_kinds: [activation]
     reads: [s]
+    read_kinds: { s: activation }
     graph:
       g: { op: mul, in: [x, s], dim: d_model }
     outputs: [g]
   plain:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
@@ -96,7 +101,7 @@ _HEAD = """\
 
 
 def _spec(name: str, assign: str, *, blocks: str = _BLOCKS,
-          streams: str = "s: {}", extra: str = "", before: str = "") -> str:
+          streams: str = "s: { edge_kind: activation }", extra: str = "", before: str = "") -> str:
     """A six-layer stack; each `assign` row's type runs the block of that
     name."""
     types = dict.fromkeys(re.findall(r"type: (\w+)", assign))
@@ -114,7 +119,7 @@ model:
 {before}  - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }}, {streams} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, {streams} }}
     per_layer:
       assign:
 {assign}      map:
@@ -210,7 +215,7 @@ def test_a_config_list_can_name_another_stack_per_reader():
         repeat: "2"
         template: r
         inputs: [layers]
-        streams: { hidden: { carries: true } }
+        streams: {hidden: { edge_kind: activation, carries: true } }
         reads_from: { s: { stack: layers, map: config.sources } }
 """
     program = _program(
@@ -237,7 +242,7 @@ def test_a_cross_stack_config_list_must_align_with_the_selected_readers():
         repeat: "2"
         template: r
         inputs: [layers]
-        streams: { hidden: { carries: true } }
+        streams: {hidden: { edge_kind: activation, carries: true } }
         reads_from: { s: { stack: layers, map: config.sources } }
 """
     refusal = _refused(
@@ -329,7 +334,7 @@ def test_a_source_past_the_other_stack_is_refused():
     inputs: [layers]
     repeat: "1"
     checkpoint: { prefix: mtp, index: local }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     layers:
       - { name: blk, template: r, inputs: [layers],
           reads_from: { s: { stack: layers, layer: "n_layers" } } }
@@ -354,7 +359,7 @@ def test_a_cross_stack_read_crosses_a_pipeline_cut():
     inputs: [layers]
     repeat: "1"
     checkpoint: { prefix: mtp, index: local }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     layers:
       - { name: blk, template: r, inputs: [layers],
           reads_from: { s: { stack: layers, layer: "0" } } }
@@ -379,12 +384,16 @@ def test_stacks_that_read_each_other_are_refused():
     backbone's output: no order walks both."""
     blocks = _BLOCKS + """\
   hw:
+    input_kinds: [activation]
     stream_out: { t: n }
+    stream_out_kinds: { t: activation }
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
   tr:
+    input_kinds: [activation]
     reads: [t]
+    read_kinds: { t: activation }
     graph:
       g: { op: mul, in: [x, t], dim: d_model }
     outputs: [g]
@@ -396,7 +405,7 @@ def test_stacks_that_read_each_other_are_refused():
     inputs: [layers]
     repeat: "1"
     checkpoint: { prefix: mtp, index: local }
-    streams: { hidden: { carries: true }, t: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, t: { edge_kind: activation } }
     layers:
       - { name: blk, template: hw, inputs: [layers] }
 """
@@ -427,7 +436,7 @@ def test_a_head_stage_named_like_a_backbone_stage_is_its_own():
     checkpoint: { prefix: mtp, index: local }
     layers:
       - { name: layers, repeat: "1", template: r, inputs: [head],
-          streams: { hidden: { carries: true } },
+          streams: {hidden: { edge_kind: activation, carries: true } },
           reads_from: { s: { stack: layers, layer: "5" } } }
       - { name: mtp_logits, op: linear, boundary_role: output_head,
           inputs: [layers], dims: { in: d_model, out: d_model },
@@ -466,7 +475,7 @@ model:
   - name: layers
     inputs: [tower]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     template: plain
 {_HEAD}"""
     with pytest.raises(Exception, match=r"references unknown layer 'tower'"):
@@ -486,7 +495,7 @@ def test_a_reads_from_beside_a_named_read_between_two_stacks_is_named():
     checkpoint: { prefix: vision, index: local }
     layers:
       - { name: tower, repeat: "1", template: r, inputs: [embed],
-          streams: { hidden: { carries: true } },
+          streams: {hidden: { edge_kind: activation, carries: true } },
           reads_from: { s: { stack: layers, layer: "0" } } }
 """
     text = _spec("srd_parallel", _rows(
@@ -511,7 +520,8 @@ def test_a_reads_from_of_an_appended_stream_is_refused():
     refusal = _refused("srd_appended", _rows(
         '{ type: w, layers: ["0"] }',
         '{ type: plain, rest: true, reads_from: { hist: "i - 1" } }'),
-        streams=("s: {}, hist: { from: hidden, after: every, index: block, "
+        streams=("s: { edge_kind: activation }, "
+                 "hist: { edge_kind: activation, from: hidden, after: every, index: block, "
                  "src: toy }"))
     assert "'hist' is not an inner stream" in str(refusal)
     assert "read: each" in refusal.fix
@@ -540,6 +550,7 @@ def test_reads_from_on_a_per_layer_stack_is_refused():
 def test_a_layer_writes_a_stream_once():
     blocks = _BLOCKS + """\
   both:
+    input_kinds: [activation]
     graph:
       a: { op: w, in: x }
       b: { op: w, in: a }
@@ -557,14 +568,18 @@ def test_one_template_reading_differing_sources_is_refused():
     4 one of `2 * d_model`."""
     blocks = _BLOCKS + """\
   wide:
+    input_kinds: [activation]
     stream_out: { s: n }
+    stream_out_kinds: { s: activation }
     graph:
       n: { op: linear, in: x, dims: { in: d_model, out: "2 * d_model" },
            weight_axes: [{ replicated: true }, { replicated: true }] }
       o: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [o]
   rr:
+    input_kinds: [activation]
     reads: [s]
+    read_kinds: { s: activation }
     graph:
       g: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       r: { op: identity, in: s }
@@ -634,8 +649,11 @@ def test_v41_layers_read_the_source_layers_its_config_names():
 
 _RW = _BLOCKS + """\
   rw:
+    input_kinds: [activation]
     reads: [s]
+    read_kinds: { s: activation }
     stream_out: { s: g }
+    stream_out_kinds: { s: activation }
     graph:
       g: { op: mul, in: [x, s], dim: d_model }
     outputs: [g]
@@ -658,7 +676,8 @@ def test_a_seed_is_what_the_first_layer_reads_and_the_last_write_is_read_after()
     loop reads the last layer's write by the stream's name."""
     program = _program("srd_seed", _rows(
         '{ type: rw, rest: true, reads_from: { s: "i - 1" } }'),
-        blocks=_RW, streams="s: { seed: seed }", before=_SEED, extra=_FINAL)
+        blocks=_RW, streams="s: { edge_kind: activation, seed: seed }",
+        before=_SEED, extra=_FINAL)
     (reader,) = [t for t in program.blocks if t.name == "rw"]
     stack = reader.meta.iteration_owner
     seed = next(n for n in program.ir.top_level if n.name == "seed")
@@ -690,8 +709,10 @@ def test_the_first_layer_reads_nothing_before_it_without_a_seed():
 
 
 @pytest.mark.parametrize("streams, before, why", [
-    ("s: { seed: nowhere }", "", "names no one earlier `op:` layer"),
-    ("s: { seed: embed, carries: true }", "", "`seed` is the value an inner"),
+        ("s: { edge_kind: activation, seed: nowhere }", "",
+         "names no one earlier `op:` layer"),
+        ("s: { edge_kind: activation, seed: embed, carries: true }", "",
+         "`seed` is the value an inner"),
 ])
 def test_a_seed_names_one_earlier_op_layer(streams, before, why):
     text = _spec("srd_badseed", _rows(
@@ -705,7 +726,7 @@ def test_a_stack_does_not_read_an_inner_stream_by_name():
     """Only a model-level op reads an inner stream's final value by name;
     a stack binds `inputs:` to its block's formals."""
     extra = ("  - { name: more, inputs: [s], repeat: \"1\", template: plain,"
-             " streams: { hidden: { carries: true } } }\n")
+             " streams: {hidden: { edge_kind: activation, carries: true } } }\n")
     text = _spec("srd_stackread", _rows(
         '{ type: w, layers: ["0"] }', '{ type: plain, rest: true }'),
         extra=extra)

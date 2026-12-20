@@ -28,6 +28,7 @@ params:
   attn: { kind: component }
   act:  { kind: component }
 
+input_kinds: [activation]
 graph:
   ln_1:           { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   attn:           { op: <attn>, in: ln_1 }

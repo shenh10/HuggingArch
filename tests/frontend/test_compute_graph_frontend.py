@@ -27,7 +27,7 @@ _LINK = ("/inference.html#model=deepseek-ai%2FDeepSeek-V3&gpu=B200&ep=8&dp_attn=
 
 
 def _producers(node: dict) -> list:
-    """The node each operand of `node` reads (`rendering._operands`)."""
+    """The node each operand of `node` reads (`backend.operands`)."""
     return [o["producer"] for o in node.get("operands") or []]
 
 

@@ -34,9 +34,9 @@ allowance to grow into.
 Dependency direction is asserted the same way, at zero, over every import
 statement in the tree (function-level ones included — a lazy import is still
 a dependency): eval's core may not import `layout`, `inference` or
-`rendering`, with `transforms.py` the one documented composition seam allowed
-`layout` alone; nothing under `arch/` imports `inference`; nothing under
-`inference/` imports `rendering`. The contract lives in CLAUDE.md §2.7;
+`rendering`, with the transform ownership family the documented composition
+seam allowed `layout` alone; nothing under `arch/` imports `inference`;
+nothing under `inference/` imports `rendering`. The contract lives in CLAUDE.md §2.7;
 this gate is what keeps it from being prose.
 """
 from __future__ import annotations
@@ -80,7 +80,7 @@ ACCESS = {
     # place analyses serialize into consumer shapes. Its read surface is
     # pinned for the same reason as everything else here: presentation may
     # read the analysis's public fields and the shared IR substrate only.
-    "projection/result.py": 1,
+    "projection/result.py": 0,
     # 2 → 0 when `Dim.free_symbols` and `apply` asked `isinstance(x,
     # sp.Basic)` / `varies(x)` — this module owns both tests — instead of
     # probing for a `free_symbols` attribute.
@@ -96,10 +96,11 @@ ACCESS = {
     # probing `format` / `strategy` / `num_bits` on the entry: those are
     # scheme-specific open fields that `model_extra` has already merged, and
     # `method` is the one the model declares.
-    # The 2 left are reflective `getattr(variant, <var>)`, where the attribute
-    # name is a runtime variable over FormatVariant's own declared field list —
-    # not probes, and so they carry no default.
-    "formats.py": 2,
+    # 2 → 0 when the two runtime-variable `getattr(variant, <var>)` reads
+    # became explicit `storage_dtype` / `packing_factor` field reads: the
+    # format layer has exactly those two variant questions, and naming them
+    # keeps the boundary honest.
+    "formats.py": 0,
     # 11 → 15 with the DAG matcher and module-parent grouping: op_choices /
     # inputs / template / display_path reads on pattern specs and old-world
     # IR nodes, the boundary this counts. 15 → 16 with `optional_inputs`
@@ -111,7 +112,7 @@ ACCESS = {
     # declared `NaivePattern` / `PatternNode` / `ParallelPatternForm`, and
     # program nodes (`SpecIRNode`, `FusedNode`) both declare `template`. The
     # one left is `FusedProgram.__getattr__` delegating to its base.
-    "fusion.py": 1,
+    "fusion.py": 0,
     # 2 → 0 when `_uid_of` read `node.uid` directly (a node declares it;
     # an int is the other accepted form) and `__getitem__` asked `in`.
     "layer.py": 0,
@@ -151,7 +152,7 @@ ACCESS = {
     # 3 → 1 when rebind stopped probing `spec.components` / `decode_variant`
     # with getattr: both are declared fields (`ArchSpec.components`,
     # `BlockGraph.decode_variant`).
-    "transforms.py": 1,
+    "transforms.py": 0,
 }
 
 #: Import sites of old-world modules, per "<file>:<target>" pair. The `loader`
@@ -161,8 +162,30 @@ IMPORTS = {
     # The composition root (`transforms`) wraps a resolved spec as a one-stage
     # model to project isolated blocks — the loader/schema reads below are its
     # declared, pinned dependencies.
-    "program.py:schema": 1,
+    "program.py:schema": 2,
     "program.py:spec_tree": 1,
+    # Materialization copies the published IR and reads authored model-input
+    # declarations to preserve named fused ports' edge kinds.
+    "fusion_rewrite.py:spec_tree": 1,
+    # The typed surface and fused view name the IR node/tree types they
+    # forward; they do not reach back through `Program` for them.
+    "fusion_program.py:spec_tree": 1,
+    "program_surface.py:spec_tree": 1,
+    # The analysis surface owns the authored spec/IR facts Analysis joins ask
+    # for; the fused view needs the declared spec type to implement them.
+    "analysis_surface.py:schema": 1,
+    "analysis_surface.py:spec_tree": 1,
+    "fusion_program.py:schema": 1,
+    # The structure/index owners are the other declared composition
+    # roots for the authored spec and IR types.  They import the old world
+    # once per owner rather than reaching back through `Program`.
+    "program_index/__init__.py:spec_tree": 1,
+    "program_index/contracts.py:spec_tree": 2,
+    "program_index/graph.py:spec_tree": 1,
+    "program_index/stream.py:spec_tree": 1,
+    "program_index/walk.py:spec_tree": 1,
+    "program_structure.py:schema": 2,
+    "program_structure.py:spec_tree": 1,
     "storage.py:spec_tree": 1,
     # 3 → 1 when the three function-body loader imports (get_default_loader +
     # two ResolvedSpec) were hoisted to a single module-top import (lazy_edges
@@ -170,6 +193,12 @@ IMPORTS = {
     # wants recorded.
     "transforms.py:loader": 1,
     "transforms.py:schema": 1,
+    # The transform owners carry the same declared ingestion surface the
+    # facade used to carry; the facade re-exports them for old callers.
+    "transforms_workload.py:loader": 1,
+    "transforms_workload.py:schema": 1,
+    "transforms_callsite.py:loader": 1,
+    "transforms_callsite.py:schema": 1,
 }
 
 
@@ -228,9 +257,10 @@ def _resolved_imports(path: Path) -> Iterator[str]:
 #: import prefixes, files exempt from the FIRST prefix only, the reason).
 DIRECTION_BANS: Tuple[Tuple[Path, Tuple[str, ...], Tuple[str, ...], str], ...] = (
     (EVAL_DIR, ("backend.arch.layout", "backend.inference", "backend.rendering"),
-     ("transforms.py",),
-     "eval's core may not import layout/inference/rendering — transforms.py "
-     "is the one composition seam, and only for layout (CLAUDE.md §2.7)"),
+     ("transforms.py", "transforms_workload.py", "transforms_deployment.py"),
+     "eval's core may not import layout/inference/rendering — the transform "
+     "ownership family is the composition seam, and only for layout "
+     "(CLAUDE.md §2.7)"),
     (ARCH_DIR, ("backend.inference", "backend.rendering", "backend.service"), (),
      "arch is the fact source; inference, rendering and the service layer "
      "read it, never the reverse — a spec the service holds elsewhere reaches "

@@ -52,6 +52,7 @@ dims:
   n_layers: "1"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
 {body}    outputs: [o]
 model_inputs:
@@ -60,7 +61,7 @@ model:
   - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
       dims: {{ n_vocab: d_model, d_model: d_model }},
       weight_axes: [{rep}, {rep}] }}
-  - {{ name: layers, repeat: n_layers, streams: {{ hidden: {{ carries: true }} }}, template: blk, inputs: [embed] }}
+  - {{ name: layers, repeat: n_layers, streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: blk, inputs: [embed] }}
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers],
       weight_axes: [{rep}, {rep}] }}

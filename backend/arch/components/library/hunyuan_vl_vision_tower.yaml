@@ -21,6 +21,7 @@
 #                d_vis_ffn, n_vis_layers, n_spatial_merge, d_model, n_vis_pos_slots
 role: aux_block
 description: "HunYuanVL vision tower: patch embed + learned PE + n_vis_layers ViT blocks + PatchMerger projector to text d_model. Singleton wrapper (bare vit.* HF paths)."
+input_kinds: [activation]
 graph:
   vit.embeddings.patch_embedding:  { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # nn.Embedding(num_positions, embed_dim) used only as a weight table

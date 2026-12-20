@@ -26,13 +26,13 @@ def test_both_holders_are_named(tmp_path):
     text = text.replace("match:\n  model_type: [llama]",
                         "match:\n  model_id: [test/dup-template]")
     stack = ("  - { name: layers, repeat: n_layers, template: block, "
-             "inputs: [embed_tokens], streams: { hidden: { carries: true } }}\n")
+             "inputs: [embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}\n")
     assert stack in text
     text = text.replace(stack, (
         '  - { name: layers, repeat: "2", template: block, inputs: [embed_tokens], '
-        "streams: { hidden: { carries: true } }}\n"
+        "streams: {hidden: { edge_kind: activation, carries: true } }}\n"
         '  - { name: more_layers, repeat: "2", template: block, inputs: [layers], '
-        "streams: { hidden: { carries: true } }}\n"))
+        "streams: {hidden: { edge_kind: activation, carries: true } }}\n"))
     text = text.replace("inputs: [layers]}", "inputs: [more_layers]}")
     models = tmp_path / "models"
     models.mkdir()

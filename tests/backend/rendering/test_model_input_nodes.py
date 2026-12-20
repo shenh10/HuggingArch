@@ -17,7 +17,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.inference.framework_bindings import get_binding
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.pipeline import analyze
@@ -54,6 +54,7 @@ def test_each_model_input_is_a_shaped_boundary_input(model_id, reads):
         assert node["tensor_out"] == shape
         edges = [e for e in graph["edges"] if e["src"] == name]
         assert [(e["dst"], e["shape"]) for e in edges] == [(reader, shape)]
+        assert all(edge["kind"] == "tokens" for edge in edges)
 
 
 def test_the_step_draws_no_encoder_input():

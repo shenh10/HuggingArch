@@ -20,8 +20,9 @@ description: "GQA + partial RoPE + asymmetric V head dim + constant V scale, fus
 cache:
   family: GQA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_scale, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_scale, kind: kv }
+input_kinds: [activation]
 graph:
   qkv_proj:
     op: linear

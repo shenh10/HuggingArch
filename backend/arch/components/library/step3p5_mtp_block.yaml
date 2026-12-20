@@ -28,6 +28,7 @@ role: aux_block
 description: "Step 3.5 / 3.7 MTP layer: enorm(next-token embedding) and hnorm(hidden) + concat + eh_proj + inner block; transformer.shared_head.{norm,output} logits as a side output."
 
 inputs: [x, inputs_embeds]
+input_kinds: [activation, activation]
 
 params:
   inner: { kind: component }

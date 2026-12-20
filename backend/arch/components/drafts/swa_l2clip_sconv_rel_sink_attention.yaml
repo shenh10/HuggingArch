@@ -49,8 +49,8 @@ attn_variant: hybrid_sliding
 cache:
   family: SWA
   entries:
-    - { node: k_clip, kind: kv }
-    - { node: v_norm, kind: kv }
+    - { edge_kind: cache, node: k_clip, kind: kv }
+    - { edge_kind: cache, node: v_norm, kind: kv }
 custom_ops:
   rel_logits_contract:
     # `n_rel_heads` is the op's own parameter for the head count; a registered
@@ -72,6 +72,7 @@ custom_ops:
     axis_locked: -1
     formula: "rel_logits[b,h,s,e] = sum_d rel_states[b,h,s,d] * proj[d,e]"
     description: "Contraction of the per-head relative states with the trained bias-vs-distance bank, stored as the naked nn.Parameter <module>.proj [d_rel, rel_extent] (modeling_inkling2.py:215, 223). A registered `linear` cannot take it: the checkpoint's axis order is [in, out] against linear's [out, in], and the operand is the per-head rank-4 rel state. The distance-gather that consumes the result (:224-227) has no layout-law expression, so the chain ends here."
+input_kinds: [activation]
 graph:
   wq_du:           { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head", bias: "0" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   # ScaledL2Clip (modeling_inkling2.py:147-159): x * scale[H, d] on the flat

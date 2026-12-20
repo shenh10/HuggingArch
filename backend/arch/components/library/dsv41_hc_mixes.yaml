@@ -30,6 +30,7 @@ description: "DSv4.1 Block.hc_mixes: rms-scale the flattened n_hidden_copies hid
 # because the HC stream crosses block boundaries in it. Everything below then
 # operates on the flat vector, exactly as the source does.
 inputs: [x, fn, scale, base]   # x: [B,s_ctx,n_hidden_copies·d_model], fn: [d_hc_mix, n_hidden_copies·d_model], scale: [3], base: [d_hc_mix]
+input_kinds: [activation, activation, activation, activation]
 
 graph:
   # `rsqrt = torch.rsqrt(x.square().mean(-1, keepdim=True) + self.norm_eps)` —
@@ -43,6 +44,9 @@ outputs: [split]
 secondary_outputs:
   post: split.post
   comb: split.comb
+secondary_output_kinds:
+  post: activation
+  comb: activation
 
 # No `axioms:` block: there is nothing to state — `hc_mixes` is a method, not a
 # module, and registers no buffer (source/model.py:948-955).

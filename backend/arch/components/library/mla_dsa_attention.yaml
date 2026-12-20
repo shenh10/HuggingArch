@@ -12,13 +12,13 @@ description: "MLA + DSA sparse indexer (top-K KV positions per query). DSv3.2, G
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
     # No format here: the stored format is the serving stack's, declared per
     # model (`quant_context.cache_formats.index_key`) — FP8 with an F32
     # scale per 128 channels for DeepSeek-V3.2 and GLM-MoE-DSA alike. HF's
     # GlmMoeDsaIndexer keeps it BF16; serving does not.
-    - { node: indexer.key_concat, kind: index_key }
+    - { edge_kind: cache, node: indexer.key_concat, kind: index_key }
 
 attn_variant: DSA
 # At decode the KV is read in latent space rather than decompressed —
@@ -32,10 +32,12 @@ variant_phases: [prefill, decode]
 # via the `dsa_topk` stream (config.index_topk_freq=4). A model that declares
 # no such stream (DSv3.2, all-full) leaves this a dormant capability.
 stream_out: { dsa_topk: dsa_topk_mask }
+stream_out_kinds: { dsa_topk: mask }
 # MLA latent + the lightning indexer key (its format per model). The indexer key
 # is per-token and must be cached to score future queries against all
 # past positions — it adds to KV storage even though DSA's top-k makes
 # the read sparse — hence `attn_variant: DSA` over an MLA-shaped cache.
+input_kinds: [activation]
 graph:
   q_a_proj:             { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_a_layernorm:        { op: rmsnorm, in: q_a_proj, dim: d_q_lora, weight_axes: [{ replicated: true }] }

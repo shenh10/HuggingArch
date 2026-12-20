@@ -15,6 +15,7 @@
 #                n_expert_groups (1), n_groups_active (1).
 role: ffn_moe
 description: "MoE: noaux_tc sigmoid router (correction bias stored as gate.bias) + packed fused soft-capped SwiGLU experts (w13/w2), no shared expert. Inkling-2."
+input_kinds: [activation]
 graph:
   gate:     { op: router_noaux_tc, in: x, inner_modules: { e_score_correction_bias: bias } }
   permute:  { op: permute, in: [x, gate] }

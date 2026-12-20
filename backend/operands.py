@@ -23,13 +23,15 @@ So an operand is ONE dict, and the lists are gone:
 * `role` — the part the operand plays to the reader, as the declaration
   states it (`OpSpec.input_roles`: q / k / v / probs / routing / …).
   Absent where the declaration names no part for it.
-* `kind` — what the reader declared it expects here when that is not a
-  plain activation (`OpSpec.input_kinds`: a mask / state / cache edge).
-  Metadata ABOUT the tensor rather than the tensor itself, which is how a
-  reader tells the two apart (`reads_tensor`).
+* `kind` — the edge's kind when it is not a plain activation
+  (`OpSpec.input_kinds`: a tokens / mask / state / cache edge).
+* `usage` — how the reader uses this operand (`OpSpec.input_usages`).
+  A `shape` operand carries metadata about a value tensor — for example
+  the rows an `unpad` keeps — rather than being the tensor the op
+  re-indexes. `value` is the default and stays off the wire.
 * `position` — the position the operand holds in the reader's declared
   signature. Not its index: folding a parameter away drops an operand
-  (`_node_build._drop_operands`) and the ones after it keep the position
+  (`operands.drop_producer`) and the ones after it keep the position
   they were declared at, which is the key the graph diff pairs operands
   with when the op declares no role for them.
 
@@ -44,17 +46,47 @@ rewrite that way rather than rebuilding fields side by side.
 """
 from __future__ import annotations
 
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional
+from typing import (
+    Any,
+    Callable,
+    Dict,
+    Iterable,
+    List,
+    Literal,
+    Mapping,
+    Optional,
+    Required,
+    TypedDict,
+)
 
 #: The node key the operands ride on.
 KEY = "operands"
 
 
+class Operand(TypedDict, total=False):
+    """The typed wire contract for one operand.
+
+    `producer` is required; the other fields are present only when the
+    graph has an answer that differs from the default (empty port, no
+    role, `value` usage).
+    """
+
+    producer: Required[str]
+    port: str
+    role: str
+    # A string on purpose: the wire is open at the edge-kind vocabulary so
+    # the backend can introduce a kind without a frontend edit.  The closed
+    # vocabulary (`op_contract.EdgeKind`) stays a backend-internal contract.
+    kind: str
+    usage: str
+    position: int
+
+
 def make(producer: str, port: str = "", role: Optional[str] = None,
-         kind: Optional[str] = None,
-         position: Optional[int] = None) -> Dict[str, Any]:
-    """One operand. Empty port / absent role stay off the dict, so the
-    payload spells only what the graph actually says."""
+         position: Optional[int] = None, kind: Optional[str] = None,
+         usage: Literal["value", "shape"] = "value") -> Operand:
+    """One operand. Default answers stay off the dict, so the payload
+    spells only what the graph actually says."""
     operand: Dict[str, Any] = {"producer": producer}
     if port:
         operand["port"] = port
@@ -62,12 +94,14 @@ def make(producer: str, port: str = "", role: Optional[str] = None,
         operand["role"] = role
     if kind and kind != "activation":
         operand["kind"] = kind
+    if usage and usage != "value":
+        operand["usage"] = usage
     if position is not None:
         operand["position"] = position
     return operand
 
 
-def of(node: Mapping[str, Any]) -> List[Dict[str, Any]]:
+def of(node: Mapping[str, Any]) -> List[Operand]:
     """The node's operands, in the order it reads them."""
     return list(node.get(KEY) or ())
 
@@ -78,15 +112,23 @@ def producers(node: Mapping[str, Any]) -> List[str]:
 
 
 def reads_tensor(operand: Mapping[str, Any]) -> bool:
-    """Whether this operand is the tensor itself. One the reader declares
-    as a mask / state / cache edge is metadata about that tensor (the rows
-    an `unpad` keeps), and one it says nothing about is the tensor."""
-    return not operand.get("kind")
+    """Whether this operand carries the value the reader computes on.
+
+    A `shape` operand is metadata about a value tensor (the rows an
+    `unpad` keeps); an absent usage is `value`.
+    """
+    return operand.get("usage", "value") == "value"
 
 
 def port_of(operand: Mapping[str, Any]) -> str:
     """The producer's output this operand reads, `""` for the main one."""
     return operand.get("port") or ""
+
+
+def role(operand: Mapping[str, Any]) -> Optional[str]:
+    """The part the operand plays to its reader, or None where the
+    declaration names none."""
+    return operand.get("role")
 
 
 def role_at(node: Mapping[str, Any], index: int) -> Optional[str]:
@@ -102,7 +144,7 @@ def set_(node: Dict[str, Any], operands: Iterable[Mapping[str, Any]]) -> None:
 
 
 def mapped_producers(node: Mapping[str, Any],
-                     rename: Callable[[str], str]) -> List[Dict[str, Any]]:
+                     rename: Callable[[str], str]) -> List[Operand]:
     """The node's operands with each producer renamed — the map form, for
     a caller that rebuilds the node rather than mutating it. Length-
     preserving, so port, role and position ride along untouched."""

@@ -56,7 +56,9 @@ description: "DSv4.1 decoder block with single-pass Hyper-Connections: each sub-
 # called at :1260) the model declares, exactly the inner-stream shape of
 # library/mla_dsa_attention_shared.yaml's `dsa_topk`.
 reads: [hc_pre_mix]
+read_kinds: { hc_pre_mix: activation }
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 
 params:
   attn: { kind: component }
@@ -66,7 +68,7 @@ params:
 # next layer's attention reduce weight.
 stream_out:
   hc_pre_mix: hc_ffn_split
-
+stream_out_kinds: { hc_pre_mix: activation }
 graph:
   # The six F32 nn.Parameters of `Block.__init__` (source/model.py:940-946).
   # Checkpoint paths land flat: layers.X.hc_attn_fn, layers.X.hc_attn_base, ...

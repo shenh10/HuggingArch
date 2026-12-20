@@ -26,6 +26,7 @@
 
 role: ffn_moe
 description: "Vanilla MoE FFN: gate → softmax → greedy top-K → gather → expert bank (swiglu_ffn × n_experts, top-K) + optional n_shared_experts shared experts. Mixtral / DSv2 / Qwen-MoE style."
+input_kinds: [activation]
 graph:
   # Routing pipeline (linear → softmax → top-K → gather) lives in the
   # shared `router_softmax_topk` component, identical to how

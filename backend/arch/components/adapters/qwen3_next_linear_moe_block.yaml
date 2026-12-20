@@ -7,6 +7,7 @@
 role: block
 description: "Qwen3-Next linear-attention layer: pre-norm + gated_delta_net_fused_attention + scaled-shared MoE FFN, naming its attention `linear_attn` as the checkpoint does."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

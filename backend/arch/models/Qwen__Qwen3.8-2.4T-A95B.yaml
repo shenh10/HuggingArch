@@ -66,12 +66,12 @@ model: [{name: model.embed_tokens, inputs: [input_ids], op: embedding, boundary_
     per_layer: {assign: [{type: full, from: config.layer_types, is: full_attention},
         {type: linear, from: config.layer_types, is: linear_attention}], map: {full: {
           template: qwen35_full_moe_block}, linear: {template: qwen35_linear_moe_block}}},
-    inputs: [model.embed_tokens], streams: {hidden: {carries: true}}},
+    inputs: [model.embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }},
   {name: model.norm, op: rmsnorm, dim: d_model, weight_axes: [{replicated: true}], inputs: [model.layers]}, {name: lm_head,
     op: linear, boundary_role: output_head, dims: {in: d_model, out: n_vocab}, weight_axes: [{world: attention, parts: n_vocab, fit: pad}, {replicated: true}], tied_weight: {
       to: model.embed_tokens, when: config.tie_word_embeddings}, inputs: [model.norm]},
   {name: mtp, group: true, aux_kind: mtp, inputs: [model.norm], repeat: n_mtp_layers,
-    streams: {hidden: {carries: true}},
+    streams: { hidden: { edge_kind: activation, carries: true } },
     checkpoint: {prefix: mtp.layers, index: local},
     layers: [
       {name: mtp.pre_fc_norm_embedding, op: rmsnorm, dim: d_model, weight_axes: [{replicated: true}], inputs: [model.embed_tokens]},

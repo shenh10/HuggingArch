@@ -12,6 +12,7 @@ description: "Qwen3.8 full-attention (QSA) decoder block with Hyper-Connection r
 # Formals: the widened stream `x`, and the token ids `input_ids` every decoder
 # layer receives; only the PLE layers (qwen_hc_ple_block, qwen_hc_full_ple_block) read them.
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 graph:
   # ===================== ATTN hyper-connection (read) =====================
   # hc_norm is a GROUPED Qwen4ExpTextRMSNorm(hc*d, group_size=d_model)

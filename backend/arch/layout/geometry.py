@@ -759,7 +759,7 @@ def step_kv(rule: LayoutPropagation, node: Any,
     """`(.., s_in, d)` -> `(.., s_in, d)`: uncached live KV marker.
 
     `step_kv` marks rows this step computes and attends without writing them
-    to a cache (`ops_registry.py`: read, never cached). Because its producer
+    to a cache (`ops_declarations.py`: read, never cached). Because its producer
     is not in `rule.cached_producers`, `_finalize_cached_producer` does not
     gather it. When the sequence axis arrives whole, the layout passes
     through; a cut sequence axis is not yet modelled.

@@ -17,13 +17,14 @@ description: "DSv4 HCA: SWA + sink + q-LoRA + MQA-KV (k_eq_v) + grouped o-LoRA +
 cache:
   family: MLA
   entries:
-    - { node: kv_concat, kind: kv }
-    - { node: compressor, kind: compressed_kv }
+    - { edge_kind: cache, node: kv_concat, kind: kv }
+    - { edge_kind: cache, node: compressor, kind: compressed_kv }
 
 attn_variant: HCA
 # No component-level window field: `cache.family: MLA`, so the SWA contract
 # doesn't apply; per-request KV is derived per-node (kv_concat=windowed
 # min(s_ctx,s_window), compressor=⌈s_ctx/128⌉ stored / ⌊s_ctx/128⌋ read).
+input_kinds: [activation]
 graph:
   wq_a:          { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_norm:        { op: rmsnorm, in: wq_a, dim: d_q_lora, weight_axes: [{ replicated: true }] }

@@ -31,6 +31,7 @@ from backend.arch.schema import (
     ModelLayer,
     ParamSpec,
     check_custom_op_callsite_dims,
+    parse_input_ref,
     parse_custom_ops,
     reject_retired_graph_node_naming,
     resolve_op_declaration,
@@ -100,17 +101,13 @@ _DEFAULT_INPUTS = BlockGraph.model_fields["inputs"].default
 #: Every key this function reads. `_parse_block_graph` reads keys one at a
 #: time rather than `**raw`, so an unrecognised key is not a pydantic error —
 #: it is silence, and the fact the author wrote simply does not exist. The set
-#: has to be the READ set exactly: list a key nothing reads and the gate
-#: promises a channel that isn't there; omit a key that IS read and a valid
-#: block stops loading. Inline `blocks:` do NOT carry `custom_ops`; only
-#: standalone component documents do (`_COMPONENT_SOURCE_KEYS`).
-_BLOCK_GRAPH_SOURCE_KEYS = frozenset({
-    "attn_variant", "cache",
-    "decode_variant",
-    "description", "formula", "graph", "inputs", "outputs", "params",
-    "runtime_dims",
-    "reads", "role", "secondary_outputs", "stream_out", "variant_phases",
-})
+#: is read off `BlockGraph` so the parser and the authoring schema have one
+#: owner. Inline `blocks:` do NOT carry `custom_ops`; only standalone component
+#: documents do (`_COMPONENT_SOURCE_KEYS`).
+_BLOCK_GRAPH_SOURCE_KEYS = frozenset(
+    name for name, field in BlockGraph.model_fields.items()
+    if not (field.json_schema_extra or {}).get("loader_derived")
+)
 
 #: Keys valid in a standalone component YAML file (`library/`, `adapters/`,
 #: `drafts/`). Adds `custom_ops` to `_BLOCK_GRAPH_SOURCE_KEYS`; parsed by
@@ -263,6 +260,13 @@ def _parse_block_graph(raw: Dict[str, Any],
     raw_so = raw.get("stream_out") or {}
     if isinstance(raw_so, dict):
         stream_out = {str(k): str(v) for k, v in raw_so.items()}
+    read_kinds = {
+        str(k): str(v) for k, v in (raw.get("read_kinds") or {}).items()
+    }
+    stream_out_kinds = {
+        str(k): str(v)
+        for k, v in (raw.get("stream_out_kinds") or {}).items()
+    }
 
     runtime_dims_raw = raw.get("runtime_dims") or ()
     if not isinstance(runtime_dims_raw, (list, tuple)):
@@ -312,25 +316,31 @@ def _parse_block_graph(raw: Dict[str, Any],
         )
     attn_variant = raw.get("attn_variant")
     # secondary_outputs: wrapper-level multi-output port declaration.
-    # formula: one-line math summary surfaced on the wrapper UI node.
     secondary_outputs_raw = raw.get("secondary_outputs") or {}
     if not isinstance(secondary_outputs_raw, dict):
         raise ValueError(
             f"secondary_outputs must be a dict mapping port name to "
             f"internal-child ref, got {type(secondary_outputs_raw).__name__}"
         )
-    return BlockGraph(inputs=inputs, graph=graph, outputs=outputs,
+    return BlockGraph(inputs=inputs,
+                      input_kinds=raw.get("input_kinds"),
+                      graph=graph,
+                      outputs=outputs,
                       runtime_dims=runtime_dims,
                       secondary_outputs={str(k): str(v) for k, v in secondary_outputs_raw.items()},
+                      secondary_output_kinds={
+                          str(k): str(v)
+                          for k, v in (raw.get("secondary_output_kinds") or {}).items()},
                       params=params,
                       role=role,
                       decode_variant=raw.get("decode_variant"),
                       variant_phases=tuple(raw.get("variant_phases")
                                            or ("decode",)),
                       description=raw.get("description"),
-                      formula=raw.get("formula") or "",
                       reads=reads,
+                      read_kinds=read_kinds,
                       stream_out=stream_out,
+                      stream_out_kinds=stream_out_kinds,
                       cache=cache,
                       attn_variant=attn_variant)
 
@@ -404,9 +414,135 @@ def parse_component_source(
     runtime_error = graph.runtime_dims_error(custom_ops=custom_ops)
     if runtime_error is not None:
         raise ValueError(f"Component {identity!r}: {runtime_error}")
+    formal_kinds_gap = _component_formal_kinds_gap(
+        raw, graph, custom_ops, identity)
+    if formal_kinds_gap is not None:
+        raise ValueError(formal_kinds_gap)
     if claims_root is not None:
         graph = _attach_claims(graph, identity, claims_root)
     return ComponentDocument(name=identity, graph=graph, custom_ops=custom_ops)
+
+
+def _polymorphic_component_formals(
+    graph: BlockGraph,
+    custom_ops: Optional[Dict[str, CustomOpSpec]] = None,
+) -> frozenset[str]:
+    """The formals every published use leaves polymorphic.
+
+    A component output that is a preserving view follows its declared source
+    through the graph; a formal that source turns out to be is polymorphic —
+    its kind is the caller's edge kind, not the component's to declare. The
+    chain stops at a non-view op or a component call: those own their output
+    kind outright.
+
+    A formal is only exempt when *every* published use is polymorphic: a
+    secondary port or stream with a declared kind, or a node that reads the
+    formal as a value, fixes the formal's kind and it must say which.
+    """
+    def chain_formals(starts: List[str]) -> set[str]:
+        reached: set[str] = set()
+        seen: set[str] = set()
+        pending: List[str] = list(starts)
+        while pending:
+            name = pending.pop()
+            if name in seen:
+                continue
+            seen.add(name)
+            node = graph.graph.get(name)
+            if node is None:
+                continue
+            declaration = resolve_op_declaration(node.op, custom_ops)
+            spec = declaration.spec if declaration is not None else None
+            if spec is None or not getattr(
+                    spec, "preserves_input_kind", False):
+                continue
+            for position in getattr(spec, "preserving_sources", ()) or ():
+                if position >= len(node.inputs):
+                    continue
+                producer, _port = parse_input_ref(
+                    node.inputs[position], graph.graph, custom_ops)
+                if producer in graph.graph:
+                    pending.append(producer)
+                elif producer in graph.inputs:
+                    reached.add(producer)
+        return reached
+
+    polymorphic = chain_formals(list(graph.outputs))
+
+    # A published boundary with a declared kind fixes every formal its own
+    # preserving chain reaches: the port is cache or state even when the
+    # primary output is a passthrough of the same formal.
+    def fixed_boundary_formals(targets) -> set[str]:
+        reached: set[str] = set()
+        for target in targets:
+            producer, _port = parse_input_ref(
+                str(target), graph.graph, custom_ops)
+            if producer in graph.inputs:
+                # A secondary port may publish a formal directly; that
+                # boundary's declared kind fixes the formal outright.
+                reached.add(producer)
+                continue
+            reached.update(chain_formals([producer]))
+        return reached
+
+    polymorphic -= fixed_boundary_formals(graph.secondary_outputs.values())
+    polymorphic -= fixed_boundary_formals(graph.stream_out.values())
+
+    # A formal that any node also reads as a value (at a position that is not
+    # that op's preserving source) carries a kind constraint of the
+    # component's own: an identity passthrough beside a norm does not make
+    # the shared formal polymorphic.
+    value_consumed: set[str] = set()
+    for node in graph.graph.values():
+        declaration = resolve_op_declaration(node.op, custom_ops)
+        spec = declaration.spec if declaration is not None else None
+        preserving_positions = (
+            set(getattr(spec, "preserving_sources", ()) or ())
+            if spec is not None and getattr(
+                spec, "preserves_input_kind", False)
+            else set())
+        for position, ref in enumerate(node.inputs):
+            producer, _port = parse_input_ref(
+                ref, graph.graph, custom_ops)
+            if (producer in graph.inputs
+                    and position not in preserving_positions):
+                value_consumed.add(producer)
+    return frozenset(polymorphic - value_consumed)
+
+
+def _component_formal_kinds_gap(
+    raw: Any,
+    graph: BlockGraph,
+    custom_ops: Optional[Dict[str, CustomOpSpec]],
+    identity: str,
+) -> Optional[str]:
+    """The first standalone-component formal whose edge kind is unstated.
+
+    A component or inline block that states its `inputs:` must also state
+    each formal's kind (`input_kinds`): the caller→formal edge check only
+    answers when the declaration does. The one exception is a formal every
+    published use leaves polymorphic — a preserving output chain traces back
+    to it, no node reads it as a value, and no fixed-kind secondary port or
+    stream publishes it. The schema's default single formal (`x`) is the
+    same contract: unstated is refused, not defaulted.
+    """
+    if not isinstance(raw, dict):
+        return None
+    polymorphic = _polymorphic_component_formals(graph, custom_ops)
+    kinds = graph.input_kinds or ()
+    missing = [
+        name for position, name in enumerate(graph.inputs)
+        if position >= len(kinds) and name not in polymorphic
+    ]
+    if missing:
+        return (
+            f"Component {identity!r} declares its formals "
+            f"({', '.join(graph.inputs)}) but input_kinds states only "
+            f"{len(kinds)} kind(s): {', '.join(missing)} carry no declared "
+            "edge kind. Declare input_kinds for every formal, so a caller "
+            "wiring the wrong stream is refused at this boundary."
+        )
+    return None
 
 
 def _parse_component_document(raw: Any, path: str) -> ComponentDocument:
@@ -733,11 +869,25 @@ def parse_document(raw: Dict[str, Any], path: str) -> SpecDocument:
                 f"got {type(raw_blocks).__name__}"
             )
         root = Path(path).resolve().parents[1]
+        document_custom_ops = (
+            parsed["custom_ops"]
+            if isinstance(parsed.get("custom_ops"), dict)
+            else None)
+        blocks = {}
+        gaps = []
+        for name, bg in (raw_blocks or {}).items():
+            graph = _parse_block_graph(bg, identity=name)
+            gap = _component_formal_kinds_gap(
+                bg, graph, document_custom_ops, name)
+            if gap is not None:
+                gaps.append(gap)
+            blocks[name] = graph
+        if gaps:
+            raise ValueError(f"{path}: {'; '.join(gaps)}")
         parsed["blocks"] = {
             name: _attach_claims(
-                _parse_block_graph(bg, identity=name),
-                name, root)
-            for name, bg in (raw_blocks or {}).items()}
+                graph, name, root)
+            for name, graph in blocks.items()}
     try:
         return SpecDocument(**parsed)
     except ValidationError as e:

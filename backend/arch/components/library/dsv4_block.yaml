@@ -36,6 +36,7 @@ description: "DeepSeek-V4 decoder block with full Hyper-Connection modelling: hc
 # token ids every Block hands its ffn (model.py Block.forward:
 # `x = self.ffn(x, input_ids)`), which the hash-routed MoE reads.
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 
 params:
   attn: { kind: component }

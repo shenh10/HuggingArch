@@ -14,6 +14,7 @@ description: "ViT MHA: separate biased q/k/v/out projections + 2-D axial RoPE on
 cache:
   family: ViT
   entries: []
+input_kinds: [activation]
 graph:
   q_proj:        { op: linear, in: x, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }
   k_proj:        { op: linear, in: x, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head", bias: "1" }, weight_axes: [{ world: attention, parts: n_vis_heads, fit: replica_cells }, { replicated: true }] }

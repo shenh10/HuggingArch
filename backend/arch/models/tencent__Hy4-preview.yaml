@@ -135,6 +135,7 @@ blocks:
   # `model.mtp_layers.0.` (no wrapper module).
   hy4_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: mtp_block_shared_head, in: [x, inputs_embeds], module: null,
                params: { inner: { template: pre_norm, params: { attn: mla_dsa_gated_sink_attention, ffn: moe_ffn_gate_routing_bias_packed_clamped, norm: rmsnorm } } },
@@ -164,8 +165,9 @@ model:
     # stream: full layers (and dense layer 0) compute the top-K; "shared"
     # layers reuse the nearest earlier full layer's selection.
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       dsa_topk:
+        edge_kind: mask
         shape: [B, s_query, n_topk_keys]
         src: "HYV4Model.forward threads `prev_topk_indices` across layers (modeling_hy_v4.py:868-877)"
     # Heterogeneity: indexer_types (full vs shared indexer) is read straight
@@ -218,7 +220,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: hy4_mtp_block

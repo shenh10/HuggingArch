@@ -9,6 +9,7 @@ params:
   ffn:  { kind: component }
   norm: { kind: component, default: layernorm }
 
+input_kinds: [activation]
 graph:
   self_attn:                { op: <attn>, in: x }
   post_attn_add:            { op: add, in: [x, self_attn], dim: d_model }

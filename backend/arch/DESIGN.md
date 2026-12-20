@@ -155,7 +155,7 @@ address are therefore one stored tensor. The absorbed component declares it
 once, as the file stores it — `kv_b_proj: { op: parameter_tensor, shape:
 [...], tensor_suffix: { weight: .weight } }`, the nn.Linear's weight a form
 holds without running it as a linear — and the build ties the others at that
-address to it (`spec_tree.build._tie_shared_modules`, onto the tie a tied LM
+address to it (`spec_tree.finalization._tie_shared_modules`, onto the tie a tied LM
 head uses: `SpecIRNode.tied_to_uid`, `Program.read_aliases`). An address
 shared by weight holders with no stored parameter among them, or two, is
 refused. Storage, formats, scales, the checkpoint list, residency and the

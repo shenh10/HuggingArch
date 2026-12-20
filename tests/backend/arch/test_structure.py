@@ -25,7 +25,7 @@ def _resolved():
         graph={"wq": GraphNode(op="linear", inputs=["x"], dims={"in": "d_model", "out": "d_model"})},
         outputs=["wq"],
         role="attention",
-        cache=CacheSpec(family="GQA", entries=[{"node": "wq", "kind": "kv"}]),
+        cache=CacheSpec(family="GQA", entries=[{"edge_kind": "cache", "node": "wq", "kind": "kv"}]),
     )
     block = BlockGraph(
         inputs=["x"],

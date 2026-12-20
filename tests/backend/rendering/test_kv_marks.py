@@ -19,7 +19,7 @@ import pytest
 PROJECT_ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.arch.eval import cache as cache_mod
 from backend.arch.eval.formats import known_dtype_bytes
 from backend.arch.layout.physical_cache import (
@@ -195,7 +195,7 @@ def test_serving_graph_qwen3_decode():
     rope_edges = [e for e in _edges(graph["nodes"], graph["edges"])
                   if e["src"] == rope["id"]]
     assert len(rope_edges) == 2
-    assert sorted(bool(e.get("kind")) for e in rope_edges) == [False, True]
+    assert sorted(e.get("kind") for e in rope_edges) == ["activation", "cache"]
     kinds = {e.get("kind") for e in _edges(graph["nodes"], graph["edges"])}
     assert "cache" in kinds
 

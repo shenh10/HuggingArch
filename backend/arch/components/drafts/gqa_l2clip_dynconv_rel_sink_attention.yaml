@@ -36,8 +36,8 @@ attn_variant: hybrid
 cache:
   family: GQA
   entries:
-    - { node: k_clip, kind: kv }
-    - { node: v_norm, kind: kv }
+    - { edge_kind: cache, node: k_clip, kind: kv }
+    - { edge_kind: cache, node: v_norm, kind: kv }
     # Each dynamic conv keeps its own kernel_size-column window of its input
     # (cache.update_conv_state, modeling_inkling2.py:447-452); the conv runs
     # in F32 (:438, 445).
@@ -58,9 +58,10 @@ cache:
     # engine's two placeable custom-op families) — an engine capability gap
     # (no `window`-category layout law for custom ops), not a structural
     # choice; see dynamic_tap_short_conv's own note.
-    - { state: k_conv_state, kind: recurrent_state, carrier: k_sconv, shape: [C, kernel_size], dtype: F32 }
-    - { state: v_conv_state, kind: recurrent_state, carrier: v_sconv, shape: [C, kernel_size], dtype: F32 }
+    - { edge_kind: state, state: k_conv_state, kind: recurrent_state, carrier: k_sconv, shape: [C, kernel_size], dtype: F32 }
+    - { edge_kind: state, state: v_conv_state, kind: recurrent_state, carrier: v_sconv, shape: [C, kernel_size], dtype: F32 }
 inputs: [xq, xk, xv]
+input_kinds: [activation, activation, activation]
 custom_ops:
   dynamic_tap_short_conv:
     # One causal depthwise convolution whose taps are per token: the static

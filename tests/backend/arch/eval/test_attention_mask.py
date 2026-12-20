@@ -115,7 +115,8 @@ def _overlay_without_mask(tmp_path: Path, stem: str) -> object:
     model = yaml.safe_load((PROJECT_ROOT / "backend" / "arch" / "models"
                             / f"{stem}.yaml").read_text())
     model.setdefault("blocks", {})["unmasked_vision_block"] = {
-        k: block[k] for k in ("description", "graph", "outputs")}
+        k: block[k] for k in ("description", "input_kinds", "graph", "outputs")
+        if k in block}
     for layer in model["model"]:
         for sub in layer.get("layers", []) if isinstance(layer, dict) else []:
             if sub.get("template") == "qwen35_vision_block":

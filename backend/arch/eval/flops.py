@@ -72,11 +72,12 @@ speed-of-light figure. RoPE under this rule: `x' = x·cos − y·sin`,
 `y' = y·cos + x·sin` is 4 multiplies and 2 adds per rotated pair, 3 per
 rotated element (vLLM `csrc/libtorch_stable/pos_encoding_kernels.cu:31-32`).
 
-Coefficients not yet re-derived under this rule are known debt, not a second
-convention: `exp` (registry 2, rule 1), `neg_exp` (3, 2), `silu` (4, 5),
-`softplus` (5, 3), `tanh` (5, 1), `gelu` (8, 5), `gelu_tanh` (8, 9), `situ`
-(11, 8), `rmsnorm` (2, 4), `rmsnorm_unscaled` (2, 3), `l2norm` (2, 3),
-`layernorm` (2, 7); and `clamp` counts 1 where a two-sided bound is 2.
+These coefficients follow one rule, not a second convention. The formerly
+outstanding declarations now read: `exp` 1, `neg_exp` 2, `silu` 5,
+`softplus` 3, `tanh` 1, `gelu` 5, `gelu_tanh` 9, `situ` 8, `rmsnorm` 4,
+`rmsnorm_unscaled` 3, `l2norm` 3, `layernorm` 7, and two-sided `clamp` 2.
+The focused coefficient contract in `test_eval_flops.py` keeps that list from
+drifting back to a hand-picked value.
 
 What this does NOT do
 ---------------------

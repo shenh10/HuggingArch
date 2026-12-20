@@ -26,7 +26,7 @@
             "act_peak_bytes_per_rank": 8017920,
             "act_read_bytes": 33643008,
             "act_write_bytes": 31334912,
-            "flops": 365475931520,
+            "flops": 365647025408,
             "handoff_rows": {
               "deepstack_feat_video": [
                 98,
@@ -44,7 +44,7 @@
             "act_peak_bytes_per_rank": 6663168,
             "act_read_bytes": 16821504,
             "act_write_bytes": 15667456,
-            "flops": 182737965760,
+            "flops": 182823512704,
             "handoff_rows": {
               "deepstack_feat": [
                 49,
@@ -85,7 +85,7 @@
             "act_peak_bytes_per_rank": 16396800,
             "act_read_bytes": 69081600,
             "act_write_bytes": 64135680,
-            "flops": 777208575360,
+            "flops": 777575205120,
             "handoff_rows": {
               "deepstack_feat_video": [
                 210,
@@ -103,7 +103,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 77120512,
             "act_write_bytes": 72504320,
-            "flops": 750402037504,
+            "flops": 750744225280,
             "handoff_rows": {
               "deepstack_feat": [
                 196,
@@ -146,7 +146,7 @@
             "act_peak_bytes_per_rank": 8017920,
             "act_read_bytes": 33643008,
             "act_write_bytes": 31334912,
-            "flops": 365475931520,
+            "flops": 365647025408,
             "handoff_rows": {
               "deepstack_feat_video": [
                 98,
@@ -164,7 +164,7 @@
             "act_peak_bytes_per_rank": 6663168,
             "act_read_bytes": 16821504,
             "act_write_bytes": 15667456,
-            "flops": 182737965760,
+            "flops": 182823512704,
             "handoff_rows": {
               "deepstack_feat": [
                 49,
@@ -205,7 +205,7 @@
             "act_peak_bytes_per_rank": 11114496,
             "act_read_bytes": 69081600,
             "act_write_bytes": 64135680,
-            "flops": 777208575360,
+            "flops": 777575205120,
             "handoff_rows": {
               "deepstack_feat_video": [
                 210,
@@ -223,7 +223,7 @@
             "act_peak_bytes_per_rank": 10727424,
             "act_read_bytes": 77120512,
             "act_write_bytes": 72504320,
-            "flops": 750402037504,
+            "flops": 750744225280,
             "handoff_rows": {
               "deepstack_feat": [
                 196,
@@ -268,7 +268,7 @@
             "act_peak_bytes_per_rank": 7651840,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27421184,
-            "flops": 340026413440,
+            "flops": 340194797824,
             "handoff_rows": {
               "model.video": [
                 98
@@ -281,7 +281,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13710592,
-            "flops": 170013206720,
+            "flops": 170097398912,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -317,7 +317,7 @@
             "act_peak_bytes_per_rank": 16396800,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55749120,
-            "flops": 722673893760,
+            "flops": 723034717440,
             "handoff_rows": {
               "model.video": [
                 210
@@ -330,7 +330,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64676864,
-            "flops": 699503001344,
+            "flops": 699839770112,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -368,7 +368,7 @@
             "act_peak_bytes_per_rank": 7114752,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27421184,
-            "flops": 340026413440,
+            "flops": 340194797824,
             "handoff_rows": {
               "model.video": [
                 98
@@ -381,7 +381,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13710592,
-            "flops": 170013206720,
+            "flops": 170097398912,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -417,7 +417,7 @@
             "act_peak_bytes_per_rank": 9179136,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55749120,
-            "flops": 722673893760,
+            "flops": 723034717440,
             "handoff_rows": {
               "model.video": [
                 210
@@ -430,7 +430,7 @@
             "act_peak_bytes_per_rank": 8921088,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64676864,
-            "flops": 699503001344,
+            "flops": 699839770112,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -470,7 +470,7 @@
             "act_peak_bytes_per_rank": 7651840,
             "act_read_bytes": 30030336,
             "act_write_bytes": 28023296,
-            "flops": 342801246592,
+            "flops": 342969630976,
             "handoff_rows": {
               "model.video": [
                 98
@@ -483,7 +483,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 14011648,
-            "flops": 171400623296,
+            "flops": 171484815488,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -519,7 +519,7 @@
             "act_peak_bytes_per_rank": 16396800,
             "act_read_bytes": 61340160,
             "act_write_bytes": 57039360,
-            "flops": 728619964800,
+            "flops": 728980788480,
             "handoff_rows": {
               "model.video": [
                 210
@@ -532,7 +532,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 69895168,
             "act_write_bytes": 65881088,
-            "flops": 705052667648,
+            "flops": 705389436416,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -570,7 +570,7 @@
             "act_peak_bytes_per_rank": 7114752,
             "act_read_bytes": 30030336,
             "act_write_bytes": 28023296,
-            "flops": 342801246592,
+            "flops": 342969630976,
             "handoff_rows": {
               "model.video": [
                 98
@@ -583,7 +583,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 14011648,
-            "flops": 171400623296,
+            "flops": 171484815488,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -619,7 +619,7 @@
             "act_peak_bytes_per_rank": 9179136,
             "act_read_bytes": 61340160,
             "act_write_bytes": 57039360,
-            "flops": 728619964800,
+            "flops": 728980788480,
             "handoff_rows": {
               "model.video": [
                 210
@@ -632,7 +632,7 @@
             "act_peak_bytes_per_rank": 8921088,
             "act_read_bytes": 69895168,
             "act_write_bytes": 65881088,
-            "flops": 705052667648,
+            "flops": 705389436416,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -672,7 +672,7 @@
             "act_peak_bytes_per_rank": 7651840,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27521536,
-            "flops": 340488885632,
+            "flops": 340657270016,
             "handoff_rows": {
               "model.video": [
                 98
@@ -685,7 +685,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13760768,
-            "flops": 170244442816,
+            "flops": 170328635008,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -721,7 +721,7 @@
             "act_peak_bytes_per_rank": 16396800,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55964160,
-            "flops": 723664905600,
+            "flops": 724025729280,
             "handoff_rows": {
               "model.video": [
                 210
@@ -734,7 +734,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64877568,
-            "flops": 700427945728,
+            "flops": 700764714496,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -772,7 +772,7 @@
             "act_peak_bytes_per_rank": 7114752,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27521536,
-            "flops": 340488885632,
+            "flops": 340657270016,
             "handoff_rows": {
               "model.video": [
                 98
@@ -785,7 +785,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13760768,
-            "flops": 170244442816,
+            "flops": 170328635008,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -821,7 +821,7 @@
             "act_peak_bytes_per_rank": 9179136,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55964160,
-            "flops": 723664905600,
+            "flops": 724025729280,
             "handoff_rows": {
               "model.video": [
                 210
@@ -834,7 +834,7 @@
             "act_peak_bytes_per_rank": 8921088,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64877568,
-            "flops": 700427945728,
+            "flops": 700764714496,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -874,7 +874,7 @@
             "act_peak_bytes_per_rank": 7651840,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27421184,
-            "flops": 340026413440,
+            "flops": 340194797824,
             "handoff_rows": {
               "model.video": [
                 98
@@ -887,7 +887,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13710592,
-            "flops": 170013206720,
+            "flops": 170097398912,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -923,7 +923,7 @@
             "act_peak_bytes_per_rank": 16396800,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55749120,
-            "flops": 722673893760,
+            "flops": 723034717440,
             "handoff_rows": {
               "model.video": [
                 210
@@ -936,7 +936,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64676864,
-            "flops": 699503001344,
+            "flops": 699839770112,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -974,7 +974,7 @@
             "act_peak_bytes_per_rank": 7114752,
             "act_read_bytes": 30030336,
             "act_write_bytes": 27421184,
-            "flops": 340026413440,
+            "flops": 340194797824,
             "handoff_rows": {
               "model.video": [
                 98
@@ -987,7 +987,7 @@
             "act_peak_bytes_per_rank": 6211584,
             "act_read_bytes": 15015168,
             "act_write_bytes": 13710592,
-            "flops": 170013206720,
+            "flops": 170097398912,
             "handoff_rows": {
               "model.visual": [
                 49
@@ -1023,7 +1023,7 @@
             "act_peak_bytes_per_rank": 9179136,
             "act_read_bytes": 61340160,
             "act_write_bytes": 55749120,
-            "flops": 722673893760,
+            "flops": 723034717440,
             "handoff_rows": {
               "model.video": [
                 210
@@ -1036,7 +1036,7 @@
             "act_peak_bytes_per_rank": 8921088,
             "act_read_bytes": 69895168,
             "act_write_bytes": 64676864,
-            "flops": 699503001344,
+            "flops": 699839770112,
             "handoff_rows": {
               "model.visual": [
                 196
@@ -1081,7 +1081,7 @@
             "act_peak_bytes_per_rank": 3407872,
             "act_read_bytes": 11829760,
             "act_write_bytes": 10518528,
-            "flops": 34407170048,
+            "flops": 34412150784,
             "handoff_rows": {
               "audio": [
                 32
@@ -1094,7 +1094,7 @@
             "act_peak_bytes_per_rank": 11841536,
             "act_read_bytes": 80532480,
             "act_write_bytes": 74109952,
-            "flops": 554713865728,
+            "flops": 554821142016,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 98
@@ -1107,7 +1107,7 @@
             "act_peak_bytes_per_rank": 5920768,
             "act_read_bytes": 40266240,
             "act_write_bytes": 37054976,
-            "flops": 277356932864,
+            "flops": 277410571008,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 49
@@ -1148,7 +1148,7 @@
             "act_peak_bytes_per_rank": 40042496,
             "act_read_bytes": 138999680,
             "act_write_bytes": 123592704,
-            "flops": 404284248064,
+            "flops": 404342771712,
             "handoff_rows": {
               "audio": [
                 376
@@ -1161,7 +1161,7 @@
             "act_peak_bytes_per_rank": 25374720,
             "act_read_bytes": 166548480,
             "act_write_bytes": 152785920,
-            "flops": 1185671662080,
+            "flops": 1185901539840,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 210
@@ -1174,7 +1174,7 @@
             "act_peak_bytes_per_rank": 42147840,
             "act_read_bytes": 180733952,
             "act_write_bytes": 167888896,
-            "flops": 1116228965888,
+            "flops": 1116443518464,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 196
@@ -1217,7 +1217,7 @@
             "act_peak_bytes_per_rank": 3407872,
             "act_read_bytes": 11829760,
             "act_write_bytes": 10518528,
-            "flops": 34407170048,
+            "flops": 34412150784,
             "handoff_rows": {
               "audio": [
                 32
@@ -1230,7 +1230,7 @@
             "act_peak_bytes_per_rank": 3211264,
             "act_read_bytes": 80532480,
             "act_write_bytes": 74109952,
-            "flops": 554713865728,
+            "flops": 554821142016,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 98
@@ -1243,7 +1243,7 @@
             "act_peak_bytes_per_rank": 1605632,
             "act_read_bytes": 40266240,
             "act_write_bytes": 37054976,
-            "flops": 277356932864,
+            "flops": 277410571008,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 49
@@ -1284,7 +1284,7 @@
             "act_peak_bytes_per_rank": 40042496,
             "act_read_bytes": 138999680,
             "act_write_bytes": 123592704,
-            "flops": 404284248064,
+            "flops": 404342771712,
             "handoff_rows": {
               "audio": [
                 376
@@ -1297,7 +1297,7 @@
             "act_peak_bytes_per_rank": 6881280,
             "act_read_bytes": 166548480,
             "act_write_bytes": 152785920,
-            "flops": 1185671662080,
+            "flops": 1185901539840,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 210
@@ -1310,7 +1310,7 @@
             "act_peak_bytes_per_rank": 7024640,
             "act_read_bytes": 180733952,
             "act_write_bytes": 167888896,
-            "flops": 1116228965888,
+            "flops": 1116443518464,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 196
@@ -1355,7 +1355,7 @@
             "act_peak_bytes_per_rank": 3407872,
             "act_read_bytes": 11829760,
             "act_write_bytes": 10649600,
-            "flops": 36554653696,
+            "flops": 36559634432,
             "handoff_rows": {
               "audio": [
                 32
@@ -1368,7 +1368,7 @@
             "act_peak_bytes_per_rank": 11841536,
             "act_read_bytes": 80532480,
             "act_write_bytes": 74511360,
-            "flops": 556769074688,
+            "flops": 556876350976,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 98
@@ -1381,7 +1381,7 @@
             "act_peak_bytes_per_rank": 5920768,
             "act_read_bytes": 40266240,
             "act_write_bytes": 37255680,
-            "flops": 278384537344,
+            "flops": 278438175488,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 49
@@ -1422,7 +1422,7 @@
             "act_peak_bytes_per_rank": 40042496,
             "act_read_bytes": 138999680,
             "act_write_bytes": 125132800,
-            "flops": 429517180928,
+            "flops": 429575704576,
             "handoff_rows": {
               "audio": [
                 376
@@ -1435,7 +1435,7 @@
             "act_peak_bytes_per_rank": 25374720,
             "act_read_bytes": 166548480,
             "act_write_bytes": 153646080,
-            "flops": 1190075681280,
+            "flops": 1190305559040,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 210
@@ -1448,7 +1448,7 @@
             "act_peak_bytes_per_rank": 42147840,
             "act_read_bytes": 180733952,
             "act_write_bytes": 168691712,
-            "flops": 1120339383808,
+            "flops": 1120553936384,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 196
@@ -1491,7 +1491,7 @@
             "act_peak_bytes_per_rank": 3407872,
             "act_read_bytes": 11829760,
             "act_write_bytes": 10649600,
-            "flops": 36554653696,
+            "flops": 36559634432,
             "handoff_rows": {
               "audio": [
                 32
@@ -1504,7 +1504,7 @@
             "act_peak_bytes_per_rank": 3211264,
             "act_read_bytes": 80532480,
             "act_write_bytes": 74511360,
-            "flops": 556769074688,
+            "flops": 556876350976,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 98
@@ -1517,7 +1517,7 @@
             "act_peak_bytes_per_rank": 1605632,
             "act_read_bytes": 40266240,
             "act_write_bytes": 37255680,
-            "flops": 278384537344,
+            "flops": 278438175488,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 49
@@ -1558,7 +1558,7 @@
             "act_peak_bytes_per_rank": 40042496,
             "act_read_bytes": 138999680,
             "act_write_bytes": 125132800,
-            "flops": 429517180928,
+            "flops": 429575704576,
             "handoff_rows": {
               "audio": [
                 376
@@ -1571,7 +1571,7 @@
             "act_peak_bytes_per_rank": 6881280,
             "act_read_bytes": 166548480,
             "act_write_bytes": 153646080,
-            "flops": 1190075681280,
+            "flops": 1190305559040,
             "handoff_rows": {
               "video.merger.mlp.2": [
                 210
@@ -1584,7 +1584,7 @@
             "act_peak_bytes_per_rank": 7024640,
             "act_read_bytes": 180733952,
             "act_write_bytes": 168691712,
-            "flops": 1120339383808,
+            "flops": 1120553936384,
             "handoff_rows": {
               "visual.merger.mlp.2": [
                 196
@@ -1617,7 +1617,7 @@
             "act_peak_bytes_per_rank": 1204224,
             "act_read_bytes": 3178840,
             "act_write_bytes": 3000384,
-            "flops": 41444130304,
+            "flops": 41454991872,
             "handoff_rows": {
               "vision": [
                 10
@@ -1646,7 +1646,7 @@
             "act_peak_bytes_per_rank": 4816896,
             "act_read_bytes": 13217376,
             "act_write_bytes": 12534272,
-            "flops": 167059922944,
+            "flops": 167103369216,
             "handoff_rows": {
               "vision": [
                 34
@@ -1677,7 +1677,7 @@
             "act_peak_bytes_per_rank": 301056,
             "act_read_bytes": 3178840,
             "act_write_bytes": 3000384,
-            "flops": 41444130304,
+            "flops": 41454991872,
             "handoff_rows": {
               "vision": [
                 10
@@ -1706,7 +1706,7 @@
             "act_peak_bytes_per_rank": 1204224,
             "act_read_bytes": 13217376,
             "act_write_bytes": 12534272,
-            "flops": 167059922944,
+            "flops": 167103369216,
             "handoff_rows": {
               "vision": [
                 34
@@ -1764,7 +1764,7 @@
             "act_peak_bytes_per_rank": 21504000,
             "act_read_bytes": 16343040,
             "act_write_bytes": 14622720,
-            "flops": 23131422720,
+            "flops": 23151851520,
             "handoff_rows": {
               "video.unpad": [
                 196
@@ -1777,7 +1777,7 @@
             "act_peak_bytes_per_rank": 21504000,
             "act_read_bytes": 16343040,
             "act_write_bytes": 14622720,
-            "flops": 23131422720,
+            "flops": 23151851520,
             "handoff_rows": {
               "vision.unpad": [
                 49
@@ -1831,7 +1831,7 @@
             "act_peak_bytes_per_rank": 27955200,
             "act_read_bytes": 40857600,
             "act_write_bytes": 36556800,
-            "flops": 57828556800,
+            "flops": 57879628800,
             "handoff_rows": {
               "video.unpad": [
                 350
@@ -1844,7 +1844,7 @@
             "act_peak_bytes_per_rank": 25804800,
             "act_read_bytes": 32686080,
             "act_write_bytes": 29245440,
-            "flops": 46262845440,
+            "flops": 46303703040,
             "handoff_rows": {
               "vision.unpad": [
                 196
@@ -1900,7 +1900,7 @@
             "act_peak_bytes_per_rank": 21504000,
             "act_read_bytes": 16343040,
             "act_write_bytes": 14622720,
-            "flops": 23131422720,
+            "flops": 23151851520,
             "handoff_rows": {
               "video.unpad": [
                 196
@@ -1913,7 +1913,7 @@
             "act_peak_bytes_per_rank": 21504000,
             "act_read_bytes": 16343040,
             "act_write_bytes": 14622720,
-            "flops": 23131422720,
+            "flops": 23151851520,
             "handoff_rows": {
               "vision.unpad": [
                 49
@@ -1967,7 +1967,7 @@
             "act_peak_bytes_per_rank": 27955200,
             "act_read_bytes": 40857600,
             "act_write_bytes": 36556800,
-            "flops": 57828556800,
+            "flops": 57879628800,
             "handoff_rows": {
               "video.unpad": [
                 350
@@ -1980,7 +1980,7 @@
             "act_peak_bytes_per_rank": 25804800,
             "act_read_bytes": 32686080,
             "act_write_bytes": 29245440,
-            "flops": 46262845440,
+            "flops": 46303703040,
             "handoff_rows": {
               "vision.unpad": [
                 196
@@ -2013,7 +2013,7 @@
             "act_peak_bytes_per_rank": 10340352,
             "act_read_bytes": 15095136,
             "act_write_bytes": 14663936,
-            "flops": 171897917632,
+            "flops": 171983238784,
             "handoff_rows": {
               "vision": [
                 49
@@ -2042,7 +2042,7 @@
             "act_peak_bytes_per_rank": 23281664,
             "act_read_bytes": 70215040,
             "act_write_bytes": 68490240,
-            "flops": 707041844992,
+            "flops": 707383129600,
             "handoff_rows": {
               "vision": [
                 196
@@ -2073,7 +2073,7 @@
             "act_peak_bytes_per_rank": 10340352,
             "act_read_bytes": 15095136,
             "act_write_bytes": 14663936,
-            "flops": 171897917632,
+            "flops": 171983238784,
             "handoff_rows": {
               "vision": [
                 49
@@ -2102,7 +2102,7 @@
             "act_peak_bytes_per_rank": 13049856,
             "act_read_bytes": 70215040,
             "act_write_bytes": 68490240,
-            "flops": 707041844992,
+            "flops": 707383129600,
             "handoff_rows": {
               "vision": [
                 196
@@ -2135,7 +2135,7 @@
             "act_peak_bytes_per_rank": 9191424,
             "act_read_bytes": 14819168,
             "act_write_bytes": 14488320,
-            "flops": 166823875904,
+            "flops": 166867729728,
             "handoff_rows": {
               "vision": [
                 49
@@ -2164,7 +2164,7 @@
             "act_peak_bytes_per_rank": 18765824,
             "act_read_bytes": 66652544,
             "act_write_bytes": 65329152,
-            "flops": 693035452928,
+            "flops": 693210868224,
             "handoff_rows": {
               "vision": [
                 196
@@ -2195,7 +2195,7 @@
             "act_peak_bytes_per_rank": 9191424,
             "act_read_bytes": 14819168,
             "act_write_bytes": 14488320,
-            "flops": 166823875904,
+            "flops": 166867729728,
             "handoff_rows": {
               "vision": [
                 49
@@ -2224,7 +2224,7 @@
             "act_peak_bytes_per_rank": 18765824,
             "act_read_bytes": 66652544,
             "act_write_bytes": 65329152,
-            "flops": 693035452928,
+            "flops": 693210868224,
             "handoff_rows": {
               "vision": [
                 196
@@ -2257,7 +2257,7 @@
             "act_peak_bytes_per_rank": 9191424,
             "act_read_bytes": 14819168,
             "act_write_bytes": 14488320,
-            "flops": 166823875904,
+            "flops": 166867729728,
             "handoff_rows": {
               "vision": [
                 49
@@ -2286,7 +2286,7 @@
             "act_peak_bytes_per_rank": 18765824,
             "act_read_bytes": 66652544,
             "act_write_bytes": 65329152,
-            "flops": 693035452928,
+            "flops": 693210868224,
             "handoff_rows": {
               "vision": [
                 196
@@ -2317,7 +2317,7 @@
             "act_peak_bytes_per_rank": 9191424,
             "act_read_bytes": 14819168,
             "act_write_bytes": 14488320,
-            "flops": 166823875904,
+            "flops": 166867729728,
             "handoff_rows": {
               "vision": [
                 49
@@ -2346,7 +2346,7 @@
             "act_peak_bytes_per_rank": 18765824,
             "act_read_bytes": 66652544,
             "act_write_bytes": 65329152,
-            "flops": 693035452928,
+            "flops": 693210868224,
             "handoff_rows": {
               "vision": [
                 196
@@ -2380,7 +2380,7 @@
             "act_peak_bytes_per_rank": 484556800,
             "act_read_bytes": 715478400,
             "act_write_bytes": 697069568,
-            "flops": 11672529250304,
+            "flops": 11674502088704,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2410,7 +2410,7 @@
             "act_peak_bytes_per_rank": 969113600,
             "act_read_bytes": 2340925696,
             "act_write_bytes": 2268815360,
-            "flops": 43587978981376,
+            "flops": 43595706904576,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2442,7 +2442,7 @@
             "act_peak_bytes_per_rank": 67837952,
             "act_read_bytes": 715478400,
             "act_write_bytes": 697069568,
-            "flops": 11672529250304,
+            "flops": 11674502088704,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2472,7 +2472,7 @@
             "act_peak_bytes_per_rank": 135675904,
             "act_read_bytes": 2340925696,
             "act_write_bytes": 2268815360,
-            "flops": 43587978981376,
+            "flops": 43595706904576,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2506,7 +2506,7 @@
             "act_peak_bytes_per_rank": 484556800,
             "act_read_bytes": 732091776,
             "act_write_bytes": 713682944,
-            "flops": 11673700493312,
+            "flops": 11675673331712,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2536,7 +2536,7 @@
             "act_peak_bytes_per_rank": 969113600,
             "act_read_bytes": 2406002944,
             "act_write_bytes": 2333892608,
-            "flops": 43592566927360,
+            "flops": 43600294850560,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2568,7 +2568,7 @@
             "act_peak_bytes_per_rank": 67837952,
             "act_read_bytes": 732091776,
             "act_write_bytes": 713682944,
-            "flops": 11673700493312,
+            "flops": 11675673331712,
             "handoff_rows": {
               "vision.rows": [
                 169
@@ -2598,7 +2598,7 @@
             "act_peak_bytes_per_rank": 135675904,
             "act_read_bytes": 2406002944,
             "act_write_bytes": 2333892608,
-            "flops": 43592566927360,
+            "flops": 43600294850560,
             "handoff_rows": {
               "vision.rows": [
                 662
@@ -2631,7 +2631,7 @@
             "act_peak_bytes_per_rank": 38654208,
             "act_read_bytes": 15476992,
             "act_write_bytes": 13475072,
-            "flops": 169232735680,
+            "flops": 169225600896,
             "handoff_rows": {
               "vit": [
                 58
@@ -2660,7 +2660,7 @@
             "act_peak_bytes_per_rank": 41363712,
             "act_read_bytes": 71694336,
             "act_write_bytes": 63718400,
-            "flops": 696381108992,
+            "flops": 696352561664,
             "handoff_rows": {
               "vit": [
                 228
@@ -2691,7 +2691,7 @@
             "act_peak_bytes_per_rank": 38654208,
             "act_read_bytes": 15476992,
             "act_write_bytes": 13475072,
-            "flops": 169232735680,
+            "flops": 169225600896,
             "handoff_rows": {
               "vit": [
                 58
@@ -2720,7 +2720,7 @@
             "act_peak_bytes_per_rank": 41363712,
             "act_read_bytes": 71694336,
             "act_write_bytes": 63718400,
-            "flops": 696381108992,
+            "flops": 696352561664,
             "handoff_rows": {
               "vit": [
                 228
@@ -2760,7 +2760,7 @@
             "act_peak_bytes_per_rank": 55151616,
             "act_read_bytes": 78487552,
             "act_write_bytes": 70389760,
-            "flops": 1847682228224,
+            "flops": 1847584686080,
             "handoff_rows": {
               "video": [
                 224
@@ -2773,7 +2773,7 @@
             "act_peak_bytes_per_rank": 51538944,
             "act_read_bytes": 19631104,
             "act_write_bytes": 17597440,
-            "flops": 461920557056,
+            "flops": 461896171520,
             "handoff_rows": {
               "vit": [
                 56
@@ -2809,7 +2809,7 @@
             "act_peak_bytes_per_rank": 58936320,
             "act_read_bytes": 135129088,
             "act_write_bytes": 120924160,
-            "flops": 3279914086400,
+            "flops": 3279739904000,
             "handoff_rows": {
               "video": [
                 420
@@ -2822,7 +2822,7 @@
             "act_peak_bytes_per_rank": 55151616,
             "act_read_bytes": 88322048,
             "act_write_bytes": 80224256,
-            "flops": 1885938417664,
+            "flops": 1885840875520,
             "handoff_rows": {
               "vit": [
                 224
@@ -2860,7 +2860,7 @@
             "act_peak_bytes_per_rank": 55151616,
             "act_read_bytes": 78487552,
             "act_write_bytes": 70389760,
-            "flops": 1847682228224,
+            "flops": 1847584686080,
             "handoff_rows": {
               "video": [
                 224
@@ -2873,7 +2873,7 @@
             "act_peak_bytes_per_rank": 51538944,
             "act_read_bytes": 19631104,
             "act_write_bytes": 17597440,
-            "flops": 461920557056,
+            "flops": 461896171520,
             "handoff_rows": {
               "vit": [
                 56
@@ -2909,7 +2909,7 @@
             "act_peak_bytes_per_rank": 58936320,
             "act_read_bytes": 135129088,
             "act_write_bytes": 120924160,
-            "flops": 3279914086400,
+            "flops": 3279739904000,
             "handoff_rows": {
               "video": [
                 420
@@ -2922,7 +2922,7 @@
             "act_peak_bytes_per_rank": 55151616,
             "act_read_bytes": 88322048,
             "act_write_bytes": 80224256,
-            "flops": 1885938417664,
+            "flops": 1885840875520,
             "handoff_rows": {
               "vit": [
                 224
@@ -2955,7 +2955,7 @@
             "act_peak_bytes_per_rank": 3631104,
             "act_read_bytes": 15856576,
             "act_write_bytes": 14000192,
-            "flops": 121061972912,
+            "flops": 121053099952,
             "handoff_rows": {
               "visual": [
                 49
@@ -2984,7 +2984,7 @@
             "act_peak_bytes_per_rank": 22988928,
             "act_read_bytes": 73143936,
             "act_write_bytes": 65730688,
-            "flops": 497846593632,
+            "flops": 497811185760,
             "handoff_rows": {
               "visual": [
                 196
@@ -3015,7 +3015,7 @@
             "act_peak_bytes_per_rank": 2899968,
             "act_read_bytes": 15856576,
             "act_write_bytes": 14000192,
-            "flops": 121061972912,
+            "flops": 121053099952,
             "handoff_rows": {
               "visual": [
                 49
@@ -3044,7 +3044,7 @@
             "act_peak_bytes_per_rank": 5308416,
             "act_read_bytes": 73143936,
             "act_write_bytes": 65730688,
-            "flops": 497846593632,
+            "flops": 497811185760,
             "handoff_rows": {
               "visual": [
                 196
@@ -3077,7 +3077,7 @@
             "act_peak_bytes_per_rank": 3631104,
             "act_read_bytes": 15856576,
             "act_write_bytes": 14225984,
-            "flops": 121986816944,
+            "flops": 121977943984,
             "handoff_rows": {
               "visual": [
                 49
@@ -3106,7 +3106,7 @@
             "act_peak_bytes_per_rank": 22988928,
             "act_read_bytes": 73143936,
             "act_write_bytes": 66633856,
-            "flops": 501545969760,
+            "flops": 501510561888,
             "handoff_rows": {
               "visual": [
                 196
@@ -3137,7 +3137,7 @@
             "act_peak_bytes_per_rank": 2899968,
             "act_read_bytes": 15856576,
             "act_write_bytes": 14225984,
-            "flops": 121986816944,
+            "flops": 121977943984,
             "handoff_rows": {
               "visual": [
                 49
@@ -3166,7 +3166,7 @@
             "act_peak_bytes_per_rank": 5308416,
             "act_read_bytes": 73143936,
             "act_write_bytes": 66633856,
-            "flops": 501545969760,
+            "flops": 501510561888,
             "handoff_rows": {
               "visual": [
                 196
@@ -3206,7 +3206,7 @@
             "act_peak_bytes_per_rank": 10436608,
             "act_read_bytes": 56416640,
             "act_write_bytes": 53086208,
-            "flops": 356125564928,
+            "flops": 356283318272,
             "handoff_rows": {
               "model.video.merger.down_proj": [
                 98
@@ -3219,7 +3219,7 @@
             "act_peak_bytes_per_rank": 5218304,
             "act_read_bytes": 28208320,
             "act_write_bytes": 26543104,
-            "flops": 178062782464,
+            "flops": 178141659136,
             "handoff_rows": {
               "model.visual.merger.down_proj": [
                 49
@@ -3255,7 +3255,7 @@
             "act_peak_bytes_per_rank": 22364160,
             "act_read_bytes": 117882240,
             "act_write_bytes": 110745600,
-            "flops": 758411673600,
+            "flops": 758749716480,
             "handoff_rows": {
               "model.video.merger.down_proj": [
                 210
@@ -3268,7 +3268,7 @@
             "act_peak_bytes_per_rank": 22880256,
             "act_read_bytes": 122667776,
             "act_write_bytes": 116006912,
-            "flops": 727651950592,
+            "flops": 727967457280,
             "handoff_rows": {
               "model.visual.merger.down_proj": [
                 196
@@ -3306,7 +3306,7 @@
             "act_peak_bytes_per_rank": 2527616,
             "act_read_bytes": 56416640,
             "act_write_bytes": 53086208,
-            "flops": 356125564928,
+            "flops": 356283318272,
             "handoff_rows": {
               "model.video.merger.down_proj": [
                 98
@@ -3319,7 +3319,7 @@
             "act_peak_bytes_per_rank": 1263808,
             "act_read_bytes": 28208320,
             "act_write_bytes": 26543104,
-            "flops": 178062782464,
+            "flops": 178141659136,
             "handoff_rows": {
               "model.visual.merger.down_proj": [
                 49
@@ -3355,7 +3355,7 @@
             "act_peak_bytes_per_rank": 5416320,
             "act_read_bytes": 117882240,
             "act_write_bytes": 110745600,
-            "flops": 758411673600,
+            "flops": 758749716480,
             "handoff_rows": {
               "model.video.merger.down_proj": [
                 210
@@ -3368,7 +3368,7 @@
             "act_peak_bytes_per_rank": 5055232,
             "act_read_bytes": 122667776,
             "act_write_bytes": 116006912,
-            "flops": 727651950592,
+            "flops": 727967457280,
             "handoff_rows": {
               "model.visual.merger.down_proj": [
                 196

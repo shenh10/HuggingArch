@@ -16,8 +16,9 @@ description: "GQA with a single fused QKV linear (d_model → (n_heads+2Nk)·d_h
 cache:
   family: GQA
   entries:
-    - { node: k_rope, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: k_rope, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   qkv:
     op: linear

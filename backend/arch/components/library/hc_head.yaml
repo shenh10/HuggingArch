@@ -24,6 +24,7 @@
 role: hyper_connection
 description: "Hyper-Connections head reduce: flatten n_hidden_copies copies, project to n_hidden_copies-dim mix vector, sigmoid+scale+bias, weighted reduce → [B,s_ctx,d_model]. Pure-function exit-side mixing. V4-Pro ParallelHead.hc_head and MTPBlock head."
 inputs: [x, fn, scale, base]   # x: [B,s_ctx,n_hidden_copies,d_model], fn: [n_hidden_copies, n_hidden_copies·d_model], scale: [1], base: [n_hidden_copies]
+input_kinds: [activation, activation, activation, activation]
 
 graph:
   flat:    { op: view_merge, in: x }

@@ -207,7 +207,7 @@ recomputes a cost or a byte. Its read surface is pinned by a ratchet test
 | Concern | Location |
 |---|---|
 | Canonical dimension registry | `arch/dims.yaml` + `arch/dims.py` |
-| Primitive `flops_fn` / `params_fn` / `shape_kind` | `arch/ops_base.py` (`OpSpec`), `arch/ops_registry.py` (registrations) |
+| Primitive `flops_fn` / `params_fn` / `shape_kind` | `arch/ops_base.py` (`OpSpec`), `arch/ops_declarations.py` (registrations) |
 | Shape DimMap (axis correspondence) | `arch/axis_propagation.py` |
 | The compiled model (stacks, templates, aliases, contributions) | `arch/eval/program.py` |
 | Value domains | `arch/eval/binding.py` |

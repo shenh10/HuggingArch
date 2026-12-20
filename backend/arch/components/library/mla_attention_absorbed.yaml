@@ -40,8 +40,9 @@ description: "MLA decode-time absorbed form. KV cache held in latent (d_kv_lora+
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
+input_kinds: [activation]
 graph:
   # --- Pre-attention path (identical to decompressed up through the
   #     latent KV computation; kv_b_proj is intentionally absent) ---

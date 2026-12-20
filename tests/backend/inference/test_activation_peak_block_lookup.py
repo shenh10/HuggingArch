@@ -18,6 +18,7 @@ dims:
 blocks:
   blk:
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     graph:
       table: { op: embedding, in: input_ids, dims: { n_vocab: "16", d_model: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       o: { op: add, in: [x, table], dim: d_model }
@@ -29,7 +30,7 @@ model:
       dims: { n_vocab: "32", d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, repeat: n_layers, template: blk, inputs: [embed, input_ids],
-      streams: { hidden: { carries: true } } }
+      streams: { hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: "32" }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }

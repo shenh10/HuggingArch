@@ -23,6 +23,7 @@
 
 description: "CSA2 indexer key projection (the `owns_k` branch): wk + k_norm over the main compressor's pre-RoPE latent, with partial RoPE on the last d_qk_rope dims."
 inputs: [latent]
+input_kinds: [activation]
 graph:
   wk:          { op: linear, role: attention_indexer, in: latent, dims: { in: d_head, out: d_indexer_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
   k_norm:      { op: rmsnorm, role: attention_indexer, in: wk, dim: d_indexer_head, weight_axes: [{ replicated: true }] }

@@ -12,6 +12,7 @@
 role: aux_block
 description: "Qwen3-VL-MoE deepstack merger: 2x2 spatial merge -> post-shuffle LayerNorm(4608) -> fc1 -> gelu -> fc2 to text d_model."
 
+input_kinds: [activation]
 graph:
   merge:       { op: spatial_merge, in: x, dims: { n_spatial_merge: n_spatial_merge } }
   norm:        { op: layernorm, in: merge, dim: d_vis_merge, weight_axes: [{ replicated: true }] }

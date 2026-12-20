@@ -94,7 +94,7 @@ class TestAStackBlockDeclaringACacheIsUnjudged(unittest.TestCase):
             graph={"wq": GraphNode(op="linear", inputs=["x"],
                                    dims={"in": "d_model", "out": "d_model"})},
             outputs=["wq"],
-            cache=CacheSpec(family="SWA", entries=[{"node": "wq", "kind": "kv"}]))
+            cache=CacheSpec(family="SWA", entries=[{"edge_kind": "cache", "node": "wq", "kind": "kv"}]))
         spec = ArchSpec(
         model_inputs={"input_ids": {"kind": "tokens"}},
             name="demo", dims={"d_model": "config.hidden_size"},

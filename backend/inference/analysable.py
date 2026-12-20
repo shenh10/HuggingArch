@@ -56,7 +56,7 @@ from backend.arch.eval.refusal import (
     LayoutRefusal, refusal_stage, stage_context,
 )
 from backend.arch.eval.transforms import Deployment
-from backend.arch.ops_registry import PENDING_OP_PATCH_ENV
+from backend.arch.registry_config import PENDING_OP_PATCH_ENV
 from backend.arch.validate._analysable import Refusal, grouped_findings
 from backend.arch.validate._orchestrator import GateOutcome
 from backend.code_trace.provider import Trace, provider, recording

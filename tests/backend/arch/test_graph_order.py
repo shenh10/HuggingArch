@@ -120,6 +120,24 @@ def test_a_cycle_is_refused_naming_only_its_nodes():
         resolve_block_input_ports(g)
 
 
+def test_input_port_resolution_is_a_pure_projection():
+    from backend.arch.schema.graph import resolve_block_input_ports
+
+    source = _graph(["res", "proj", "norm"])
+    source_nodes = tuple(source.graph.values())
+    projected = resolve_block_input_ports(source)
+
+    assert projected is not source
+    assert tuple(source.graph.values()) == source_nodes
+    assert all(node.resolved_inputs == () for node in source.graph.values())
+    assert projected.graph["res"].resolved_inputs == (
+        ("x", "out"), ("proj", "out"))
+    assert all(
+        projected.graph[name] is not source.graph[name]
+        for name in source.graph)
+    assert projected.graph["norm"].op == source.graph["norm"].op
+
+
 def test_a_ref_that_is_no_node_formal_or_stream_is_refused():
     """A name the graph does not declare has no producer to order after;
     it is refused rather than read as arriving from outside."""

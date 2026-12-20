@@ -78,8 +78,9 @@ model:
     # different variant components (mla_dsa_attention stream_out,
     # mla_dsa_attention_shared reads), not at the block boundary.
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       dsa_topk:
+        edge_kind: mask
         shape: [B, s_query, n_topk_keys]
         src: "GlmMoeDsaAttention.forward threads `prev_topk_indices` across layers"
     # Per-layer template = generators (declaration-order, first-wins) + a
@@ -117,7 +118,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: mtp_block_shared_head

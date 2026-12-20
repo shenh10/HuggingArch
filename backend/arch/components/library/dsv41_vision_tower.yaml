@@ -47,6 +47,7 @@
 
 role: aux_block
 description: "DSv4.1 DeepSeek-ViT vision tower (biased flat patch embed, 32 non-causal 2-D-RoPE SwiGLU blocks, final RMSNorm) + 3x3-unfold Aligner (biased, GELU) + the learned image-span delimiter embeddings. Singleton wrapper — bare checkpoint paths."
+input_kinds: [activation]
 graph:
   # `self.proj(x.flatten(1))` over a flattened 3x14x14 = 588-wide patch.
   vision.patch_embed.proj: { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }

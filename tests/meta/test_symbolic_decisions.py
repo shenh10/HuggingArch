@@ -104,7 +104,7 @@ WHAT THE SCAN CANNOT SEE, STATED RATHER THAN GUESSED
   the second table CLAUDE.md §1 refuses. A new extent-shaped `getattr`
   default is red today — in those gates.
 * Scope is `backend/arch/eval` and `backend/arch/layout` for the first gate.
-  `ops_registry.py`'s `_history_contract` decides `value_of(history[2]) == 0`
+  `ops_declarations.py`'s `_history_contract` decides `value_of(history[2]) == 0`
   with no guard at all, which is this shape outside that scope; it is written
   up beside `ALLOWED_SKIPS` rather than counted twice.
 """
@@ -166,7 +166,13 @@ ALLOWED_DECISIONS = {
     # declared positive `int` (`CachedTensor.__post_init__` refuses <= 0).
     # Measured 1827 times over 17 model/mesh cases: never a Python float.
     # The scan names it because `positions(cache_len, ...)` takes an `Extent`.
-    "backend/arch/eval/cache.py::CachedTensor.bytes_at::bare-division",
+    "backend/arch/eval/cache_contracts.py::CachedTensor.bytes_at::bare-division",
+    # Both guards are Python container facts, not extent decisions:
+    # `_input_rows` compares the NUMBER of sequence axes and refuses an
+    # ambiguous input; `context_sources` asks whether the seed set is empty.
+    # Neither branch reads or compares a row extent.
+    "backend/arch/eval/cache_context.py::_input_rows::order-decision",
+    "backend/arch/eval/cache_context.py::context_sources::zero-test",
     "backend/arch/eval/cache.py::_consumer_law.agreed::equality-decision",
     "backend/arch/eval/cache.py::positions_at::except-TypeError",
     # Three divisions in the Python-FLOAT display domain, which is where
@@ -221,7 +227,7 @@ ALLOWED_DECISIONS = {
     # the line above has already returned False unless `degree` divides every
     # `v` (`any(v % degree for v in values)`). The `int()` refuses an
     # expression rather than dividing one.
-    "backend/arch/eval/fusion.py::GraphCondition.admits_match::bare-division",
+    "backend/arch/eval/fusion_matching.py::GraphCondition.admits_match::bare-division",
     "backend/arch/eval/flops.py::_any_input_voted::order-decision",
     "backend/arch/eval/flops.py::_times_batch::equality-decision",
     "backend/arch/eval/flops.py::bind_labels::equality-decision",
@@ -234,11 +240,11 @@ ALLOWED_DECISIONS = {
     "backend/arch/eval/flops.py::flops_from_shape::zero-test",
     "backend/arch/eval/flops.py::flops_over_operands::order-decision",
     "backend/arch/eval/flops.py::shape_derived_dims::zero-test",
-    "backend/arch/eval/program.py::Program._cut_align::order-decision",
+    "backend/arch/eval/program_index/surface.py::ModelSurfaceIndex.cut_align::order-decision",
     "backend/arch/eval/projection/result.py::_exact_num::equality-decision",
     "backend/arch/eval/projection/result.py::_exact_num::zero-test",
-    "backend/arch/eval/traffic.py::TableRead.scaled::equality-decision",
-    "backend/arch/eval/traffic.py::Traffic.scaled::equality-decision",
+    "backend/arch/eval/traffic_contracts.py::TableRead.scaled::equality-decision",
+    "backend/arch/eval/traffic_contracts.py::Traffic.scaled::equality-decision",
     # Four truth tests on two Python flags, and nothing goes unchecked for
     # them: the magnitude question around all four is `where`'s — whether a
     # branch's fresh rows fall short of the rows it carries is asked of the
@@ -251,14 +257,14 @@ ALLOWED_DECISIONS = {
     # scan names them because taint follows the assignment's right side and
     # not the `and` / `bool()` that settles it, and because a container
     # reached through a local name is no longer visibly a container.
-    "backend/arch/eval/traffic.py::_activation_reads::zero-test",
-    "backend/arch/eval/traffic.py::_activation_reads::zero-test#2",
-    "backend/arch/eval/traffic.py::_activation_reads::zero-test#3",
+    "backend/arch/eval/traffic_reads.py::_activation_reads::zero-test",
+    "backend/arch/eval/traffic_reads.py::_activation_reads::zero-test#2",
+    "backend/arch/eval/traffic_reads.py::_activation_reads::zero-test#3",
     # `len(part.branch.parts) > 1` is a structural count of lineage records,
     # never a magnitude: `ContextBranch.parts` is a tuple of dataclasses and
     # Python's `len` returns an `int` before any extent in those records is
     # read. The scan names it because the tuple's elements carry extents.
-    "backend/arch/eval/traffic.py::_activation_reads::order-decision",
+    "backend/arch/eval/traffic_reads.py::_activation_reads::order-decision",
     # `not branch.gathered` reads a field declared `bool` on
     # `_EdgeBranchRead`, set from `_activation_reads`'s own flag: whether
     # the evaluator says this reader gathers the branch, which no workload
@@ -266,7 +272,7 @@ ALLOWED_DECISIONS = {
     # below, never decided. The scan names it because `branch` is bound by
     # iterating a chain the taint reached, and taint does not stop at a
     # `bool` field.
-    "backend/arch/eval/traffic.py::_settle_gathered_live_reads::zero-test",
+    "backend/arch/eval/traffic_reads.py::_settle_gathered_live_reads::zero-test",
     "backend/arch/eval/traffic.py::_table_read_fractions::equality-decision",
     "backend/arch/layout/attention.py::attn_res_combine::equality-decision",
     "backend/arch/layout/attention.py::attn_res_combine::equality-decision#2",
@@ -361,27 +367,25 @@ ALLOWED_DECISIONS = {
 #: guard, so a symbolic history length compares unequal to 0 and the check
 #: passes. The scan looks for the guard and cannot see it.
 ALLOWED_SKIPS = {
-    "backend/arch/eval/cache.py::_of_component::skip":
-        "a symbolic cached shape leaves `_row_split` -> (None, None), so the quant-scale grouping (inner channel extent x rows) goes untracked; the scan names this `is not None` because the taint is flow-insensitive",
-    "backend/arch/ops_registry.py::_group_items_contract::skip":
+    "backend/arch/ops_declarations.py::_group_items_contract::skip":
         "`None not in (items, per, groups)` -> items == groups x per is not checked",
-    "backend/arch/ops_registry.py::_pad_rows_contract::skip":
+    "backend/arch/ops_declarations.py::_pad_rows_contract::skip":
         "`rows is not None` -> the rows-fit-the-padding check does not run",
-    "backend/arch/ops_registry.py::_pad_rows_contract::skip#2":
+    "backend/arch/ops_declarations.py::_pad_rows_contract::skip#2":
         "`padded is not None` -> same check, the other operand",
-    "backend/arch/ops_registry.py::_patchify_contract::skip":
+    "backend/arch/ops_declarations.py::_patchify_contract::skip":
         "`align is None` -> return: the image side is never checked to be a multiple of the processor's resize factor",
-    "backend/arch/ops_registry.py::_patchify_contract::skip#2":
+    "backend/arch/ops_declarations.py::_patchify_contract::skip#2":
         "`frames is not None` -> the \"a video holds at least one frame\" check does not run",
-    "backend/arch/ops_registry.py::_patchify_contract::skip#3":
+    "backend/arch/ops_declarations.py::_patchify_contract::skip#3":
         "`extent is None` -> continue: this side skips the multiple-of-align check",
-    "backend/arch/ops_registry.py::_scatter_rows_contract::skip":
+    "backend/arch/ops_declarations.py::_scatter_rows_contract::skip":
         "`None not in (x[axis], v[axis])` -> x and v are not checked to agree on B and D",
-    "backend/arch/ops_registry.py::_scatter_rows_contract::skip#2":
+    "backend/arch/ops_declarations.py::_scatter_rows_contract::skip#2":
         "`None not in (x[1], *rows)` -> the scattered rows are not checked to fit the sequence",
-    "backend/arch/ops_registry.py::_unpad_contract::skip":
+    "backend/arch/ops_declarations.py::_unpad_contract::skip":
         "`None not in (x[0], ref[0])` -> x and the unpadded rows are not checked to agree on items",
-    "backend/arch/ops_registry.py::_unpad_contract::skip#2":
+    "backend/arch/ops_declarations.py::_unpad_contract::skip#2":
         "`None not in (x[1], ref[1])` -> valid rows are not checked to fit the padded rows",
 }
 

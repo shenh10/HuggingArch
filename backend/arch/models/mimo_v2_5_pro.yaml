@@ -61,6 +61,7 @@ blocks:
   # the checkpoint names the trailing norm `final_layernorm` and the decoder's
   # second norm `pre_mlp_layernorm`.
   mimo_v2_5_pro_mtp_decoder:
+    input_kinds: [activation]
     graph:
       layer: { op: pre_norm, in: x, module: null,
                params: { attn: swa_partial_rope_sink_fused_qkv_vscale_attention, ffn: swiglu_ffn },
@@ -68,6 +69,7 @@ blocks:
     outputs: [layer]
   mimo_v2_5_pro_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: mtp_block_shared_head, in: [x, inputs_embeds], module: null,
                params: { inner: mimo_v2_5_pro_mtp_decoder },
@@ -87,7 +89,7 @@ model:
     inputs: [embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Layers with moe_layer_freq == 0 (layer 0): full GQA + dense SwiGLU FFN (no sink — add_full_attention_sink_bias=false)
@@ -109,7 +111,7 @@ model:
     checkpoint: { prefix: model.mtp.layers, index: local }
     inputs: [norm]
     layers:
-      - { name: layers, repeat: n_mtp_layers, template: mimo_v2_5_pro_mtp_block , inputs: [norm, embed_tokens], streams: { hidden: { carries: true } }}
+      - { name: layers, repeat: n_mtp_layers, template: mimo_v2_5_pro_mtp_block , inputs: [norm, embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
       # MTP logits use the main lm_head, once per MTP layer (vLLM mimo_v2_mtp.py compute_logits).
       - { name: mtp_logits, op: linear, boundary_role: output_head, repeat: n_mtp_layers, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: lm_head } , inputs: [layers]}
 

@@ -16,7 +16,9 @@ cache:
   family: MLA
   entries: []
 reads: [dsa_topk, mla_latent, mla_rope_key]
+read_kinds: { dsa_topk: mask, mla_latent: cache, mla_rope_key: cache }
 
+input_kinds: [activation]
 graph:
   linear_gate:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_v_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   q_a_proj:             { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

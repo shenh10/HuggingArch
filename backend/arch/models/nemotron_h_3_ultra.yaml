@@ -62,6 +62,7 @@ view:
 # blocks rather than the auto-generated pre_norm templates.
 blocks:
   nemotron_attention_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: gqa_nope_attention, in: norm }
@@ -69,6 +70,7 @@ blocks:
     outputs: [out]
 
   nemotron_mamba_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: nemotron_h_mamba_mixer, in: norm }
@@ -76,6 +78,7 @@ blocks:
     outputs: [out]
 
   nemotron_moe_block:
+    input_kinds: [activation]
     graph:
       norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer: { op: nemotron_h_latent_moe, in: norm }
@@ -99,6 +102,7 @@ blocks:
   # reads it.
   nemotron_mtp_attn_layer:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       enorm:           { op: rmsnorm, in: inputs_embeds, dim: d_model, weight_axes: [{ replicated: true }] }
       hnorm:           { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -111,6 +115,7 @@ blocks:
 
   nemotron_mtp_moe_layer:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       norm:            { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       mixer:           { op: nemotron_h_latent_moe, in: norm }
@@ -127,7 +132,7 @@ model:
     inputs: [backbone.embeddings]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Each layer's mixer is its entry in layers_block_type.
@@ -159,7 +164,7 @@ model:
         inputs: [backbone.norm_f, backbone.embeddings]
         repeat: "2"
         streams:
-          hidden: { carries: true }
+          hidden: { edge_kind: activation, carries: true }
         per_layer:
           assign:
             - { type: attn, layers: ["0"] }

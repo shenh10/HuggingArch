@@ -44,6 +44,7 @@ dims:
   n_ngram_heads: "4"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [n]
@@ -56,7 +57,7 @@ model:
   - {{ name: ngram, op: {op}, inputs: [input_ids], dims: {{ {dims} }},
       weight_axes: {weight_axes}, stored_split: {split} }}
 {after}  - {{ name: layers, template: blk, repeat: "1", inputs: [embed_tokens],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [layers], weight_axes: [{{ replicated: true }}] }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [norm],
       dims: {{ in: d_model, out: n_vocab }},

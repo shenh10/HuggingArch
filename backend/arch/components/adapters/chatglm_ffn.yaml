@@ -9,6 +9,7 @@
 role: ffn_dense
 description: "ChatGLM FFN shim: swiglu_ffn_fused stored as dense_h_to_4h/dense_4h_to_h."
 
+input_kinds: [activation]
 graph:
   ffn:
     module: null

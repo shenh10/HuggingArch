@@ -80,6 +80,7 @@ CORE_DIRS = [
     "backend/api/sweep_runtime.py",
     "backend/api/routes",
     "backend/arch",
+    "backend/operands.py",
     "backend/inference",
     "backend/measure",
     "backend/rendering",

@@ -225,6 +225,7 @@ blocks:
   # TWO entries — [x (the layer entry), attn_sconv] — with the
   # mlp_queries.0 query (modelled as the same mean pool as the other blocks).
   inkling2_first_block:
+    input_kinds: [activation]
     graph:
       attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
@@ -250,6 +251,8 @@ blocks:
   # and before the MLP; standard residual add around attention (:910).
   inkling2_sliding_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
+    input_kinds: [activation]
     graph:
       # Learned-query softmax pooling (Inkling2BlockAttentionResidual,
       # modeling_inkling2.py:833-858) over [history; current entry], scored by
@@ -280,6 +283,8 @@ blocks:
   # entry joins the history its MLP combine reads (:908).
   inkling2_boundary_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
+    input_kinds: [activation]
     graph:
       # Boundary layer: no residual add around attention (residual =
       # attention output, :906-907), and its own entry joins the history its
@@ -308,6 +313,8 @@ blocks:
   # (q_res / k_res / v_res) feed the three input norms (see the header note).
   inkling2_full_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
+    input_kinds: [activation]
     graph:
       # Full layer: the 3-row AttnRes bank (modeling_inkling2.py:924,
       # num_queries=3) emits q/k/v pools from ONE learned-query-attention
@@ -363,12 +370,12 @@ model:
     inputs: [llm.vision_merge]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       # Every Kar layers the layer's ENTRY joins the block_states history
       # (modeling_inkling2.py:1433-1434 — `hidden_states` is the entry, it is
       # updated to the layer's output only on the next line). Later layers
       # read the whole history.
-      block_states: { from: hidden, before: { every: Kar }, read: all,
+      block_states: { edge_kind: activation, from: hidden, before: { every: Kar }, read: all,
                       src: "block_states = torch.cat([block_states.to(hidden_states.device), hidden_states.unsqueeze(-2)], dim=-2)" }
     per_layer:
       assign:

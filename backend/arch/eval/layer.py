@@ -43,15 +43,13 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import (
-    TYPE_CHECKING, Any, Callable, Dict, FrozenSet, Generic, Iterator, Mapping, Optional,
-    Sequence, Tuple, TypeVar,
+    Any, Callable, Dict, FrozenSet, Generic, Iterator, Mapping, Optional,
+    Protocol, Sequence, Tuple, TypeVar, runtime_checkable,
 )
 
+from .activation_surface import ActivationProgramSurface
 from .domain import EVERYWHERE, WalkDomain
-
-if TYPE_CHECKING:  # pragma: no cover - typing only
-    from .node import Identified
-    from .program import Program
+from .program_surface import ProgramValue
 
 T = TypeVar("T")
 U = TypeVar("U")
@@ -60,6 +58,20 @@ K = TypeVar("K")
 
 #: Distinct from a key whose value is legitimately `None`, which is a bucket.
 _MISSING = object()
+
+
+@runtime_checkable
+class LayerProgramSurface(Protocol):
+    """The program facts a layer can ask for after a graph transform.
+
+    A layer is keyed by uid and follows runs; it never needs the whole
+    `Program`. In particular the program after a fusion is a `FusedProgram`,
+    so naming `Program` here would make the stored graph a type-level lie.
+    """
+
+    def by_uid(self, uid: int) -> ProgramValue: ...
+
+    def occurrence_layers(self, uid: int) -> Tuple[Optional[int], ...]: ...
 
 
 class MissingValue(KeyError):
@@ -82,10 +94,20 @@ class Rewrite:
     new graph no longer contains, and a lookup that should fail instead misses
     into whatever uid happens to be reused.
 
-    `origins` maps each NEW node to the old nodes it came from: three
+    `origins` maps each NEW node to the members whose values it took: three
     projections fused into one QKV node map that node to those three. A node
     the transform left alone does not appear (identity is implied), and a node
     it deleted appears nowhere.
+
+    A PURE insertion is not a fusion with one member. It declares itself in
+    `inserted` and has no origin: the transform did not take an old node's
+    value, so `rebase` must not combine one into it. Its values are stated
+    beside the rewrite (`Layer.with_inserted`), by the pass that knows what
+    the inserted launch does. A later fusion may absorb that insertion; its
+    `origins` then name the inserted uid, while `inserted` still says that uid
+    has no value in the walk the composition started from. A layer extended
+    with the insertion's value can therefore combine it with walked values,
+    and a layer that was not extended simply has no value for it.
 
     Storage is deliberately out of scope. Fusion rewrites the COMPUTE graph —
     a fused QKV still reads three weight tensors, each with its own dtype and
@@ -97,6 +119,10 @@ class Rewrite:
 
     origins: Mapping[int, Tuple[int, ...]] = field(default_factory=dict)
     dropped: frozenset = frozenset()
+    #: Uids this rewrite introduced without taking an old node's value. They
+    #: remain named here even after a later rewrite absorbs them, because the
+    #: composition's `origins` may name an insertion as a member.
+    inserted: FrozenSet[int] = frozenset()
     #: Each input of a NEW node, as the input of the old node it carries:
     #: `(new uid, input) -> (old uid, input)`. A fused node reads, at each
     #: input, what the member whose edge it took over read there.
@@ -130,15 +156,22 @@ class Rewrite:
 
     @property
     def added(self) -> frozenset:
-        return frozenset(self.origins)
+        return frozenset(self.origins) | (self.inserted - self.dropped)
 
     def sources(self, uid: int) -> Tuple[int, ...]:
-        """The old nodes `uid` was built from; empty for an untouched node."""
+        """The members `uid` was built from; empty for an untouched node.
+
+        A pure insertion has no members. A node a later fusion made may name
+        an inserted uid as a member; `inserted` classifies that member."""
         return tuple(self.origins.get(uid, ()))
+
+    def is_inserted(self, uid: int) -> bool:
+        """Whether `uid` was introduced without taking an old node's value."""
+        return uid in self.inserted
 
     def is_identity(self) -> bool:
         return (not self.origins and not self.dropped and not self.inputs
-                and not self.taken)
+                and not self.taken and not self.inserted)
 
     def home(self, uid: int) -> int:
         """The old node whose iterations `uid`'s own index."""
@@ -191,7 +224,7 @@ class Rewrite:
             return found[0] if found else None
         return self._run_by.get((old_uid, iteration))
 
-    def iteration_classes(self, program: Any, block: int
+    def iteration_classes(self, program: ActivationProgramSurface, block: int
                           ) -> Tuple[FrozenSet[Optional[int]], ...]:
         """The iterations of block invocation `block` grouped by what runs
         there: two iterations are one class when every node of the block a
@@ -257,6 +290,9 @@ class Rewrite:
         for new_uid, mid_uids in other.origins.items():
             flat: list = []
             for mid in mid_uids:
+                if mid in self.inserted:
+                    flat.append(mid)
+                    continue
                 first = self.origins.get(mid)
                 flat.extend(first if first is not None else (mid,))
             origins[new_uid] = tuple(flat)
@@ -303,6 +339,7 @@ class Rewrite:
             taken[new] = {old: {it: at[it] for it in at if it in kept}
                           for old, at in olds.items()}
         return Rewrite(origins=origins, dropped=self.dropped | other.dropped,
+                       inserted=self.inserted | other.inserted,
                        inputs=inputs, taken=taken, homes=homes,
                        domain=self.domain.meet(other.domain))
 
@@ -318,7 +355,7 @@ class Layer(Generic[T]):
     handed the program a second time alongside it.
     """
 
-    program: Optional["Program"] = None
+    program: Optional[LayerProgramSurface] = None
     values: Mapping[int, T] = field(default_factory=dict)
 
     # -- reading ---------------------------------------------------------
@@ -348,7 +385,7 @@ class Layer(Generic[T]):
         `formulas.zip(shapes).map(render)`, computed when read."""
         return Layer(self.program, {u: fn(v) for u, v in self.values.items()})
 
-    def map_with_node(self, fn: Callable[["Identified", T], U]) -> "Layer[U]":
+    def map_with_node(self, fn: Callable[[ProgramValue, T], U]) -> "Layer[U]":
         """`map`, for derivations that also need the node (an op name, a role)."""
         if self.program is None:
             raise ValueError("map_with_node needs a program to resolve uids")
@@ -415,7 +452,7 @@ class Layer(Generic[T]):
 
     # -- following a graph transform -------------------------------------
 
-    def rebase(self, rw: Rewrite, program: Optional["Program"],
+    def rebase(self, rw: Rewrite, program: Optional[LayerProgramSurface],
                combine: Callable[[Tuple[T, ...]], T]) -> "Layer[T]":
         """Carry this layer across a graph transform.
 
@@ -436,7 +473,8 @@ class Layer(Generic[T]):
                 out[new_uid] = combine(present)
         return Layer(program if program is not None else self.program, out)
 
-    def rebase_counts(self, rw: Rewrite, program: Optional["Program"],
+    def rebase_counts(self, rw: Rewrite,
+                      program: Optional[LayerProgramSurface],
                       held: Optional[Callable[[int, Optional[int]], bool]]
                       = None) -> "Layer[T]":
         """Carry a COUNT layer — how many times each node runs — across a
@@ -449,6 +487,9 @@ class Layer(Generic[T]):
         A count is a number on this path: a symbolic count has no runs to
         take a share of, and is refused rather than branched on."""
         source = self.program
+        if source is None:
+            raise ValueError(
+                "rebase_counts needs a program to know each node's runs")
 
         def runs_of(value: Any, uid: int) -> int:
             try:
@@ -517,7 +558,8 @@ class Layer(Generic[T]):
     # -- building --------------------------------------------------------
 
     @classmethod
-    def build(cls, program: Optional["Program"], pairs) -> "Layer[T]":
+    def build(cls, program: Optional[LayerProgramSurface],
+              pairs) -> "Layer[T]":
         """From `(node_or_uid, value)` pairs."""
         return cls(program, {_uid_of(k): v for k, v in pairs})
 
@@ -525,6 +567,38 @@ class Layer(Generic[T]):
         merged = dict(self.values)
         merged[_uid_of(node)] = value
         return Layer(self.program, merged)
+
+    def with_inserted(self, rw: Rewrite, values: Mapping[Any, T],
+                      program: Optional[LayerProgramSurface] = None
+                      ) -> "Layer[T]":
+        """State the values of nodes `rw` introduced.
+
+        This is the other half of an insertion: `Rewrite.inserted` says the
+        transform made a node without taking a walked value, and this says
+        what that node's fact is. A uid the rewrite did not declare is
+        refused, so a caller cannot smuggle a hand-made row into a layer as
+        if a transform had produced it. Values may cover a subset of the
+        insertions: absence remains an honest absence (`MissingValue`), not a
+        default.
+        """
+        additions: Dict[int, T] = {}
+        for node, value in values.items():
+            uid = _uid_of(node)
+            if uid in additions:
+                raise ValueError(
+                    f"inserted values state uid {uid} more than once")
+            additions[uid] = value
+        unknown = frozenset(additions) - rw.inserted
+        if unknown:
+            raise ValueError(
+                f"uids {sorted(unknown)!r} are not insertions of this rewrite")
+        overlap = frozenset(additions) & frozenset(self.values)
+        if overlap:
+            raise ValueError(
+                f"inserted values collide on UIDs {sorted(overlap)!r}")
+        merged = dict(self.values)
+        merged.update(additions)
+        return Layer(program if program is not None else self.program, merged)
 
     def __repr__(self) -> str:
         return f"Layer(n={len(self.values)})"

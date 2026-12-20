@@ -53,6 +53,7 @@ from backend.rendering._compute_graph import (
     slice_pipeline_fragment,
 )
 from backend.rendering.kv_marks import KVMarks
+from backend.rendering.projection import validate_serving_graph
 from backend.views import declarations
 from backend.views.graph_view import stamp_l1
 
@@ -1280,6 +1281,7 @@ def _compute_graph(
     # groups the engine evaluated.
     graph = declarations.fold_graph(graph)
     stamp_l1(graph.get("nodes") or [])
+    graph = validate_serving_graph(graph)
     return {
         "model": model_id,
         "framework": framework,

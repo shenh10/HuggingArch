@@ -30,6 +30,7 @@
 # Required dims: d_model, d_moe_latent, d_ffn_expert, d_ffn_shared, n_experts, n_route_targets, n_experts_active. Optional: n_expert_groups, n_groups_active.
 role: ffn_moe
 description: "Kimi-K3 Stable LatentMoE: noaux_tc router -> down_proj(d_model->d_moe_latent) -> w1/w3/w2 expert bank in latent space -> latent RMSNorm -> up_proj(d_moe_latent->d_model), plus a wide fused shared expert."
+input_kinds: [activation]
 graph:
   gate:                     { op: router_noaux_tc, in: x }
   routed_expert_down_proj:  { op: linear, role: ffn_moe_latent, in: x, dims: { in: d_model, out: d_moe_latent, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }

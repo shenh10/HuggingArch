@@ -27,11 +27,12 @@ description: "GQA + per-head QK-norm + partial RoPE + MSA sparse indexer (top-K 
 cache:
   family: GQA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_split_heads, kind: kv }
-    - { node: index_key_concat, kind: index_key }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: index_key_concat, kind: index_key }
 
 attn_variant: DSA
+input_kinds: [activation]
 graph:
   # --- main GQA projections + per-head QK-norm + partial RoPE ---
   q_proj:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }

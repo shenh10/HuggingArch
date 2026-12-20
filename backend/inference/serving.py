@@ -55,6 +55,10 @@ class ServingRewrite:
     pre_program: Any
     program: Any
     rewrite: Rewrite
+    #: The insertions that made `pre_program` (comm, then casts), before any
+    #: framework fusion. Layer extensions consume this contract; the final
+    #: `rewrite` is its composition with fusion.
+    pre_rewrite: Rewrite
     materialized: Any
     #: The casts grafted between comm and fusion (`materialize_casts`); the
     #: pre-fusion program is its. Empty on a deployment whose matmuls all
@@ -69,7 +73,7 @@ def rewrite_serving_graph(
     framework_binding: Optional[FrameworkBinding] = None,
     stage: Any = None,
     timing_scope: Optional[FrozenSet[str]] = None,
-    local_shapes: Any = None,
+    local_shapes: Optional[Layer[Shape]] = None,
     answers: Optional[Answers] = None,
 ) -> ServingRewrite:
     """`analysis → materialize_comm → materialize_casts → Framework.rewrite`.
@@ -99,6 +103,7 @@ def rewrite_serving_graph(
     materialized = materialized.with_payload_widths(
         exchange_widths(analysis, casts, materialized))
     pre_program = casts.program
+    pre_rewrite = materialized.rewrite.then(casts.rewrite)
     if framework_binding is None:
         program, rewrite = pre_program, Rewrite()
     else:
@@ -107,32 +112,37 @@ def rewrite_serving_graph(
             UNKNOWN_CARD if answers is None else answers.env).rewrite(
                 pre_program, analysis,
                 (physical_kernel_shapes(analysis) if local_shapes is None
-                 else local_shapes), casts.rewrite, answers)
+                 else local_shapes), pre_rewrite, answers)
     # What a cast on a model input reads is its first reader's input
     # (`CastGraft.rewrite`), across fusion as before it.
-    rewrite = casts.rewrite.then(rewrite)
+    rewrite = pre_rewrite.then(rewrite)
     matches = fusion_matches(pre_program, program, rewrite, FUSION_SCHEMES)
     return ServingRewrite(
         pre_program=pre_program,
         program=program,
         rewrite=rewrite,
+        pre_rewrite=pre_rewrite,
         materialized=materialized,
         casts=casts,
         fusion_matches=matches,
     )
 
 
-def _on_program(layer: Layer[Any], program: Any, extra: Layer[Any] | None = None
-                ) -> Layer[Any]:
-    values = dict(layer.values)
-    if extra is not None:
-        overlap = set(values) & set(extra.values)
-        if overlap:
-            raise ValueError(
-                f"layer extension collides on UIDs {sorted(overlap)!r}"
-            )
-        values.update(extra.values)
-    return Layer(program, values)
+def _on_program(layer: Layer[Any], program: Any,
+                extra: Layer[Any] | None = None,
+                inserted: Rewrite | None = None) -> Layer[Any]:
+    """Put `layer` on `program`, extending it only through an insertion.
+
+    An extension without the rewrite that declares its nodes is a second,
+    unaudited graph transform. `inserted` is therefore required whenever
+    `extra` is supplied.
+    """
+    if extra is None:
+        return Layer(program, layer.values)
+    if inserted is None:
+        raise ValueError("a layer extension needs its insertion rewrite")
+    return Layer(program, layer.values).with_inserted(
+        inserted, extra.values)
 
 
 def _node_definitions(analysis: Any) -> Layer[Any]:
@@ -187,7 +197,8 @@ def _sum(parts: Tuple[Any, ...]) -> Any:
 
 
 def _ratios(active_share: Layer[Any], program: Any,
-            comm_instances: Layer[int]) -> Layer[float]:
+            comm_instances: Layer[int],
+            inserted: Rewrite) -> Layer[float]:
     """`Analysis.active_share` as the float the rows carry.
 
     The share is the walk's (`Evaluator._routed_share` times the copies that
@@ -196,8 +207,8 @@ def _ratios(active_share: Layer[Any], program: Any,
     """
     values = {uid: float(value_of(share))
               for uid, share in active_share.values.items()}
-    values.update({uid: 1.0 for uid in comm_instances.values})
-    return Layer(program, values)
+    return Layer(None, values).with_inserted(
+        inserted, {uid: 1.0 for uid in comm_instances.values}, program)
 
 
 def _untimed_uids(program: Any, timed: FrozenSet[str],
@@ -454,22 +465,25 @@ def build_serving_layers(cell: Any, *,
         pre_program = serving.pre_program
         program = serving.program
         rewrite = serving.rewrite
+        pre_rewrite = serving.pre_rewrite
         matches = serving.fusion_matches
-        pre_cost = _on_program(local_cost, pre_program, materialized.cost)
+        pre_cost = _on_program(local_cost, pre_program, materialized.cost,
+                               pre_rewrite)
         pre_full_cost = _on_program(
-            analysis.cost, pre_program, materialized.cost
+            analysis.cost, pre_program, materialized.cost, pre_rewrite
         )
         pre_shapes = _on_program(
-            local_shapes, pre_program, materialized.shapes
+            local_shapes, pre_program, materialized.shapes, pre_rewrite
         )
         pre_access_shapes = _on_program(
-            local_access_shapes, pre_program, materialized.shapes
+            local_access_shapes, pre_program, materialized.shapes, pre_rewrite
         )
         pre_full_shapes = _on_program(
-            analysis.shapes, pre_program, materialized.shapes
+            analysis.shapes, pre_program, materialized.shapes, pre_rewrite
         )
         pre_instances = _on_program(
-            selected_instances, pre_program, materialized.instances
+            selected_instances, pre_program, materialized.instances,
+            pre_rewrite
         )
         cast_layers = (
             cast_facts(
@@ -482,28 +496,34 @@ def build_serving_layers(cell: Any, *,
         )
         if cast_layers is not None:
             pre_cost = _on_program(
-                pre_cost, pre_program, cast_layers.local_cost)
+                pre_cost, pre_program, cast_layers.local_cost, pre_rewrite)
             pre_full_cost = _on_program(
-                pre_full_cost, pre_program, cast_layers.full_cost)
+                pre_full_cost, pre_program, cast_layers.full_cost,
+                pre_rewrite)
             pre_shapes = _on_program(
-                pre_shapes, pre_program, cast_layers.local_shapes)
+                pre_shapes, pre_program, cast_layers.local_shapes,
+                pre_rewrite)
             pre_access_shapes = _on_program(
-                pre_access_shapes, pre_program, cast_layers.local_shapes)
+                pre_access_shapes, pre_program, cast_layers.local_shapes,
+                pre_rewrite)
             pre_full_shapes = _on_program(
-                pre_full_shapes, pre_program, cast_layers.full_shapes)
+                pre_full_shapes, pre_program, cast_layers.full_shapes,
+                pre_rewrite)
             pre_instances = _on_program(
-                pre_instances, pre_program, cast_layers.instances)
+                pre_instances, pre_program, cast_layers.instances,
+                pre_rewrite)
 
-        if casts:
+        if not pre_rewrite.is_identity():
             # The graft changed the graph the access derivation reads: the
-            # cast is a node with its own read and write, and the consumer's
-            # conversion number is gone from its row. Deriving over the
-            # analysis's program would know neither. An identity rewrite
-            # takes this same derivation below.
+            # cast is a node with its own read and write, the collective is
+            # one of its own, and the consumer's conversion number is gone
+            # from its row. Deriving over the analysis's program would know
+            # neither. An insertion-free rewrite takes the same derivation
+            # below.
             pre_access = physical_access_after_rewrite(
                 analysis,
                 program=pre_program,
-                rewrite=casts.rewrite,
+                rewrite=pre_rewrite,
                 full_cost=pre_full_cost,
                 physical_cost=pre_cost,
                 full_shapes=pre_full_shapes,
@@ -525,13 +545,15 @@ def build_serving_layers(cell: Any, *,
             rewrite, program, cache_mod.KVAccess.union)
         full_cost = pre_full_cost.rebase(rewrite, program, Cost.combine)
         replica_cost = _on_program(
-            analysis.replica_cost, pre_program, materialized.cost
+            analysis.replica_cost, pre_program, materialized.cost,
+            pre_rewrite
         ).rebase(rewrite, program, Cost.combine)
         # The substitution records ride the same rebase as the costs they
         # describe: a fused node's record is the union of its origins'.
         flops_bindings = _on_program(
             cost_plan.flops_bindings, pre_program,
             None if cast_layers is None else cast_layers.flops_bindings,
+            None if cast_layers is None else pre_rewrite,
         ).rebase(rewrite, program, merge_bindings)
         cached = kept_rows(analysis)
         shapes = rebase_shapes(
@@ -566,6 +588,7 @@ def build_serving_layers(cell: Any, *,
             _on_program(analysis.active_share, pre_program),
             pre_program,
             materialized.instances,
+            pre_rewrite,
         )
         ratios = pre_ratios.rebase(rewrite, program, min)
 
@@ -707,7 +730,8 @@ def build_serving_layers(cell: Any, *,
     book = cell.laws
     pre_flops_bindings = _on_program(
         cost_plan.flops_bindings, pre_program,
-        None if cast_layers is None else cast_layers.flops_bindings)
+        None if cast_layers is None else cast_layers.flops_bindings,
+        None if cast_layers is None else pre_rewrite)
     # Where the build is right (`WalkDomain`): every decision it took off
     # what it did not fix — the card, asked through its answerer, and the
     # extents the walk left laws — and the counts its walk took as numbers

@@ -7,14 +7,21 @@ import tempfile
 import textwrap
 
 import pytest
-import torch
+
+try:
+    import torch
+except ModuleNotFoundError:
+    torch = None
 
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment, ParallelConfig
 from backend.arch.loader import SpecLoader
 from backend.arch.ops import OP_REGISTRY
-from kernel_bench.refs import _learned_query_attn_res_reference
+
+
+requires_torch = pytest.mark.skipif(
+    torch is None, reason="torch reference oracle is not installed")
 
 
 os.environ.setdefault("HF_HUB_OFFLINE", "1")
@@ -34,6 +41,7 @@ def _resolved(n_queries: int):
           n_layers: "2"
         blocks:
           block:
+            input_kinds: [activation]
             graph:
               query: {{ op: parameter_tensor, shape: [n_queries, d_model],
                         weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -50,7 +58,7 @@ def _resolved(n_queries: int):
                boundary_role: input_embedding, dims: {{ n_vocab: n_vocab, d_model: d_model }},
                weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
           - {{ name: layers, inputs: [embed], repeat: n_layers,
-               streams: {{ hidden: {{ carries: true }} }}, template: block }}
+               streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: block }}
           - {{ name: head, op: linear, boundary_role: output_head,
                inputs: [layers], dims: {{ in: d_model, out: n_vocab }},
                weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -78,7 +86,10 @@ def _oracle(prefix, history, query):
 
 
 @pytest.mark.parametrize("n_queries", [1, 3])
+@requires_torch
 def test_reference_matches_the_source_formula(n_queries):
+    from kernel_bench.refs import _learned_query_attn_res_reference
+
     torch.manual_seed(7)
     prefix = torch.randn(2, 5, D)
     history = torch.randn(2, 5, 3, D)
@@ -90,7 +101,10 @@ def test_reference_matches_the_source_formula(n_queries):
     torch.testing.assert_close(got, expected, rtol=1e-6, atol=1e-6)
 
 
+@requires_torch
 def test_distinct_queries_produce_distinct_outputs():
+    from kernel_bench.refs import _learned_query_attn_res_reference
+
     torch.manual_seed(11)
     prefix = torch.randn(1, 3, D)
     history = torch.randn(1, 3, 2, D)

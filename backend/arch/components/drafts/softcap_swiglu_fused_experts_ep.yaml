@@ -30,6 +30,7 @@
 #   d_w13_scale_w / d_w2_scale_w (scale-grid widths).
 role: ffn_moe
 description: "Routed expert bank of soft-capped SwiGLU FFNs with FP4/FP8-packed storage, expert-parallel placement (the expert axis splits, the FFN width is held whole) and modelopt-style `_weight_scale`/`_amax` sidecars declared as quantization metadata. Inkling-2 experts."
+input_kinds: [activation]
 graph:
   w13_weight:  { op: packed_quant_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
                  shape: [n_expert_copies, "2 * d_ffn", d_w13_in_stored],

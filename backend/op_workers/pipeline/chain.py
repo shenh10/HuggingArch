@@ -96,7 +96,7 @@ def run_propose_review(
     consume_slot: bool = False,
     on_frame: OnFrame = None,
 ) -> ChainResult:
-    """Propose then review. Never writes `ops_registry.py` on this tree."""
+    """Propose then review. Never writes `ops_declarations.py` on this tree."""
     last = _run_locked(
         op_proposal, op_name, consume_slot,
         lambda: op_proposal.stream_agent(op_name, prep_from_gap(op_name, gap)),

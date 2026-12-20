@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional, Tuple
 from backend.arch import dims as dims_mod
 from backend.arch.eval.dim import algebra, value_of
 
-from . import _operands
+from .. import operands as _operands
 
 
 
@@ -352,20 +352,6 @@ def apply_report_fields(
 # ---- Edge construction ---------------------------------------------------
 
 
-def _port_label(dst_node: dict, input_idx: int) -> str:
-    """What the reader calls the input this edge feeds: the part the
-    operand plays to the op (`q` / `k` / `v` / `probs` / `routing` / …),
-    as the declaration states it and the operand carries it
-    (`_operands`, stamped by `_node_build`).
-
-    `""` where the declaration names no part for this operand — one a
-    reader of the graph does not tell apart (the two addends of an `add`,
-    a per-head parameter wired between `mamba2_scan`'s operands). The
-    shape beside it already says how big the tensor is, so nothing is
-    derived here to stand in for a part nobody declared."""
-    return _operands.role_at(dst_node, input_idx) or ""
-
-
 def build_edges(nodes_list: List[dict]) -> List[dict]:
     """Walk the UI tree, emitting one edge per (src, dst, input_idx)
     triple. Recurses into components, attaching `child_edges` on each
@@ -449,14 +435,15 @@ def build_edges(nodes_list: List[dict]) -> List[dict]:
     # `parent_id is None` = root-level edges.
     edges_at: Dict[Optional[str], List[dict]] = {None: []}
 
-    def _emit_edge(src: str, dst: str, idx: int,
-                   op: str, src_port: str, producer: str) -> None:
+    def _emit_edge(src: str, dst: str, idx: int, op: str,
+                   src_port: str, producer: str,
+                   label: Optional[str]) -> None:
         # The edge leaves `src` — the anchor in the reader's scope — but
-        # the tensor on it is `producer`'s, so the label, the port and the
-        # edge's kind are read off the producer even when a compound
-        # stands for it.
+        # the tensor on it is `producer`'s, so the port, shape and edge
+        # kind are read off the producer even when a compound stands for
+        # it. The label is the one reader-side fact: the role riding on
+        # the operand this edge feeds.
         src_node = global_by_id[producer]
-        dst_node = global_by_id[dst]
         # When the source produces this edge through a NAMED secondary
         # port (`src_port != ""`), prefer that port's shape over the
         # main `tensor_out`. The shape label on a `hc_pre.post` edge
@@ -495,7 +482,11 @@ def build_edges(nodes_list: List[dict]) -> List[dict]:
             "dst": dst,
             "tensor": "",
             "shape": edge_shape,
-            "port_label": _port_label(dst_node, idx),
+            # The operand is the declaration-level object: its role rides
+            # there even after earlier operands were folded away. Its
+            # `position` is a declaration identity for diffing, not an
+            # index into the now-shorter operand list.
+            "port_label": label or "",
         }
         # Edge semantics (7.1): a non-activation producer (a selection /
         # state / cache) marks the edge so the frontend can draw it
@@ -506,9 +497,8 @@ def build_edges(nodes_list: List[dict]) -> List[dict]:
         # publishing several tensors kinds them per port (`port_kinds`).
         port_kinds = src_node.get("port_kinds") or {}
         kind = (port_kinds[src_port] if src_port in port_kinds
-                else src_node.get("output_kind"))
-        if kind:
-            edge["kind"] = kind
+                else src_node.get("output_kind")) or "activation"
+        edge["kind"] = kind
         if src_port:
             edge["src_port"] = src_port
         if src != producer:
@@ -538,8 +528,8 @@ def build_edges(nodes_list: List[dict]) -> List[dict]:
                 src = _anchor(producer, n["id"])
                 if src is None:
                     continue
-                _emit_edge(src, n["id"], idx,
-                           n.get("op", ""), src_port, producer)
+                _emit_edge(src, n["id"], idx, n.get("op", ""), src_port,
+                           producer, _operands.role(operand))
             if n.get("children"):
                 _walk(n["children"])
 

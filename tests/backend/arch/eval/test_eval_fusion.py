@@ -33,6 +33,7 @@ from backend.arch.eval.fusion import (
     rebase_analysis, union_consts)
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import DECODE, Deployment
+from backend.arch.eval.values import Cost
 from backend.arch.eval import traffic
 from backend.arch.eval import dim as dim_mod
 from tests.snapshots import own_walk, shared_program, shared_walk
@@ -147,6 +148,27 @@ class TestCostSurvivesTheRewrite(unittest.TestCase):
                 fused = _leaf_totals(rewritten, walked.instances.rebase_counts(
                     rewritten.rewrite, rewritten.program))
                 self.assertEqual(naive, fused)
+
+    def test_a_fused_norms_cost_is_the_combine_of_its_origins(self):
+        """The fused/rebased walk does not invent `fused_add_rmsnorm` work:
+        its Cost is exactly the origin costs' `Cost.combine`, the law the
+        cost layer's rebase declares. This names the norm case so a bad norm
+        coefficient is caught at the correspondence, not only in a model total."""
+        d = Deployment(_program("meta-llama__Llama-3.2-1B")).at(
+            batch=1, input_tokens=128)
+        naive = shared_walk(d)
+        fused = shared_walk(d.fused(_framework("vllm")))
+        norms = [
+            (new_uid, sources)
+            for new_uid, sources in fused.rewrite.origins.items()
+            if fused.program.by_uid(new_uid).op == "fused_add_rmsnorm"
+        ]
+        self.assertGreater(len(norms), 1)
+        for new_uid, sources in norms:
+            with self.subTest(node=fused.program.by_uid(new_uid).display_path):
+                origins = Cost.combine([
+                    naive.cost.values[uid] for uid in sources])
+                self.assertEqual(fused.cost.values[new_uid], origins)
 
     def test_own_copies_follow_the_rewrite(self):
         """A survivor keeps its own multipliers; a fused node carries its
@@ -289,6 +311,7 @@ dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size, n_heads: "2", d_head: "8" }}
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       q:       {{ op: linear, in: x, dims: {{ in: d_model, out: "n_heads * d_head" }},
                  weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -309,7 +332,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: b, rest: true }}
@@ -326,6 +349,7 @@ dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
         n_vocab: config.vocab_size }}
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       mlp:      {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }},
                   weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -344,7 +368,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: b, rest: true }}
@@ -1855,6 +1879,19 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
         self.assertTrue(tree.fused_layers)
         post = Program(resolved=analysis.program.resolved, ir=tree,
                        schedule=analysis.program.schedule)
+        before_inputs = {
+            node.uid: tuple(ref.raw for ref in node.inputs_obj or ())
+            for node in analysis.program.nodes()
+        }
+        after_inputs = {
+            node.uid: tuple(ref.raw for ref in node.inputs_obj or ())
+            for node in post.nodes()
+        }
+        for uid in set(before_inputs) & set(after_inputs):
+            self.assertEqual(
+                before_inputs[uid], after_inputs[uid],
+                f"surviving node {uid} changed its authored input spelling",
+            )
         staged = [stage.node for stack in post.stacks
                   for stage in stack.stages if hasattr(stage, "node")]
         uids = [node.uid for node in staged]
@@ -2031,7 +2068,7 @@ class TestFrameworkDecidesWhichSchemesExist(unittest.TestCase):
                 ModelLayer(
                     name="layers", template="plain_block", repeat="n_layers",
                     inputs=["embed"],
-                    streams={"hidden": {"carries": True}},
+                    streams={"hidden": {"edge_kind": "activation", "carries": True}},
                 ),
                 ModelLayer(
                     name="lm_head", op="linear", boundary_role="output_head",

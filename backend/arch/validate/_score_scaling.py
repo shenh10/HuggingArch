@@ -37,7 +37,7 @@ from typing import Any, Dict, List, Tuple
 from backend.arch.layout.axis_use import AXIS_USE, NORMALIZE
 from backend.arch.op_names import may_only_cover, op_keyed
 from backend.arch.ops import OP_REGISTRY
-from backend.arch.ops_registry import _zero
+from backend.arch.ops_declarations import _zero
 
 from ._finding import Finding
 

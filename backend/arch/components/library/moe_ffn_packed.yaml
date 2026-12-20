@@ -15,6 +15,7 @@
 
 role: ffn_moe
 description: "MoE with packed/grouped expert weights stored as a single tensor. Step3p5."
+input_kinds: [activation]
 graph:
   gate:                       { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   router_bias:                { op: parameter_vector, dim: n_route_targets, weight_axes: [{ replicated: true }] }

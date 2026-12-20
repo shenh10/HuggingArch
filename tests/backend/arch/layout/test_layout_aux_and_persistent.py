@@ -248,8 +248,10 @@ blocks:
     role: attention
     cache:
       family: GQA
-      entries: [{ node: k_proj, kind: kv }]
+      entries: [{ edge_kind: cache, node: k_proj, kind: kv }]
     stream_out: { shared_kv: k_proj }
+    stream_out_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       q_proj:
         op: linear
@@ -277,6 +279,8 @@ blocks:
     role: attention
     cache: { family: GQA }
     reads: [shared_kv]
+    read_kinds: { shared_kv: cache }
+    input_kinds: [activation]
     graph:
       q_proj:
         op: linear
@@ -296,9 +300,11 @@ blocks:
         weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: replica_cells }]
     outputs: [out]
   self_decoder:
+    input_kinds: [activation]
     graph: { attn: { op: owned_attn, in: x } }
     outputs: [attn]
   cross_decoder:
+    input_kinds: [activation]
     graph: { attn: { op: borrowed_attn, in: x } }
     outputs: [attn]
 model_inputs: { input_ids: { kind: tokens } }
@@ -312,7 +318,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true }, shared_kv: {} }
+    streams: {hidden: { edge_kind: activation, carries: true }, shared_kv: { edge_kind: cache } }
     per_layer:
       assign:
         - { type: s, range: ["0", "0"] }

@@ -34,12 +34,15 @@ dims:
   n_hash_layers: config.num_hash_layers
 blocks:
   a:
+    input_kinds: [activation]
     graph: {{ n: {{ op: rmsnorm, in: x, dim: d_model }} }}
     outputs: [n]
   b:
+    input_kinds: [activation]
     graph: {{ n: {{ op: rmsnorm, in: x, dim: d_model }} }}
     outputs: [n]
   c:
+    input_kinds: [activation]
     graph: {{ n: {{ op: rmsnorm, in: x, dim: d_model }} }}
     outputs: [n]
 model_inputs:
@@ -50,7 +53,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
 {per_layer}
   - {{ name: head, op: linear, boundary_role: output_head,

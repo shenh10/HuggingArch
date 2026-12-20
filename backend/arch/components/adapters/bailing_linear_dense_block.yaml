@@ -8,6 +8,7 @@
 role: block
 description: "Bailing-MoE V2.5 linear-attention dense-FFN layer: pre-norm + GLA attention + swiglu_ffn, naming its attention `attention` as the checkpoint does."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

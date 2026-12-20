@@ -51,6 +51,65 @@ ATTN_SCORE = FakeOp((("B", "n_heads", "s_query", "d_head"),
                      ("B", "n_heads", "s_kv", "d_head")))
 
 
+#: Per-output-element coefficients for the formulas that once carried the
+#: documented debt list in `eval/flops.py`.  Each value is the scalar
+#: arithmetic of `OpSpec.formula` under the file's stated rule, including a
+#: square-then-reduce as two operations and one transcendental as one.
+_DEBT_COEFFICIENTS = {
+    "exp": 1,
+    "neg_exp": 2,
+    "silu": 5,
+    "softplus": 3,
+    "tanh": 1,
+    "gelu": 5,
+    "gelu_tanh": 9,
+    "situ": 8,
+    "rmsnorm": 4,
+    "rmsnorm_unscaled": 3,
+    "l2norm": 3,
+    "layernorm": 7,
+    "clamp": 2,
+}
+
+
+class TestFormulaCoefficients(unittest.TestCase):
+    def test_the_known_debt_formulas_count_their_own_arithmetic(self):
+        """One rule for the coefficients, not registry folklore.
+
+        These were the names `eval/flops.py` called out as debt.  They now
+        count the operations their declared formulas perform per output
+        element; a regression is a coefficient drifting away from its
+        formula rather than a whole-model total quietly moving.
+        """
+        d = {"B": 2, "s_ctx": 3, "dim": 5}
+        elements = d["B"] * d["s_ctx"] * d["dim"]
+        for name, coefficient in _DEBT_COEFFICIENTS.items():
+            with self.subTest(op=name):
+                self.assertEqual(OP_REGISTRY[name].flops_fn(d),
+                                 coefficient * elements)
+
+    def test_one_sided_and_two_sided_clamps_have_different_bounds(self):
+        """`clamp` selects against both bounds; `clamp_max` against one."""
+        d = {"B": 2, "s_ctx": 3, "dim": 5}
+        elements = d["B"] * d["s_ctx"] * d["dim"]
+        self.assertEqual(OP_REGISTRY["clamp"].flops_fn(d), 2 * elements)
+        self.assertEqual(OP_REGISTRY["clamp_max"].flops_fn(d), elements)
+
+    def test_layernorm_charges_for_a_bias_only_when_it_stores_one(self):
+        """LayerNorm's six scalar operations are beta-independent; the
+        seventh is the add against beta. The default matches `nn.LayerNorm`
+        (bias on), and `bias: 0` is the same declaration that removes the
+        stored tensor and its parameters."""
+        op = OP_REGISTRY["layernorm"]
+        d = {"B": 2, "s_ctx": 3, "dim": 5}
+        elements = d["B"] * d["s_ctx"] * d["dim"]
+        self.assertEqual(op.flops_fn(d), 7 * elements)
+        self.assertEqual(op.flops_fn({**d, "bias": 1}), 7 * elements)
+        self.assertEqual(op.flops_fn({**d, "bias": 0}), 6 * elements)
+        self.assertEqual(op.params_fn(d), 2 * d["dim"])
+        self.assertEqual(op.params_fn({**d, "bias": 0}), d["dim"])
+
+
 class TestExactAlignment(unittest.TestCase):
     def test_template_matching_the_rank_binds_every_label(self):
         labels, batch = bind_labels(LINEAR, [(2, 128, 4096)])

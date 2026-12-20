@@ -27,6 +27,7 @@ dims:
 blocks:
   tower:
     role: aux_block
+    input_kinds: [activation]
     graph:
       up:    {{ op: linear, in: x, dims: {{ in: d_model, out: d_ffn }},
                weight_axes: [{{ world: dense_ffn, parts: d_ffn, fit: exact }}, {{ replicated: true }}] }}
@@ -55,6 +56,7 @@ blocks:
     outputs: [wo]
   mlp_tower:
     role: aux_block
+    input_kinds: [activation]
     graph:
       up:   {{ op: linear, in: x, dims: {{ in: d_model, out: d_ffn }},
               weight_axes: [{{ world: dense_ffn, parts: d_ffn, fit: exact }}, {{ replicated: true }}] }}
@@ -63,6 +65,7 @@ blocks:
               weight_axes: [{{ replicated: true }}, {{ world: dense_ffn, parts: d_ffn, fit: exact }}] }}
     outputs: [down]
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -95,7 +98,7 @@ model:
       prompt_slots: {{ domain: pixel_values, defines: true, source_anchor: "a test merge" }} }}
   - {{ name: merge_crop, op: scatter_rows_replace, inputs: [merge, crop],
       prompt_slots: {{ domain: crop_values, defines: true, source_anchor: "a test merge" }} }}
-  - {{ name: layers, repeat: n_layers, streams: {{ hidden: {{ carries: true }} }}, template: blk, inputs: [merge_crop] }}
+  - {{ name: layers, repeat: n_layers, streams: {{hidden: {{ edge_kind: activation, carries: true }} }}, template: blk, inputs: [merge_crop] }}
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers],
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

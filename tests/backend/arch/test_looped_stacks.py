@@ -46,18 +46,23 @@ _BLOCKS = """\
 blocks:
   w:
     stream_out: { s: o }
+    stream_out_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [o]
   r:
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       g: { op: mul, in: [o, s], dim: d_model }
     outputs: [g]
   extra:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -65,6 +70,7 @@ blocks:
     outputs: [p]
   gate:
     inputs: [h, x0]
+    input_kinds: [activation, activation]
     graph:
       n: { op: rmsnorm, in: x0, dim: d_model, weight_axes: [{ replicated: true }] }
       a: { op: add, in: [h, n], dim: d_model }
@@ -92,7 +98,7 @@ _GATE = "gate: { template: gate, checkpoint: { prefix: model.loop_gates } }"
 
 
 def _looped(name: str, assign: str, *, types: str = "w: { template: w }",
-            gate: bool = True, loop: str = "", streams: str = "s: {}") -> str:
+            gate: bool = True, loop: str = "", streams: str = "s: { edge_kind: activation,}") -> str:
     """Six stored layers, 2..3 looped twice; `assign` rows over `types`."""
     loop = loop or ("{ layers: [loop_first, loop_last], passes: 2"
                     + (f", {_GATE}" if gate else "") + " }")
@@ -101,7 +107,7 @@ def _looped(name: str, assign: str, *, types: str = "w: { template: w }",
     inputs: [embed]
     repeat: n_layers
     loop: {loop}
-    streams: {{ hidden: {{ carries: true }}, {streams} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, {streams} }}
     per_layer:
       assign:
 {assign}      map:
@@ -118,12 +124,12 @@ def _rows(*rows: str) -> str:
 # reading the stack before the pass (formal 1) and the pass (formal 0).
 _UNROLLED = (_HEADER.format(name="unrolled") + _BLOCKS + "model:\n" + _EMBED
              + """\
-  - { name: prelude, inputs: [embed], repeat: "2", template: w, streams: { hidden: { carries: true } } }
-  - { name: pass1, inputs: [prelude], repeat: "2", template: w, streams: { hidden: { carries: true } } }
+  - { name: prelude, inputs: [embed], repeat: "2", template: w, streams: {hidden: { edge_kind: activation, carries: true } } }
+  - { name: pass1, inputs: [prelude], repeat: "2", template: w, streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: gate1, inputs: [pass1, prelude], template: gate }
-  - { name: pass2, inputs: [gate1], repeat: "2", template: w, streams: { hidden: { carries: true } } }
+  - { name: pass2, inputs: [gate1], repeat: "2", template: w, streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: gate2, inputs: [pass2, gate1], template: gate }
-  - { name: coda, inputs: [gate2], repeat: "2", template: w, streams: { hidden: { carries: true } } }
+  - { name: coda, inputs: [gate2], repeat: "2", template: w, streams: {hidden: { edge_kind: activation, carries: true } } }
 """ + _head("coda"))
 
 
@@ -196,6 +202,7 @@ def test_a_loop_ties_flat_sibling_banks_by_their_indexed_checkpoint_module():
     text = (_HEADER.format(name="banked_loop") + """\
 blocks:
   banked:
+    input_kinds: [activation]
     graph:
       bank: { op: parameter_tensor, module: null, shape: [d_model],
               checkpoint: { prefix: model.bank, index: stack, offset: "0" },
@@ -210,7 +217,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: 2 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: banked, rest: true }
@@ -241,6 +248,7 @@ def test_a_tied_pass_keeps_the_owner_tensor_geometry_for_layout():
     text = (_HEADER.format(name=name) + """\
 blocks:
   transposed:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       p: { op: linear, in: n, dims: { in: d_model, out: d_model }, stored_axes: [1, 0], weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -253,7 +261,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: 2 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: transposed, rest: true }
@@ -292,6 +300,7 @@ custom_ops:
     description: "A test-only contraction whose stored shape stays an extent."
 blocks:
   transposed:
+    input_kinds: [activation]
     graph:
       p: { op: dim_contract, in: x, dims: { In_logical: d_model, pack: "2", Out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [p]
@@ -303,7 +312,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: 2 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: transposed, rest: true }
@@ -375,8 +384,8 @@ def test_a_restarting_loop_reenters_each_pass_at_the_pre_loop_exit():
     still reads its predecessor inside pass 2.
     """
     text = _looped("looped", _rows("{ type: w, rest: true }")).replace(
-        "hidden: { carries: true }",
-        "hidden: { carries: true, restart_each_pass: true }")
+        "hidden: { edge_kind: activation, carries: true }",
+        "hidden: { edge_kind: activation, carries: true, restart_each_pass: true }")
     analysis = _walk(_program("looped", text))
     program = analysis.program
     (pass1,) = [t for t in program.blocks
@@ -469,11 +478,13 @@ def test_a_loop_can_read_one_tensor_through_two_pass_forms():
     text = (_HEADER.format(name="pass_forms") + """\
 blocks:
   normed:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [o]
   gain_reader:
+    input_kinds: [activation]
     graph:
       n: { op: parameter_vector, module: n.weight, dim: d_model, weight_axes: [{ replicated: true }] }
       scaled: { op: mul, in: [x, n], dim: d_model }
@@ -487,7 +498,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: 2 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: gain_reader, pass: 2, layers: ["2", "3"] }
@@ -521,6 +532,7 @@ def test_a_loop_reads_row_windows_of_one_flat_sibling_bank():
     text = (_HEADER.format(name="flat_bank") + _BLOCKS.replace(
         "model_inputs:", """\
   flat:
+    input_kinds: [activation]
     graph:
       bank: { op: parameter_tensor, module: null, shape: ["2", d_model],
               checkpoint: { prefix: model.flat_bank, index: flat, offset: "-loop_first" },
@@ -537,7 +549,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: 3 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: flat2, pass: 2, layers: ["2", "3"] }
@@ -639,7 +651,7 @@ def test_appended_streams_on_a_looped_stack_are_refused():
     with pytest.raises(SpecLoadError, match="looped stack"):
         _program("looped", _looped(
             "looped", _rows("{ type: w, rest: true }"),
-            streams="s: {}, taps: { from: hidden, before: [1], src: \"a forward line\" }"))
+            streams="s: { edge_kind: activation }, taps: { edge_kind: activation, from: hidden, before: [1], src: \"a forward line\" }"))
 
 
 # --- oracle: per-layer formats follow the STORED layer ------------------------
@@ -709,6 +721,7 @@ blocks:
   # x_k = x_{k-1} + beta_k * (h_k - x_{k-1}),  beta_k = sigmoid(Linear_k(RMSNorm(x_{k-1})))
   damp_gate:
     inputs: [h, x0]
+    input_kinds: [activation, activation]
     graph:
       norm:  { op: rmsnorm, in: x0, dim: d_model, weight_axes: [{ replicated: true }] }
       proj:  { op: linear, in: norm, dims: { in: d_model, out: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -729,8 +742,9 @@ model:
       passes: "2"
       gate: { template: damp_gate, checkpoint: { prefix: model.loop_gates } }
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
       dsa_topk:
+        edge_kind: activation
         shape: [B, s_query, n_topk_keys]
         src: "GlmMoeDsaAttention.forward threads `prev_topk_indices` across layers"
     per_layer:
@@ -758,7 +772,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: mtp_block_shared_head
@@ -821,8 +835,8 @@ def _glm_twin(kinds, first=26, last=53, n_dense=3):
     inputs: [{inputs}]
     repeat: "{hi - lo + 1}"
     streams:
-      hidden: {{ carries: true }}
-      dsa_topk: {{ shape: [B, s_query, n_topk_keys], src: "twin" }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      dsa_topk: {{ edge_kind: activation, shape: [B, s_query, n_topk_keys], src: "twin" }}
     per_layer:
       assign:
 {chr(10).join(rows)}
@@ -844,6 +858,7 @@ match:
 blocks:
   damp_gate:
     inputs: [h, x0]
+    input_kinds: [activation, activation]
     graph:
       norm:  {{ op: rmsnorm, in: x0, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       proj:  {{ op: linear, in: norm, dims: {{ in: d_model, out: "1" }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -967,11 +982,13 @@ match: { model_type: [looped], model_id: [looped] }
 dims: { d_model: config.hidden_size, n_layers: "7" }
 blocks:
   w:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [o]
   v:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: linear, in: n, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -985,7 +1002,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     loop: { layers: ["1", "5"], passes: 2 }
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: w2, pass: 2, layers: ["1", "3", "5"] }
@@ -1032,6 +1049,7 @@ def test_a_later_pass_binding_its_weight_at_another_frame_is_refused():
     text = text.replace('loop_last: "3" }', 'loop_last: "3", n_heads: "2" }')
     text = text.replace("model_inputs:", """\
   h:
+    input_kinds: [activation]
     graph:
       p: { op: parameter_tensor, shape: [d_model], tensor_suffix: { weight: .weight },
            weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }] }
@@ -1075,7 +1093,7 @@ def test_another_stack_reads_a_looped_stacks_stored_layer_at_its_last_run():
     inputs: [layers]
     repeat: "1"
     template: r
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     reads_from: { s: { stack: layers, layer: "3" } }
 """ + _head("tail"))
     program = _program("looped", text)

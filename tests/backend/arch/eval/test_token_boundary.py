@@ -20,7 +20,7 @@ from backend.arch.eval.analysis import pair_stored
 from backend.arch.eval.program import Program, TiedRead
 from backend.arch.eval.traffic import derive
 from backend.arch.eval.transforms import Deployment
-from backend.arch.loader import SpecLoader
+from backend.arch.loader import SpecLoadError, SpecLoader
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.layout.axis_use import AXIS_USE
 from backend.inference.op_signatures import get_signature, op_signature
@@ -47,6 +47,7 @@ def _spec(*, tied: bool = True, target: str = "embed",
         blocks:
           draft_step:
             inputs: [draft_ids]
+            input_kinds: [tokens]
             graph:
               prev_embed:
                 op: embedding
@@ -160,10 +161,12 @@ class TestTokenBoundary(unittest.TestCase):
             "    op: linear\n"
             "    inputs: [embed]\n"
             "    dims: { in: d_model, out: d_model }\n")
-        program = _program(spec)
+        # Formal `input_kinds` on `draft_step` refuses the activation on its
+        # token-id slot at load time before the walk runs.
         with self.assertRaisesRegex(
-                Exception, "looks ids up in a table"):
-            Deployment(program).at(batch=1, input_tokens=1).analyze()
+                SpecLoadError,
+                r"Model layer 'draft' input 0 reads 'draft_ids': kind mismatch"):
+            _program(spec)
 
     def test_a_graph_embedding_ties_storage_but_bills_every_lookup(self):
         program = _program(_spec())

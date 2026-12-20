@@ -41,6 +41,7 @@ def _analysis(tie: str):
           n_vocab: config.vocab_size
         blocks:
           fixed:
+            input_kinds: [activation]
             graph:
               n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
             outputs: [n]
@@ -51,7 +52,7 @@ def _analysis(tie: str):
               dims: {{ n_vocab: n_vocab, d_model: d_model }},
               weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
           - {{ name: layers, repeat: "1", template: fixed, inputs: [embed],
-              streams: {{ hidden: {{ carries: true }} }} }}
+              streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
           - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
               dims: {{ in: d_model, out: n_vocab }},
               weight_axes: [{{ replicated: true }}, {{ replicated: true }}]{tie} }}

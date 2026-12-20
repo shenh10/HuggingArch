@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import pytest
 
-from backend.rendering import _operands as operands
+from backend import operands
 from backend.arch.eval.transforms import analyze_isolated
 from backend.arch.eval.precision import AS_SHIPPED
 from tests.snapshots import bench_call

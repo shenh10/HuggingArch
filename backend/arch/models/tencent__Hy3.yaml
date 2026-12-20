@@ -15,6 +15,7 @@ blocks:
   # table: model.layers.80.embed_tokens is absent); `x` is the previous hidden state.
   hy_v3_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: mtp_block_shared_head, in: [x, inputs_embeds], module: null,
                params: { inner: { template: pre_norm, params: { attn: gqa_qknorm_attention, ffn: moe_ffn_router_gate_expert_bias_shared } } },
@@ -34,7 +35,7 @@ model:
     inputs: [embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         - { type: dense, range: ["0", "n_dense_layers - 1"] }
@@ -50,5 +51,5 @@ model:
     checkpoint: { prefix: model.layers, index: { after: backbone } }
     inputs: [norm]
     layers:
-      - { name: layers, repeat: n_mtp_layers, template: hy_v3_mtp_block , inputs: [norm, embed_tokens], streams: { hidden: { carries: true } }}
+      - { name: layers, repeat: n_mtp_layers, template: hy_v3_mtp_block , inputs: [norm, embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
       - { name: mtp_logits, op: linear, boundary_role: output_head, repeat: n_mtp_layers, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: lm_head } , inputs: [layers]}

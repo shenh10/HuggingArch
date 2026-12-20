@@ -14,7 +14,7 @@ from backend.arch.schema import (ArchSpec, BlockGraph, GraphNode, ModelLayer,
 _IDS = {"input_ids": {"kind": "tokens"}}
 
 #: A stack a later layer reads by name carries its hidden state.
-_HIDDEN = {"hidden": StreamSpec(carries=True)}
+_HIDDEN = {"hidden": StreamSpec(edge_kind="activation", carries=True)}
 
 def _spec(**kwargs):
     blocks = kwargs.pop("blocks", None) or {

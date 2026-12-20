@@ -15,6 +15,7 @@ role: ffn_dense
 description: "PE-style biased 2-linear ViT MLP (c_fc + act + c_proj); the activation is a param slot the config names."
 params:
   act: { kind: component, config: [vision_config.hidden_act] }
+input_kinds: [activation]
 graph:
   c_fc:     { op: linear, in: x, dims: { in: d_vis_model, out: d_vis_ffn, bias: "1" }, weight_axes: [{ world: dense_ffn, parts: d_vis_ffn, fit: exact }, { replicated: true }] }
   act:      { op: <act>, in: c_fc, dim: d_vis_ffn }

@@ -89,8 +89,8 @@ from backend.arch.eval.dim import eval_dim_expr
 from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.law_text import read_law
 from backend.arch.loop_schedule import ExecutionSchedule
-from backend.arch.ops_base import reject_divisible_parameter_names
 from backend.arch.ops import OP_REGISTRY
+from backend.arch.custom_op_projection import reject_divisible_parameter_names
 from backend.arch.spec_parsing import (
     parse_document,
     _parse_component_document,
@@ -1935,13 +1935,18 @@ class SpecLoader:
         header: `header` when the caller has it, else read for `model_id`.
         With neither, such a dim refuses to resolve."""
         checkpoint = CheckpointHeader.of(model_id, header)
-        dim_values = resolve_dimensions(
-            spec.dims, config, checkpoint, local=spec.dim_symbols)
-        resolved = ResolvedSpec(spec, dim_values, config,
-                                resolve_view(spec.view, config),
-                                declared_by=self, checkpoint=checkpoint)
-        resolved.check_appended_streams()
-        return resolved
+        # Resolution answers for THIS spec. The context makes that explicit
+        # for global dim projections: it sees this spec's local rows, not
+        # another live spec's vocabulary, and restores the loader's layers.
+        with dim_registry.local_symbols_context(
+                spec.dim_symbols, spec.source_path or spec.name):
+            dim_values = resolve_dimensions(
+                spec.dims, config, checkpoint, local=spec.dim_symbols)
+            resolved = ResolvedSpec(spec, dim_values, config,
+                                    resolve_view(spec.view, config),
+                                    declared_by=self, checkpoint=checkpoint)
+            resolved.check_appended_streams()
+            return resolved
 
     def resolve_by_name(
         self, name: str, config: Dict[str, Any], *,

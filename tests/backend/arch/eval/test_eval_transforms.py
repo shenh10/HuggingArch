@@ -608,6 +608,51 @@ class TestIsolationAtACallSite(unittest.TestCase):
             self.assertEqual(whole[row.name],
                              (row.storage_dtype, row.storage_bytes), row.name)
 
+    def test_isolation_keeps_the_components_formal_kinds(self):
+        """The one-node isolation wrapper is the component's new boundary;
+        dropping its `input_kinds` there would make the contract vanish as
+        soon as a component was evaluated alone."""
+        from backend.arch.eval.transforms import isolate_resolved
+        from backend.arch.loader import ResolvedSpec
+        from backend.arch.schema import ArchSpec, BlockGraph, GraphNode, ModelLayer
+
+        token_box = BlockGraph(
+            inputs=["ids"],
+            input_kinds=["tokens"],
+            graph={"out": GraphNode(op="pad_rows", inputs=["ids"],
+                                    dims={"rows": "n_layers"})},
+            outputs=["out"],
+        )
+        block = BlockGraph(
+            graph={"box": GraphNode(op="token_box", inputs=["x"])},
+            outputs=["box"],
+        )
+        spec = ArchSpec(
+            name="isolation-kinds",
+            dims={"d_model": "config.hidden_size",
+                  "n_vocab": "config.vocab_size",
+                  "n_layers": "config.num_hidden_layers"},
+            model_inputs={"input_ids": {"kind": "tokens"}},
+            components={"token_box": token_box},
+            blocks={"block": block},
+            model=[
+                ModelLayer(name="layers", template="block", repeat="1",
+                           inputs=["input_ids"]),
+            ],
+        )
+        resolved = ResolvedSpec(
+            spec, {"d_model": 8, "n_vocab": 16, "n_layers": 1},
+            {"hidden_size": 8, "vocab_size": 16, "num_hidden_layers": 1,
+             "torch_dtype": "bfloat16"}, {},
+        )
+        isolated = isolate_resolved(resolved, "token_box")
+        wrapper = isolated.spec.blocks[isolated.site.block]
+        self.assertEqual(wrapper.input_kinds, ["tokens"])
+        isolated.spec._check_graph_edge_kinds()
+        dump = isolated.spec.model_dump(mode="json")
+        self.assertEqual(
+            dump["blocks"][isolated.site.block]["input_kinds"], ["tokens"])
+
     def test_a_component_called_in_several_places_needs_its_call_named(self):
         from backend.arch.eval.transforms import CallSite, analyze_isolated
 

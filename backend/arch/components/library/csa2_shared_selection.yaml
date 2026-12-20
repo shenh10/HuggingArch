@@ -17,7 +17,9 @@
 
 description: "CSA2 selection, consumer form: the top-K compressed positions the nearest index source published, read as the shared list it is. No weights, no cache."
 inputs: [x, q_norm, latent]
+input_kinds: [activation, activation, activation]
 reads: [csa_topk]
+read_kinds: { csa_topk: mask }
 graph:
   topk_idxs: { op: identity, in: csa_topk, formula: "return shared_attn.topk_idxs   (source/model.py:726)" }
 outputs: [topk_idxs]

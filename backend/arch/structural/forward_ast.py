@@ -262,33 +262,67 @@ def _output_name(targets: List[ast.expr]) -> str:
     return ""
 
 
-def _classify_assign(value: ast.expr, output: str, line: int) -> Optional[StructOp]:
-    """Classify the RHS of an assignment into a StructOp (or None if
-    the RHS isn't a structural operation we track)."""
+def _call_op(node: ast.Call, output: str, line: int) -> Optional[StructOp]:
+    submod = _call_submodule_name(node)
+    if submod is None:
+        return None
+    inputs: List[str] = []
+    for arg in node.args:
+        inputs.extend(_referenced_names(arg))
+    for kw in node.keywords:
+        inputs.extend(_referenced_names(kw.value))
+    return StructOp(kind="call", name=submod, inputs=inputs,
+                    output=output, line=line)
+
+
+def _nested_submodule_calls(expr: ast.expr, line: int) -> List[StructOp]:
+    """Extract `self.<submod>(...)` calls nested inside `expr` in evaluation
+    order (arguments before enclosing call, left-to-right)."""
+    found: List[StructOp] = []
+    if isinstance(expr, ast.Call):
+        for arg in expr.args:
+            found.extend(_nested_submodule_calls(arg, line))
+        for kw in expr.keywords:
+            found.extend(_nested_submodule_calls(kw.value, line))
+        op = _call_op(expr, "", line)
+        if op is not None:
+            found.append(op)
+        return found
+    for child in ast.iter_child_nodes(expr):
+        if isinstance(child, ast.expr):
+            found.extend(_nested_submodule_calls(child, line))
+    return found
+
+
+def _classify_assign(value: ast.expr, output: str, line: int) -> List[StructOp]:
+    """Classify the RHS of an assignment into StructOps (empty if the RHS
+    isn't a structural operation we track)."""
     if isinstance(value, ast.Call):
-        submod = _call_submodule_name(value)
-        if submod is None:
-            return None  # non-self call — ignore
-        inputs: List[str] = []
+        ops: List[StructOp] = []
         for arg in value.args:
-            inputs.extend(_referenced_names(arg))
+            ops.extend(_nested_submodule_calls(arg, line))
         for kw in value.keywords:
-            inputs.extend(_referenced_names(kw.value))
-        return StructOp(kind="call", name=submod, inputs=inputs,
-                         output=output, line=line)
+            ops.extend(_nested_submodule_calls(kw.value, line))
+        outer = _call_op(value, output, line)
+        if outer is not None:
+            ops.append(outer)
+        return ops
 
     if isinstance(value, ast.BinOp) and isinstance(value.op, ast.Add):
-        return StructOp(
+        ops = _nested_submodule_calls(value.left, line)
+        ops.extend(_nested_submodule_calls(value.right, line))
+        ops.append(StructOp(
             kind="add",
             inputs=_referenced_names(value.left) + _referenced_names(value.right),
             output=output,
             line=line,
-        )
+        ))
+        return ops
 
     if isinstance(value, ast.Name):
-        return StructOp(kind="snapshot", inputs=[value.id],
-                         output=output, line=line)
-    return None
+        return [StructOp(kind="snapshot", inputs=[value.id],
+                         output=output, line=line)]
+    return []
 
 
 def extract_forward_ops(fn: ast.FunctionDef) -> List[StructOp]:
@@ -306,12 +340,11 @@ def extract_forward_ops(fn: ast.FunctionDef) -> List[StructOp]:
     for stmt in fn.body:
         if isinstance(stmt, ast.Assign):
             out = _output_name(stmt.targets)
-            op = _classify_assign(stmt.value, out, stmt.lineno)
-            if op:
-                ops.append(op)
+            ops.extend(_classify_assign(stmt.value, out, stmt.lineno))
         elif isinstance(stmt, ast.AugAssign) and isinstance(stmt.op, ast.Add):
             if isinstance(stmt.target, ast.Name):
                 out = stmt.target.id
+                ops.extend(_nested_submodule_calls(stmt.value, stmt.lineno))
                 ops.append(StructOp(
                     kind="add",
                     inputs=[out, *_referenced_names(stmt.value)],

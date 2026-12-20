@@ -17,6 +17,7 @@
 
 role: ffn_moe
 description: "Routed expert bank of SwiGLU FFNs with clamped pre-activations, every weight [n_expert_copies, out, in]. DeepSeek-V4 / V4.1, GLM-5.3 experts."
+input_kinds: [activation]
 graph:
   gate_proj:  { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }
   up_proj:    { op: linear, in: x, dims: { in: d_model, out: d_ffn }, shape: [n_expert_copies, d_ffn, d_model], weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { world: moe_expert, parts: d_ffn, fit: exact }, { replicated: true }] }

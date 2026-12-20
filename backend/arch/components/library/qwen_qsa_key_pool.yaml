@@ -34,15 +34,16 @@ description: "Qwen QSA indexer key pool: mean-pool compress_ratio raw index keys
 # Decode pools once per compress_ratio steps, on the ring's rows.
 decode_variant: qwen_qsa_key_pool_decode
 inputs: [raw_key]
+input_kinds: [activation]
 cache:
   entries:
     # One pooled key per complete block: ⌈s_kv/m⌉ rows stored (the pending
     # block owns a slot), ⌊s_kv/m⌋ readable — `token_pool_compressor`'s laws.
-    - { node: pooled_out, kind: index_key }
+    - { edge_kind: cache, node: pooled_out, kind: index_key }
     # The pending block's raw keys (vLLM `QSAKeyStateCache`, a ring of
     # compress_ratio BF16 rows; its MRoPE position tail is bookkeeping and not
     # modelled). Billed as read every step, as the DSv4 compressor's ring.
-    - { state: key_state, kind: compressor_state, carrier: index_k_sum, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
+    - { edge_kind: state, state: key_state, kind: compressor_state, carrier: index_k_sum, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
 graph:
   # The step's own complete blocks: tail dropped, then folded into
   # (block, position-in-block) — [B,S,D] → [B, S//m, m, D].

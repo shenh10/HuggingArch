@@ -7,40 +7,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { BlockElkDag, DagLegend, ENTRY_PALETTE, ScopeL1Context, textHtml, type BlockNode, type BlockEdge, type CompareRow, type InnerL1Mode, type KVMark, type Operand } from "./BlockDag";
 import { DataTable, tbl, type ColumnDef } from "../DataTable";
 import { formatCount, formatGiB, formatNumber, formatSI, escapeHtml } from "../format";
+import type { L1Box as WireL1Box, L1Data as WireL1Data } from "../wire";
 
-export type L1Box = {
-  id: string;
-  members: string[];
-  /** null: no member states the fact (a serving graph carries topology
-   *  without per-op cost), not zero. */
-  flops: number | null;
-  params: number | null;
-  weight_bytes: number | null;
-  ops: Record<string, number>;
-  flops_symbolic?: string | null;
-  /** Whether `flops_symbolic` still reads workload axes (backend-decided). */
-  flops_is_law?: boolean;
-  // Named and ordered by the backend from the declared operand roles
-  // (backend/views/abstraction.py `_named`); the page only shows them.
-  label: string;
-  rank: number;
-  // The cached tensors the box's members write and read (their `kv` union,
-  // gathered server-side).
-  kv?: KVMark | null;
-};
-export type L1Data = {
-  available: boolean;
-  reason?: string | null;
-  boxes: L1Box[];
-  node_box: Record<string, string>;
-  /** The module's own totals the boxes reconcile with; a fact with no
-   *  independent figure is null (not compared). */
-  totals: { flops: number | null; params: number | null; weight_bytes: number | null };
+export type L1Box = WireL1Box;
+export type L1Data = WireL1Data & {
   /** What `totals.weight_bytes` means: checkpoint storage on Declared L1,
    * weights read by this runtime step on Fused L1. */
   weight_semantics?: "stored" | "weight_read_step";
-  core?: "attention" | "experts" | "recurrence" | null;
-  other_merges?: boolean;
 };
 
 /** One compared entry as the page holds it: its label and its own graph. */
@@ -170,10 +143,10 @@ export function l1Graph(nodes: BlockNode[], edges: BlockEdge[], l1: L1Data, scop
   const boxes = [...l1.boxes].sort((x, y) => x.rank - y.rank);
   const boxNodes: BlockNode[] = boxes.map((b) => {
     // Members rewired for the box-to-box root edges: an input from another
-    // box names that box, with the source node as its port, so an opened box
+    // box names that box, with the source node as its route, so an opened box
     // routes each edge to the member that reads that source (K + V reaches
     // the score for K and the apply for V, not just the box's first node);
-    // a member read from outside the box answers to its own id as the port.
+    // a member read from outside the box answers to its own id as the route.
     // Nested members are rewired too (an opened member may read another box
     // from inside). An operand names its producer, so looking the box up
     // takes no string apart.
@@ -182,7 +155,7 @@ export function l1Graph(nodes: BlockNode[], edges: BlockEdge[], l1: L1Data, scop
       operands: (n.operands || []).map((operand) => {
         const other = boxOf(operand.producer);
         return other && other !== b.id
-          ? { ...operand, producer: `l1:${scopeId}:${other}`, port: member(operand.producer) }
+          ? { ...operand, producer: `l1:${scopeId}:${other}`, routeTo: member(operand.producer) }
           : operand;
       }),
       children: n.children?.map(rewire),
@@ -614,7 +587,9 @@ export function diffGraph(gd: GraphDiffData, rows: DiffRow[]): { nodes: BlockNod
   const nodeIndex = rows.map((r) => new Map(r.nodes.map((x) => [x.id, x])));
   const owners = (c: DiffClass) => c.members.flatMap((m, i) => (m ? [i] : []));
   const member = (c: DiffClass, i: number) => (c.members[i] ? nodeIndex[i].get(c.members[i]!) : undefined);
-  const distinct = (xs: (string | undefined)[]) => [...new Set(xs.filter((x): x is string => !!x))];
+  const distinct = <T,>(xs: (T | undefined)[]) => [
+    ...new Set(xs.filter((x): x is T => x != null)),
+  ];
   const classLabel = (c: DiffClass) => distinct(owners(c).map((i) => member(c, i)?.label || member(c, i)?.op)).join(" | ");
   const boxLabel = (id: string) => rows.map((r) => r.l1?.boxes.find((b) => b.id === id)?.label).find(Boolean) || id;
   const tone = (own: number[]) => (own.length === 1 ? `diff-u${own[0] % 8}` : own.length === n ? "diff-shared" : "diff-partial");
@@ -689,17 +664,20 @@ export function diffGraph(gd: GraphDiffData, rows: DiffRow[]): { nodes: BlockNod
   // Edges: inside one holder they are the holder's own; across holders they
   // are root edges from the holder, with the source class as `via` (one per
   // source class and destination holder), and the destination class reads the
-  // source holder with the source class as its port — the l1Graph scheme.
+    // source holder with the source class as its route — the l1Graph scheme.
   const childEdges = new Map<string, BlockEdge[]>();
   const root = new Map<string, BlockEdge>();
   const readOutside = new Set<string>();
   for (const e of gd.edges || []) {
     const src = byClass.get(e.src)!, dst = byClass.get(e.dst)!;
     const hs = holder(e.src), hd = holder(e.dst);
-    const kinds = distinct(e.owners.map((i) => rows[i].edges.find((x) => x.src === src.members[i] && x.dst === dst.members[i])?.kind || "activation"));
+    const kinds = distinct(e.owners.map((i) =>
+      rows[i].edges.find((x) => x.src === src.members[i] && x.dst === dst.members[i])?.kind || "activation"));
+    const kind = kinds.length === 1 && kinds[0] !== "activation"
+      ? kinds[0] : undefined;
     const edge: BlockEdge = {
       port_label: typeof e.port === "string" ? e.port : undefined,
-      kind: kinds.length === 1 && kinds[0] !== "activation" ? kinds[0] : undefined,
+      kind,
       tone: e.owners.length === 1 && n > 1 ? e.owners[0] : undefined,
     };
     const d = drawn.get(e.dst)!;
@@ -711,8 +689,8 @@ export function diffGraph(gd: GraphDiffData, rows: DiffRow[]): { nodes: BlockNod
     }
     readOutside.add(e.src);
     // Read from the holder of the class, which answers to that class as its
-    // port: opened, the edge routes on to the member that produces it.
-    d.operands!.push({ producer: hs, port: `dc:${e.src}` });
+    // route: opened, the edge routes on to the member that produces it.
+    d.operands!.push({ producer: hs, routeTo: `dc:${e.src}` });
     const key = `dc:${e.src}->${hd}`;
     const had = root.get(key);
     if (!had) root.set(key, { ...edge, id: `d:${key}`, src: hs, dst: hd, via: `dc:${e.src}` });

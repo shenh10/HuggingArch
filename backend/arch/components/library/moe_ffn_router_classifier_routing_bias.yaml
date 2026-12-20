@@ -15,6 +15,7 @@
 
 role: ffn_moe
 description: "MoE + noaux_tc routing with a `router.classifier` projection submodule + router-level correction bias. LongCat-Flash."
+input_kinds: [activation]
 graph:
   router:        { op: router_noaux_tc_classifier, in: x }
   permute:       { op: permute, in: [x, router] }

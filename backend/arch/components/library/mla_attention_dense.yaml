@@ -15,12 +15,13 @@ description: "MLA with Q-LoRA + KV-LoRA + `dense` output (vs `o_proj`). Bailing-
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
 # At decode the KV is read in latent space rather than decompressed —
 # a different subgraph, not the same one at a shorter sequence.
 decode_variant: mla_attention_dense_absorbed
 
+input_kinds: [activation]
 graph:
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_a_layernorm:      { op: rmsnorm, in: q_a_proj, dim: d_q_lora, weight_axes: [{ replicated: true }] }

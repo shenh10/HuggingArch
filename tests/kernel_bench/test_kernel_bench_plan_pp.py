@@ -24,6 +24,8 @@ jobs are folded back into one per launch. What this file pins:
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import sys
 import unittest
 from pathlib import Path
@@ -544,14 +546,22 @@ class TestWithoutAPipelineNothingChanges(unittest.TestCase):
     It therefore also moves for a legitimate reason: a change to what the
     plan exports a numerator FROM, or to this model's spec, re-pins it.
     Re-pin with `python <this file> --repin` and say in the commit what moved
-    and why. It was last re-pinned for two fields that had been ADDED to a
-    job without it: `numerator` (6dacf3cac, how the access figure was
+    and why. Before this re-pin, it was last re-pinned for two fields that
+    had been ADDED to a job without it: `numerator` (6dacf3cac, how the access
     arrived at) and `operand_ports` (0c2123579, which port of its plan each
     operand of a fused launch fills). All 13 jobs gained both; no shape,
     numerator, dtype environment, count or dropped entry moved, and the
     pinned values of every field that existed before are unchanged — the pin
     had simply not been told about two new ones, and said so on 11-16 and
-    every night since. Before that, a fusion began to match across the
+    every night since. Before that, the known FLOPs coefficient correction
+    moved the FLOPs of the norm and activation jobs and every job's
+    `spec_hash`. The hash was not arithmetic: `048690aa0` made the
+    stream/cache/state edge kinds explicit, adding `edge_kind` to Llama's
+    resolved stream and GQA cache declarations, but this pin was not
+    regenerated in that commit. The FLOPs commit's re-pin was the first clean
+    export that observed the already-changed spec content. No shape, count,
+    numerator, dtype environment, or dropped entry moved. Before that, a
+    fusion began to match across the
     seam between two layers (`fusion.Seams`): the closing `add` job and the
     final `norm` job left (every layer's add now runs inside the launch into
     the next layer's input norm, the last one inside the launch into the
@@ -601,6 +611,41 @@ class TestWithoutAPipelineNothingChanges(unittest.TestCase):
                     was.get(field), is_now.get(field),
                     f"job {index} ({is_now.get('op')} "
                     f"[{is_now.get('node_spec_id')}]): {field} moved")
+
+    def test_the_pinned_spec_hash_comes_from_a_stable_clean_resolution(self):
+        """The pp1 hash is content-derived and export-stable.
+
+        The review failure came from attributing the hash move to FLOPs. It
+        moved because edge-kind declarations changed the resolved spec, and
+        the earlier commit missed this pin. Asking two fresh resolutions and
+        an export around them makes that diagnosis executable: a build path
+        that rewrote the spec, depended on the checkout path, or carried a
+        stale hash fails here before the golden comparison can blame a number.
+        """
+        clean = _resolved()
+        before = clean.identity_hash()
+        exported = self.export(clean)
+        self.assertEqual(before, clean.identity_hash(),
+                         "building jobs rewrote the resolved spec")
+        self.assertEqual(before, _resolved().identity_hash(),
+                         "a fresh resolution of the same clean tree hashed "
+                         "differently")
+        self.assertEqual({job["spec_hash"] for job in exported["jobs"]},
+                         {before},
+                         "the exported jobs do not all carry the clean "
+                         "resolution's hash")
+        self.assertEqual(exported, self.export(_resolved()),
+                         "the pp1 export is not reproducible")
+        for seed in ("0", "1"):
+            with self.subTest(python_hash_seed=seed):
+                child = subprocess.run(
+                    [sys.executable, "-c",
+                     "from tests.snapshots import resolve_snapshot\n"
+                     "print(resolve_snapshot("
+                     "'meta-llama__Llama-3.2-3B').identity_hash())"],
+                    cwd=PROJECT_ROOT, text=True, capture_output=True, check=True,
+                    env={**os.environ, "PYTHONHASHSEED": seed})
+                self.assertEqual(child.stdout.strip(), before)
 
     def test_one_rank_is_returned_as_walked(self):
         # The fold copies nothing and reorders nothing on a single rank: the

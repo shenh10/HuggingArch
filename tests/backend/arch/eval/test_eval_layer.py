@@ -12,15 +12,21 @@ from __future__ import annotations
 
 import sys
 import unittest
+import ast
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional, get_type_hints
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.layer import (
-    Layer, MissingValue, Rewrite,
+    Layer, LayerProgramSurface, MissingValue, Rewrite,
 )
+from backend.arch.eval.fusion_program import FusedProgram
+from backend.arch.eval.launch import FusedNode
+from backend.arch.eval.program_surface import ProgramValue
+from tests.snapshots import shared_program
 
 
 @dataclass
@@ -39,6 +45,13 @@ class _P:
 
     def by_uid(self, uid: int) -> _N:
         return self._by_uid[uid]
+
+
+class _LayerProgram(_P):
+    """The two facts a layer owns: identity and the runs each uid has."""
+
+    def occurrence_layers(self, uid: int) -> tuple:
+        return (0,)
 
 
 class TestReading(unittest.TestCase):
@@ -108,6 +121,66 @@ class TestAggregating(unittest.TestCase):
         with self.assertRaises(ValueError):
             Layer(None, {1: 10}).leaves()
 
+    def test_the_layer_program_surface_is_narrow(self):
+        """A layer follows uids and runs; it must not demand a whole Program."""
+        surface = _LayerProgram(_N(1))
+        self.assertEqual(set(LayerProgramSurface.__protocol_attrs__), {
+            "by_uid", "occurrence_layers"
+        })
+        self.assertIsInstance(surface, LayerProgramSurface)
+
+        hints = get_type_hints(Layer.rebase)
+        self.assertEqual(hints["program"], Optional[LayerProgramSurface])
+        self.assertIs(
+            get_type_hints(LayerProgramSurface.by_uid)["return"], ProgramValue
+        )
+
+        source = PROJECT_ROOT / "backend/arch/eval/layer.py"
+        program_imports = [
+            node for node in ast.walk(ast.parse(source.read_text()))
+            if isinstance(node, ast.ImportFrom)
+            and node.module == "program" and node.level == 1
+        ]
+        self.assertEqual(program_imports, [])
+
+    def test_program_and_fused_program_implement_the_layer_surface(self):
+        """The stored graph may be authored or a fused view; both answer the
+        layer's two questions without the layer naming the concrete class."""
+        program = shared_program("meta-llama__Llama-3.2-1B")
+        origin = next(program.nodes())
+        launch = FusedNode(
+            uid=max(node.uid for node in program.nodes()) + 1,
+            op="layer_surface_probe",
+            origins=(origin.uid,),
+            home_uid=origin.uid,
+        )
+        rewrite = Rewrite(
+            origins={launch.uid: (origin.uid,)},
+            dropped=frozenset({origin.uid}),
+            taken={launch.uid: {origin.uid: {0: None}}},
+            homes={launch.uid: origin.uid},
+        )
+        fused = FusedProgram(
+            base=program,
+            fused=(launch,),
+            absorbed=frozenset({origin.uid}),
+            rewrite=rewrite,
+        )
+
+        self.assertIsInstance(program, LayerProgramSurface)
+        self.assertIsInstance(fused, LayerProgramSurface)
+        self.assertIs(program.by_uid(origin.uid), origin)
+        self.assertIs(fused.by_uid(launch.uid), launch)
+
+        layer = Layer(fused, {launch.uid: "launch"})
+        mapped = layer.map_with_node(lambda node, value: (node.uid, value))
+        self.assertEqual(mapped[launch.uid], (launch.uid, "launch"))
+        self.assertIn(launch.uid, layer.leaves())
+        self.assertEqual(fused.occurrence_layers(launch.uid), (0,))
+        counts = Layer(program, {origin.uid: 1}).rebase_counts(
+            rewrite, fused)
+        self.assertEqual(counts[launch.uid], 1)
+
     def test_group_by_folds_into_the_key_layers_buckets(self):
         cost = Layer.build(None, [(1, 10), (2, 20), (3, 5)])
         roles = Layer.build(None, [(1, "attention"), (2, "attention"),
@@ -148,6 +221,46 @@ class TestRewrite(unittest.TestCase):
         self.assertEqual(out[9], 7, "untouched node keeps its value")
         for gone in (1, 2, 3):
             self.assertNotIn(gone, out)
+
+    def test_a_pure_insertion_takes_no_walked_value(self):
+        """An insertion is not an origin of itself and is not identity.
+
+        `rebase` alone leaves the node absent; `with_inserted` is the
+        producer's statement of its value."""
+        rw = Rewrite(inserted=frozenset({10}))
+        walked = Layer.build(None, [(1, 100)])
+
+        self.assertTrue(rw.is_inserted(10))
+        self.assertEqual(rw.sources(10), ())
+        self.assertEqual(rw.added, frozenset({10}))
+        self.assertFalse(rw.is_identity())
+        self.assertNotIn(10, walked.rebase(rw, None, combine=sum))
+        extended = walked.with_inserted(rw, {10: 7})
+        self.assertEqual((extended[1], extended[10]), (100, 7))
+
+    def test_a_fusion_absorbing_an_insertion_prices_only_stated_values(self):
+        """A later launch may take an insertion as a member, but only a layer
+        that stated the insertion's value pays for it."""
+        insertion = Rewrite(inserted=frozenset({10}))
+        fusion = Rewrite(origins={20: (10, 1)}, dropped=frozenset({10, 1}))
+        both = insertion.then(fusion)
+        walked = Layer.build(None, [(1, 100)])
+
+        self.assertEqual(both.sources(20), (10, 1))
+        self.assertTrue(both.is_inserted(10))
+        self.assertEqual(
+            walked.rebase(both, None, combine=sum)[20], 100,
+            "an insertion must not be priced as its producer")
+        extended = walked.with_inserted(insertion, {10: 7})
+        self.assertEqual(
+            extended.rebase(both, None, combine=sum)[20], 107)
+
+    def test_inserted_values_cannot_be_smuggled(self):
+        walked = Layer.build(None, [(1, 100)])
+        with self.assertRaisesRegex(ValueError, "not insertions"):
+            walked.with_inserted(Rewrite(), {10: 7})
+        with self.assertRaisesRegex(ValueError, "collide"):
+            walked.with_inserted(Rewrite(inserted=frozenset({1})), {1: 7})
 
     def test_combine_is_mandatory(self):
         """No default: the plausible default (first origin) under-counts a fused
@@ -225,6 +338,11 @@ class TestRewrite(unittest.TestCase):
                      taken={10: {1: {1: 1}}}, homes={10: 1})
         with self.assertRaises(ValueError):
             Layer(program, {1: sp.Symbol("L")}).rebase_counts(rw, None)
+
+    def test_rebase_counts_states_when_it_has_no_old_program(self):
+        with self.assertRaisesRegex(
+                ValueError, "rebase_counts needs a program"):
+            Layer(None, {1: 1}).rebase_counts(Rewrite(), _LayerProgram(_N(1)))
 
 
 @dataclass(frozen=True)

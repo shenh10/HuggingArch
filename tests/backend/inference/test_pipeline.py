@@ -45,7 +45,7 @@ def _tree_signature(ir_tree):
             "op": node.op,
             "template": node.template,
             "role": node.role,
-            "inputs": list(node.inputs or ()),
+            "inputs": [ref.raw for ref in node.inputs_obj or ()],
             "resolved_inputs": [list(value) for value in node.resolved_inputs],
             "children": [node_row(child) for child in node.children or ()],
         }

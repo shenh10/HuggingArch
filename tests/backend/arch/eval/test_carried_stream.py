@@ -1,7 +1,7 @@
 """A stack's main stream is a named stream it declares, carried across the
 block boundary.
 
-`streams: { hidden: { carries: true } }` on a repeated stack says:
+`streams: {hidden: { edge_kind: activation, carries: true } }` on a repeated stack says:
 the stack starts from `inputs[0]`, every iteration binds its block's formal 0
 to the stream's current value, and the block's output becomes the new value,
 settled at each iteration exit. There is no default stream and no reserved
@@ -28,7 +28,7 @@ from backend.arch.loader import SpecLoader
 from backend.arch.eval.program import Program
 from backend.arch.eval.transforms import Deployment
 
-HIDDEN = "streams: { hidden: { carries: true } }"
+HIDDEN = "streams: {hidden: { edge_kind: activation, carries: true } }"
 
 # `norm` keeps the carried state (a replicated activation stays replicated);
 # `colpar` is a column-parallel projection whose output is split across the
@@ -37,20 +37,24 @@ HIDDEN = "streams: { hidden: { carries: true } }"
 BLOCKS = """\
 blocks:
   norm:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       o: { op: add, in: [x, n], dim: d_model }
     outputs: [o]
   colpar:
+    input_kinds: [activation]
     graph:
       p: { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_head" },
            weight_axes: [{ world: attention, parts: n_heads, fit: exact }, { replicated: true }] }
     outputs: [p]
   act:
+    input_kinds: [activation]
     graph:
       g: { op: gelu, in: x, dim: d_model }
     outputs: [g]
   small:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_q_lora, weight_axes: [{ replicated: true }] }
     outputs: [n]
@@ -110,8 +114,10 @@ def _spec(name: str, *, model: str, blocks: str = BLOCKS,
 def _variants(a: str, b: str) -> str:
     """BLOCKS plus `a` / `b` aliases naming the variants a test assigns."""
     return BLOCKS + (
-        f"  a:\n    graph:\n      v: {{ op: {a}, in: x }}\n    outputs: [v]\n"
-        f"  b:\n    graph:\n      v: {{ op: {b}, in: x }}\n    outputs: [v]\n")
+        f"  a:\n    input_kinds: [activation]\n    graph:\n"
+        f"      v: {{ op: {a}, in: x }}\n    outputs: [v]\n"
+        f"  b:\n    input_kinds: [activation]\n    graph:\n"
+        f"      v: {{ op: {b}, in: x }}\n    outputs: [v]\n")
 
 
 def _load(name: str, text: str):
@@ -151,7 +157,7 @@ class TestDeclaration:
         model = model.replace(
             "    repeat: n_layers\n",
             "    repeat: n_layers\n"
-            "    streams: { h1: { carries: true }, h2: { carries: true } }\n")
+            "    streams: {h1: { edge_kind: activation, carries: true }, h2: { edge_kind: activation, carries: true } }\n")
         with pytest.raises(Exception, match="carries: true` streams"):
             _load("carried_two", _spec(
                 "carried_two", blocks=_variants("norm", "norm"),
@@ -160,12 +166,13 @@ class TestDeclaration:
     # A reader names what it reads in an `in:` (a read no node names is
     # refused by the component's own interface check, before this one).
     @pytest.mark.parametrize(("interface", "reads_from"), [
-        ("reads: [hidden]", "hidden"), ("stream_out: { hidden: v }", "x")])
+        ("reads: [hidden]\n    read_kinds: { hidden: activation }", "hidden"), ("stream_out: { hidden: v }\n    stream_out_kinds: { hidden: activation }", "x")])
     def test_a_component_naming_a_carried_stream_is_refused(
             self, interface, reads_from):
         blocks = _variants("norm", "norm").replace(
-            "  a:\n    graph:\n      v: { op: norm, in: x }",
-            f"  a:\n    {interface}\n    graph:\n"
+            "  a:\n    input_kinds: [activation]\n    graph:\n"
+            "      v: { op: norm, in: x }",
+            f"  a:\n    input_kinds: [activation]\n    {interface}\n    graph:\n"
             f"      v: {{ op: norm, in: {reads_from} }}")
         with pytest.raises(Exception, match="that stack carries"):
             _load("carried_named", _spec(
@@ -174,7 +181,9 @@ class TestDeclaration:
 
     def test_a_formal_named_like_a_read_stream_is_refused(self):
         blocks = _variants("norm", "norm").replace(
-            "  a:\n    graph:", "  a:\n    reads: [x]\n    graph:")
+            "  a:\n    input_kinds: [activation]\n    graph:",
+            "  a:\n    input_kinds: [activation]\n"
+            "    reads: [x]\n    read_kinds: { x: activation }\n    graph:")
         with pytest.raises(Exception, match="also name formal"):
             _load("carried_formal_clash", _spec(
                 "carried_formal_clash", blocks=blocks,
@@ -185,7 +194,8 @@ class TestDeclaration:
         inputs than formals had its first formal filled from a default
         stream. There is none; the count must match."""
         blocks = BLOCKS + (
-            "  pair:\n    inputs: [x, y]\n    graph:\n"
+            "  pair:\n    inputs: [x, y]\n"
+            "    input_kinds: [activation, activation]\n    graph:\n"
             "      s: { op: add, in: [x, y], dim: d_model }\n"
             "    outputs: [s]\n")
         model = (
@@ -242,12 +252,16 @@ class TestNameScopes:
     # variant and read by the other, and carries a stream of its own (`h`).
     SIDE = BLOCKS + """\
   prod:
+    input_kinds: [activation]
     stream_out: { hidden: mk }
+    stream_out_kinds: { hidden: activation }
     graph:
       mk: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [mk]
   cons:
+    input_kinds: [activation]
     reads: [hidden]
+    read_kinds: { hidden: activation }
     graph:
       u: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       g: { op: mul, in: [u, hidden], dim: d_model }
@@ -257,12 +271,12 @@ class TestNameScopes:
     @staticmethod
     def _side(carried: str) -> str:
         inner = ("" if carried == "hidden"
-                 else " hidden: { src: \"threads hidden\" }")
+                 else " hidden: { edge_kind: activation, src: \"threads hidden\" }")
         return (
             "  - { name: layers, inputs: [embed], repeat: n_layers,"
             " template: norm, " + HIDDEN + " }\n"
             "  - name: side\n    inputs: [layers]\n    repeat: n_layers\n"
-            f"    streams: {{ {carried}: {{ carries: true }},"
+            f"    streams: {{{carried}: {{ edge_kind: activation, carries: true }},"
             f"{inner} }}\n"
             "    per_layer:\n      assign:\n"
             "        - { type: p, range: [\"0\", \"0\"] }\n"
@@ -295,10 +309,10 @@ class TestNameScopes:
     def test_a_nested_component_is_bound_in_the_stack_too(self):
         """Reaching the component through a block's node is binding it."""
         blocks = BLOCKS + (
-            "  deep:\n    reads: [hidden]\n    graph:\n"
+            "  deep:\n    input_kinds: [activation]\n    reads: [hidden]\n    read_kinds: { hidden: activation }\n    graph:\n"
             "      g: { op: mul, in: [x, hidden], dim: d_model }\n"
             "    outputs: [g]\n"
-            "  outer:\n    graph:\n      d: { op: deep, in: x }\n"
+            "  outer:\n    input_kinds: [activation]\n    graph:\n      d: { op: deep, in: x }\n"
             "    outputs: [d]\n")
         model = ("  - { name: layers, inputs: [embed], repeat: n_layers,"
                  " template: outer, " + HIDDEN + " }\n" + TAIL)
@@ -312,17 +326,17 @@ class TestNameScopes:
         (`{stack: a, layer: …}`)."""
         from backend.arch.eval.occurrence import Occurrence
         blocks = BLOCKS + (
-            "  w:\n    stream_out: { s: n }\n    graph:\n"
+            "  w:\n    input_kinds: [activation]\n    stream_out: { s: n }\n    stream_out_kinds: { s: activation }\n    graph:\n"
             "      n: { op: rmsnorm, in: x, dim: d_model,"
             " weight_axes: [{ replicated: true }] }\n    outputs: [n]\n"
-            "  r:\n    reads: [s]\n    graph:\n"
+            "  r:\n    input_kinds: [activation]\n    reads: [s]\n    read_kinds: { s: activation }\n    graph:\n"
             "      g: { op: mul, in: [x, s], dim: d_model }\n"
             "    outputs: [g]\n")
         model = (
             "  - { name: a, inputs: [embed], repeat: n_layers, template: w,"
-            " streams: { hidden: { carries: true }, s: {} } }\n"
+            " streams: {hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation } } }\n"
             "  - { name: layers, inputs: [a], repeat: n_layers, template: r,"
-            " streams: { hidden: { carries: true }, s: {} },"
+            " streams: {hidden: { edge_kind: activation, carries: true }, s: { edge_kind: activation } },"
             " reads_from: { s: { stack: a, layer: \"n_layers - 1\" } } }\n"
             + TAIL)
         resolved = _load("scope_two_stacks", _spec(
@@ -342,8 +356,8 @@ class TestNameScopes:
         (`head_blk`) is published by that name; a stream may not share it."""
         model = (
             "  - { name: layers, inputs: [embed], repeat: n_layers,"
-            " template: norm, streams: { hidden: { carries: true"
-            f" }}, {stream}: {{}} }} }}\n"
+            " template: norm, streams: {hidden: { edge_kind: activation, carries: true"
+            f" }}, {stream}: {{ edge_kind: activation }} }} }}\n"
             "  - { name: down, op: linear, inputs: [layers],"
             " dims: { in: d_model, out: d_model },"
             " weight_axes: [{ replicated: true }, { replicated: true }] }\n"

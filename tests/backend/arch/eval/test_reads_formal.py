@@ -17,7 +17,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-from backend.arch.eval.program import _consumes
+from backend.arch.eval.program_structure import _consumes
 from backend.arch.spec_tree.nodes import InputRef, SpecIRNode
 
 
@@ -82,18 +82,23 @@ _BLOCKS = {
     "stream_clash": """
   writer:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       y: { op: identity, in: x, dim: d_model }
     outputs: [y]
     stream_out: { s: y }
+    stream_out_kinds: { s: activation }
   reader:
     inputs: [x]
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation]
     graph:
       r: { op: identity, in: s, dim: d_model }
     outputs: [r]
   outer:
     inputs: [x, s]
+    input_kinds: [activation, activation]
     graph:
       w: { op: writer, in: [x] }
       r: { op: reader, in: [x] }
@@ -104,18 +109,23 @@ _BLOCKS = {
     "renamed_beside_stream": """
   writer:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       y: { op: identity, in: x, dim: d_model }
     outputs: [y]
     stream_out: { s: y }
+    stream_out_kinds: { s: activation }
   reader:
     inputs: [x, renamed]
     reads: [s]
+    read_kinds: { s: activation }
+    input_kinds: [activation, activation]
     graph:
       r: { op: identity, in: s, dim: d_model }
     outputs: [r]
   outer:
     inputs: [x, s]
+    input_kinds: [activation, activation]
     graph:
       w: { op: writer, in: [x] }
       r: { op: reader, in: [x, s] }
@@ -125,12 +135,14 @@ _BLOCKS = {
     "renamed": """
   inner:
     inputs: [x, renamed]
+    input_kinds: [activation, activation]
     graph:
       y: { op: identity, in: renamed, dim: d_model }
       out: { op: add, in: [x, y], dim: d_model }
     outputs: [out]
   outer:
     inputs: [x, s]
+    input_kinds: [activation, activation]
     graph:
       w: { op: inner, in: [x, s] }
     outputs: [w]
@@ -154,14 +166,14 @@ model:
 
 _CLASH = """    reads_from: { s: "i - 1" }
     streams:
-      hidden: { carries: true }
-      s: { seed: embed }"""
+      hidden: { edge_kind: activation, carries: true }
+      s: { edge_kind: activation, seed: embed }"""
 
 _STREAMS = {
     "stream_clash": _CLASH,
     "renamed_beside_stream": _CLASH,
     "renamed": """    streams:
-      hidden: { carries: true }""",
+      hidden: { edge_kind: activation, carries: true }""",
 }
 
 

@@ -1,11 +1,10 @@
 """Phase A consistency tests for the spec_id → object-ref refactor.
 
 `finalize_ir_tree` (invoked at the tail of `iter_tree`) populates
-parent / uid / inputs_obj / component_scope on every SpecIRNode in
-parallel with the existing spec_id / resolved_inputs strings. This
-file asserts the new fields stay consistent with the old ones so
-consumers can be migrated incrementally without breaking the
-dual-write invariant.
+parent / uid / inputs_obj / component_scope on every SpecIRNode.
+`resolved_inputs` is derived from `inputs_obj`, and the authored input
+spelling rides on each `InputRef.raw`; this file keeps those facts from
+drifting back into a second parallel tuple.
 
 Failing here means the refactor's foundation is wrong — fix before
 moving to Phase B.
@@ -15,6 +14,7 @@ from __future__ import annotations
 import json
 import sys
 import unittest
+from dataclasses import FrozenInstanceError
 from pathlib import Path
 from typing import List
 
@@ -29,6 +29,9 @@ from backend.arch.spec_tree import (
     SpecIRNode,
     SpecIRTree,
     iter_tree,
+)
+from backend.arch.spec_tree.build import (
+    SpecTreeWalker, finalize_ir_tree, wire_parents_and_uids,
 )
 
 
@@ -178,6 +181,115 @@ class TestInputsObjAlignedWithResolved(unittest.TestCase):
                             f"{n.display_path!r} input {sid!r} resolved to a node "
                             f"outside its own scope",
                         )
+
+
+class TestInputsAreObjectRefs(unittest.TestCase):
+    """The node exposes one topology vocabulary: object refs. A consumer
+    that wants the authored spelling asks the ref, not the node."""
+
+    def test_nodes_do_not_expose_a_parallel_inputs_tuple(self):
+        for model in MODELS:
+            with self.subTest(model=model):
+                tree = _build_finalized_tree(model)
+                for n in _all_nodes(tree):
+                    self.assertFalse(
+                        hasattr(n, "inputs"),
+                        f"{n.display_path!r}: legacy inputs tuple survived",
+                    )
+
+    def test_refs_keep_a_nonempty_edge_spelling(self):
+        for model in MODELS:
+            with self.subTest(model=model):
+                tree = _build_finalized_tree(model)
+                for n in _all_nodes(tree):
+                    for ref in n.inputs_obj:
+                        self.assertTrue(
+                            ref.raw,
+                            f"{n.display_path!r}: input ref lost its spelling",
+                        )
+
+    def test_refs_are_immutable(self):
+        """The authoritative edge cannot be edited in place. A rewrite
+        replaces `inputs_obj` (and therefore every edge at once), rather
+        than mutating one ref and leaving the old spelling behind."""
+        ref = InputRef(src=None, external_sid="x", raw="x")
+        with self.assertRaises(FrozenInstanceError):
+            ref.src = None
+
+    def test_retargeting_preserves_the_declared_edge(self):
+        """A rewrite may change who produces an edge; it may not quietly
+        re-spell what the author wrote or drop the boundary facts."""
+        producer = SpecIRNode(
+            name="producer", op="identity", is_component=False)
+        replacement = SpecIRNode(
+            name="replacement", op="identity", is_component=False)
+        ref = InputRef(
+            src=producer, port="out", external_sid="stream",
+            grafted=True, crosses="x", raw="formal")
+
+        moved = ref.retarget(src=replacement, port="")
+
+        self.assertIs(moved.src, replacement)
+        self.assertEqual(moved.port, "")
+        self.assertEqual(
+            (moved.external_sid, moved.grafted, moved.crosses, moved.raw),
+            ("stream", True, "x", "formal"),
+        )
+
+    def test_finalize_preserves_the_authored_spelling(self):
+        """Resolution changes `src`, not what the author wrote in `in:`.
+
+        The first ref is the alias case: its structural key names the
+        producer, while the authored spelling names the component formal.
+        The second is an unresolved port: its external key names the
+        producer while the authored spelling says which output. Finalize
+        must retain both raw spellings rather than re-derive them.
+        """
+        producer = SpecIRNode(
+            name="producer", op="identity", is_component=False)
+        consumer = SpecIRNode(
+            name="consumer", op="identity", is_component=False,
+            inputs_obj=(
+                InputRef(src=None, external_sid="producer", raw="formal"),
+                InputRef(src=None, port="result", external_sid="outside",
+                         raw="outside.result"),
+            ),
+        )
+        tree = SpecIRTree(top_level=[producer, consumer])
+
+        finalize_ir_tree(tree)
+
+        resolved, unresolved = consumer.inputs_obj
+        self.assertIs(resolved.src, producer)
+        self.assertEqual(resolved.raw, "formal")
+        self.assertIsNone(unresolved.src)
+        self.assertEqual(unresolved.port, "result")
+        self.assertEqual(unresolved.raw, "outside.result")
+
+    def test_finalize_preserves_authored_spellings_across_the_corpus(self):
+        """The walker's raw spellings are the contract, not a fallback to
+        re-derive after resolution. Compare a pre-finalize walk against the
+        finalized walk: `src` may change, `raw` may not."""
+        for model in MODELS:
+            with self.subTest(model=model):
+                resolved = _resolve(model)
+                # Wire the raw walk, but stop before reference resolution.
+                before = SpecTreeWalker(resolved).build_ir_tree()._tree
+                wire_parents_and_uids(before)
+                resolved._spec_tree_ir_cache = None
+                after = iter_tree(resolved)
+
+                before_rows = [
+                    (node.display_path,
+                     tuple(ref.raw for ref in node.inputs_obj))
+                    for node in _all_nodes(before)
+                ]
+                after_rows = [
+                    (node.display_path,
+                     tuple(ref.raw for ref in node.inputs_obj))
+                    for node in _all_nodes(after)
+                ]
+                self.assertEqual(before_rows, after_rows)
 
 
 def _scope_node_iter(roots):

@@ -29,11 +29,13 @@ description: "MLA + DSA decode-time absorbed form, shared indexer (no own indexe
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
 
 attn_variant: DSA
 reads: [dsa_topk]
+read_kinds: { dsa_topk: mask }
+input_kinds: [activation]
 graph:
   # --- Q path: compress → split heads → absorb W_uk (d_qk_nope→d_kv_lora) ---
   q_a_proj:           { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

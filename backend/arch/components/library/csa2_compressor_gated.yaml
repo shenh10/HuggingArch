@@ -42,8 +42,9 @@ decode_variant: csa2_compressor_gated_decode
 # group.
 cache:
   entries:
-    - { state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, d_head], dtype: fp32 }
-    - { state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, d_head], dtype: fp32 }
+    - { edge_kind: state, state: kv_state,    kind: compressor_state, carrier: weighted, shape: [compress_ratio, d_head], dtype: fp32 }
+    - { edge_kind: state, state: score_state, kind: compressor_state, carrier: smax,     shape: [compress_ratio, d_head], dtype: fp32 }
+input_kinds: [activation]
 graph:
   wkv:        { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }
   wgate:      { op: linear, role: attention_compressor, in: x, dims: { in: d_model, out: d_head }, weight_axes: [{ replicated: true }, { replicated: true }] }

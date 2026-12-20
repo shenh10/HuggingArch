@@ -46,6 +46,7 @@
 
 role: router
 description: "Aux-loss-free top-K router: sigmoid + e_score_correction_bias + grouped top-n_groups_active-of-n_expert_groups + token-level top-K + gather + norm + scale. DSv3, Kimi-K2/K2.5, MiMo-V2, Moonlight, GLM-MoE-DSA."
+input_kinds: [activation]
 graph:
   # Score: sigmoid(linear(x)).  No bias on the linear; the additive
   # bias is a separate parameter applied after sigmoid.

@@ -63,6 +63,7 @@ custom_ops:
     weight_tensor_suffix: ""
     formula: "y = dequant(w_packed, w_scale) . x  (modelopt NVFP4: E2M1 packed 2-per-U8 + E4M3 scale per 16; FP8-E4M3 on the tail layers)"
     description: "Per-expert linear over the dispatch buffer against the packed expert bank the node owns at its STORED shape (modeling_inkling2.py:756-793 — Inkling2Experts.w13_weight / w2_weight are naked nn.Parameter banks with the experts on the leading axis). No registered op owns a weight whose stored contraction width differs from the logical one (a scheme would emit that storage; this checkpoint's `_weight_scale`/`_amax`/`_outer_scale_denominator` sidecar naming matches no registered scheme), so the storage is declared directly and the dequantization is the kernel's in-flight detail."
+input_kinds: [activation]
 graph:
   # The block-scale grid is an operand of the quantized matmul: the kernel
   # dequantizes the packed bank against it (vllm/models/inkling2/nvidia/moe.py:260-268

@@ -18,7 +18,7 @@ from backend.arch.validate._axioms import run_axiom_checks
 ARCH = Path(__file__).resolve().parents[4] / "backend" / "arch"
 LIB = ARCH / "components" / "library"
 
-_STREAM = "      shared_kv: { shape: [B, n_kv_heads, s_kv, d_head], src: test }\n"
+_STREAM = "      shared_kv: { edge_kind: cache, shape: [B, n_kv_heads, s_kv, d_head], src: test }\n"
 
 
 def _model(stream_line: str) -> str:
@@ -30,14 +30,14 @@ def _model(stream_line: str) -> str:
                         "  s_max: config.max_position_embeddings\n"
                         '  s_window: "128"\n')
     stack = ("  - { name: layers, repeat: n_layers, template: block, "
-             "inputs: [embed_tokens], streams: { hidden: { carries: true } }}\n")
+             "inputs: [embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}\n")
     assert stack in text
     return text.replace(stack, (
         "  - name: layers\n"
         "    inputs: [embed_tokens]\n"
         "    repeat: n_layers\n"
         "    streams:\n"
-        "      hidden: { carries: true }\n"
+        "      hidden: { edge_kind: activation, carries: true }\n"
         f"{stream_line}"
         "    per_layer:\n"
         "      assign:\n"
@@ -51,12 +51,13 @@ def _model(stream_line: str) -> str:
 
 def _source() -> str:
     return ((LIB / "gqa_attention.yaml").read_text()
-            + "stream_out: { shared_kv: k_rope }\n")
+            + "stream_out: { shared_kv: k_rope }\n"
+            + "stream_out_kinds: { shared_kv: cache }\n")
 
 
 def _reader() -> str:
     text = (LIB / "swa_attention.yaml").read_text()
-    text = text.replace("graph:\n", "reads: [shared_kv]\ngraph:\n", 1)
+    text = text.replace("graph:\n", "reads: [shared_kv]\nread_kinds: { shared_kv: cache }\ngraph:\n", 1)
     return text.replace(
         "outputs: [o_proj]",
         "  k_window:        { op: sliding_window_kv, in: k_rope, "
@@ -111,6 +112,6 @@ def test_a_wrong_axiom_on_a_stream_reader_fires(tmp_path):
 def test_a_stream_with_no_declared_shape_is_still_judged(tmp_path):
     resolved = _resolved(
         tmp_path, storage="storage: per_token",
-        stream_line="      shared_kv: { src: test }\n")
+        stream_line="      shared_kv: { edge_kind: cache, src: test }\n")
     kinds = {f.kind for f in _reader_findings(resolved)}
     assert kinds == {"axiom_kv_growth_violation"}

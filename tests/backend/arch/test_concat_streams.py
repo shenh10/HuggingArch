@@ -40,11 +40,13 @@ dims:
   n_vis_layers: "6"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
     outputs: [o]
   vblk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -71,8 +73,8 @@ model:
         repeat: n_vis_layers
         inputs: [vis.patch]
         streams:
-          hidden: {{ carries: true }}
-          feature: {{ from: hidden, after: {after}, index: hidden_states, {extra}src: "hs_pool = [hidden_states[i] for i in layers]" }}
+          hidden: {{ edge_kind: activation, carries: true }}
+          feature: {{ edge_kind: activation, from: hidden, after: {after}, index: hidden_states, {extra}src: "hs_pool = [hidden_states[i] for i in layers]" }}
       - {{ name: projector, op: linear, inputs: [feature], {axis}
           dims: {{ in: "{k} * d_model", out: d_model }},
           weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -82,7 +84,7 @@ model:
     repeat: n_layers
     inputs: [merge]
     streams:
-      hidden: {{ carries: true }}
+      hidden: {{ edge_kind: activation, carries: true }}
     template: blk
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers],
@@ -98,11 +100,13 @@ dims:
   n_layers: "7"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
     outputs: [o]
   blk_wide:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       g: {{ op: mul, in: [x, n], dim: d_model }}
@@ -110,12 +114,15 @@ blocks:
     outputs: [o]
   fc:
     inputs: [h]
+    input_kinds: [activation]
     graph:
       proj: {{ op: linear, in: h, dims: {{ in: "3 * d_model", out: d_model }},
                weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
     outputs: [proj]
   eagle_head:
     reads: [aux]
+    read_kinds: {{ aux: activation }}
+    input_kinds: [activation]
     graph:
       fc: {{ op: {fc}, in: aux{fc_dims} }}
       o: {{ op: add, in: [x, fc], dim: d_model }}{second}
@@ -130,8 +137,8 @@ model:
     repeat: n_layers
     inputs: [embed]
     streams:
-      hidden: {{ carries: true }}
-      aux: {{ from: hidden, after: {after}, index: hidden_states, src: "aux_hidden_states.append(hidden_states + residual)" }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      aux: {{ edge_kind: activation, from: hidden, after: {after}, index: hidden_states, src: "aux_hidden_states.append(hidden_states + residual)" }}
     per_layer:
       assign:
         - {{ type: wide, layers: ["3"] }}
@@ -153,8 +160,8 @@ model:
         repeat: "1"
         inputs: [layers]
         streams:
-          hidden: {{ carries: true }}
-          aux: {{ read: concat, axis: -1 }}
+          hidden: {{ edge_kind: activation, carries: true }}
+          aux: {{ edge_kind: activation, read: concat, axis: -1 }}
 """
 
 LINEAR_FC = dict(fc="linear",
@@ -262,16 +269,16 @@ class TestDeclaration:
     ])
     def test_refused_at_schema(self, fields, match):
         with pytest.raises(ValueError, match=match):
-            StreamSpec(**fields)
+            StreamSpec(edge_kind="activation", **fields)
 
     def test_declared_order_keeps_the_list_and_its_repeats(self):
         # HF indexes `hidden_states` in the list's order and may name one
         # twice; the elements follow it.
-        spec = StreamSpec(**{"from": "hidden", "after": [-2, -5, 3, -2],
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": [-2, -5, 3, -2],
                              "index": "hidden_states", "order": "declared",
                              "src": "a"})
         assert spec.iterations(6, {}, int) == (4, 1, 2, 4)
-        plain = StreamSpec(**{"from": "hidden", "after": [-2, -5, 3, -2],
+        plain = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": [-2, -5, 3, -2],
                               "index": "hidden_states", "src": "a"})
         with pytest.raises(ValueError, match="order: declared"):
             plain.iterations(6, {}, int)
@@ -279,7 +286,7 @@ class TestDeclaration:
     def test_a_list_entry_may_be_a_dim_expression_and_floor_divides(self):
         # EAGLE-3's default when the config names no layers:
         # (2, n // 2, n - 3), with `//` the floor it is in Python.
-        spec = StreamSpec(**{"from": "hidden",
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden",
                              "after": [2, "n_layers // 2", "n_layers - 3"],
                              "index": "hidden_states", "src": "a"})
         dims = {"n_layers": 7}
@@ -291,7 +298,7 @@ class TestDeclaration:
     def test_a_config_integer_is_a_list_of_one(self, order):
         # Llava's `vision_feature_layer` is an int as often as a list; the
         # int names one hidden state (HF's direct read).
-        spec = StreamSpec(**{"from": "hidden",
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden",
                              "after": "config.vision_feature_layer",
                              "index": "hidden_states", "src": "a",
                              **({"order": order} if order else {})})
@@ -308,7 +315,7 @@ class TestDeclaration:
     def test_an_unset_join_is_not_in_the_dump(self):
         # A stream that declares none of the new fields dumps as before, so
         # no spec's fingerprint moves.
-        spec = StreamSpec(**{"from": "hidden", "after": [1],
+        spec = StreamSpec(edge_kind="activation", **{"from": "hidden", "after": [1],
                              "index": "block", "src": "a"})
         assert set(spec.model_dump(exclude_unset=False)) >= {"src"}
         assert not {"axis", "order", "slice"} & set(spec.model_dump())
@@ -409,7 +416,7 @@ class TestJoin:
         drawn, and the graph renders (every edge has a shape)."""
         from backend.inference.framework_bindings import get_binding
         from backend.inference.pipeline import analyze
-        from backend.rendering import _operands as operands
+        from backend import operands
         from backend.rendering._compute_graph import serialize_post_tree
         from backend.rendering.kv_marks import KVMarks
 
@@ -446,6 +453,7 @@ dims:
   d_model: config.hidden_size
 blocks:
   full:
+    input_kinds: [activation]
     graph:
       o: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [o]
@@ -461,7 +469,7 @@ model:
     repeat: "2"
     inputs: [embed]
     streams:
-      tap: {{ from: out, after: every, index: block, src: "taps.append(t)" }}
+      tap: {{ edge_kind: activation, from: out, after: every, index: block, src: "taps.append(t)" }}
     per_layer:
       assign:
         - {{ type: f, layers: ["0"] }}
@@ -478,12 +486,14 @@ model:
 """
 
     WIDE = """\
+    input_kinds: [activation]
     graph:
       o: { op: linear, in: x, dims: { in: d_model, out: "2 * d_model" },
            weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [o]"""
 
     ROWS = """\
+    input_kinds: [activation]
     graph:
       o: { op: slice, in: x, axis: 1, dims: { out: "s_ctx - 1" } }
     outputs: [o]"""
@@ -554,7 +564,7 @@ class TestRefusals:
                             after="[4, 2]", **LINEAR_FC).replace(
             'index: hidden_states, src:',
             'index: hidden_states, order: declared, src:').replace(
-            "aux: { read: concat, axis: -1 }", "aux: { read: each }")
+            "aux: { edge_kind: activation, read: concat, axis: -1 }", "aux: { edge_kind: activation, read: each }")
         with pytest.raises(REFUSED, match="only a concat"):
             _load(text, "cc_each_order")
 
@@ -620,7 +630,7 @@ class TestEagle:
         text = EAGLE.format(model_type="cc_unread",
                             after='"config.aux_layers ?? absent"',
                             **LINEAR_FC).replace(
-            "reads: [aux]", "reads: []").replace(
+            "reads: [aux]\n    read_kinds: { aux: activation }", "reads: []\n    read_kinds: {}").replace(
             "fc: { op: linear, in: aux", "fc: { op: linear, in: x").replace(
             '"3 * d_model"', "d_model")
         program = Program.of(_load(text, "cc_unread"))

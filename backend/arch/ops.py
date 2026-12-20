@@ -1,10 +1,10 @@
 """Op library — query functions over the registered `OpSpec` table.
 
-The base classes and the table itself live in `ops_base`; this module holds
-the consumer-facing predicates that read `OP_REGISTRY`, and imports
-`ops_registry` (last) to fill it. Splitting the base out is what lets
-`ops_registry` import `OpSpec` / `register_op` without closing an
-`ops -> ops_registry -> ops` cycle.
+The primitive declaration type and table live in `ops_base`, while
+`custom_op_projection` and `registry_projection` own their respective
+projection surfaces. This module holds consumer-facing predicates, imports
+those owners explicitly, and imports `ops_declarations` last to fill the
+table.
 """
 from __future__ import annotations
 
@@ -13,6 +13,11 @@ from typing import (Any, Callable, Dict, FrozenSet, Iterable, Mapping,
 
 from .ops_base import *  # noqa: F403 — re-export the op library base
 from .ops_base import Lookup, OP_REGISTRY, OpSpec, ShapeKind  # read by the query functions below
+from .custom_op_projection import build_custom_op_spec as build_custom_op_spec
+from .registry_projection import (
+    op_for_config_name as op_for_config_name,
+    register_op as register_op,
+)
 
 
 def get_op(name: str) -> OpSpec:
@@ -114,9 +119,9 @@ def reads_input_shape_only(name: str) -> bool:
     return bool(spec is not None and spec.reads_input_shape_only)
 
 
-# The registration table lives in ops_registry.py; importing it here (last)
+# The registration rows live in ops_declarations.py; importing it here (last)
 # is what fills OP_REGISTRY on `import backend.arch.ops`.
-import backend.arch.ops_registry as _ops_registry  # noqa: F401
+import backend.arch.ops_declarations as _op_declarations  # noqa: F401
 
 
 def is_tensor_source(name: str) -> bool:

@@ -32,6 +32,7 @@ from backend.rendering import (
     build_model_config,
     model_name,
 )
+from backend.rendering.projection import validate_block_graph
 from backend.views.composition import CALL_KINDS
 from backend.views.graph_view import stamp_l1
 from backend.spec_worker.outcome import RunErrorKind
@@ -284,6 +285,7 @@ def build_response(req: AnalyzeRequest, result: Dict[str, Any],
         )
         for graph in (block_graph or {}).values():
             stamp_l1(graph.get("nodes") or [])
+        block_graph = validate_block_graph(block_graph)
     else:
         block_graph, unmatched = None, []
 

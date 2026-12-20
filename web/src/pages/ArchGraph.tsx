@@ -1,6 +1,7 @@
 import ELK from "elkjs/lib/elk.bundled.js";
 import type { ElkExtendedEdge, ElkNode } from "elkjs";
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import type { ArchitectureEdge as WireArchitectureEdge } from "../wire";
 
 /** One box of the architecture overview: a model input, a card (an op, a
  *  block, a kind with its variants, a cycle) or an auxiliary module's
@@ -16,12 +17,7 @@ export type ArchGraphNode = {
 /** Who reads whom (`architecture_view.edges`): a read of a layer's output,
  *  or of a stream (`streams` names it) — a seed, a stack's final value, an
  *  appended tap. */
-export type ArchGraphEdge = {
-  from: string;
-  to: string;
-  kind: "data" | "stream";
-  streams?: string[];
-};
+export type ArchGraphEdge = WireArchitectureEdge;
 
 type Laid = {
   width: number;

@@ -89,6 +89,7 @@ class TestANameTheModelListDoesNotDeclareIsAnError(unittest.TestCase):
               H: config.hidden_size
             blocks:
               fixed:
+                input_kinds: [activation]
                 graph:
                   n: { op: rmsnorm, in: x, dim: H }
                 outputs: [n]
@@ -124,6 +125,7 @@ class TestAnEmbeddingTieIsASecondLookupNotASecondInput(unittest.TestCase):
               n_vocab: config.vocab_size
             blocks:
               fixed:
+                input_kinds: [activation]
                 graph:
                   n: { op: rmsnorm, in: x, dim: H }
                 outputs: [n]

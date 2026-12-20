@@ -24,7 +24,7 @@ from backend.arch.eval.projection import project_model
 from backend.arch.eval.traffic import derive
 from backend.arch.ops import ShapeKind, is_out_in_matrix, owns_lookup_table
 from backend.arch.spec_tree import iter_blocks, iter_tree
-from . import _operands
+from .. import operands as _operands
 from ._badges import collect_badges
 from ._layout import layout_assignments_in_order as _layout_assignments_in_order
 from ._memory import compute_memory, stored_weights
@@ -40,6 +40,11 @@ from ._quant import (
     resolve_precision as _resolve_precision,
 )
 from ._quant_match import attach_dtypes as attach_dtypes_via_materialize
+from .projection import (
+    validate_architecture_view as _validate_architecture_view,
+    validate_block_graph as _validate_block_graph,
+    validate_model_config as _validate_model_config,
+)
 
 
 def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
@@ -167,6 +172,7 @@ def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
         # leftover: stop `component_stream_roles` on the YAML graph).
         _, named = _block_stream_roles(meta, model_result.analysis.program)
         stream_reads = [s for s in named if s not in inputs]
+        stream_kinds = dict(meta.reads.edge_kinds)
         for inp_name in list(inputs) + stream_reads:
             is_stream = inp_name in stream_reads
             n_in = {
@@ -181,6 +187,9 @@ def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
                 "access_bytes": 0,
                 "arithmetic_intensity": None,
             }
+            stream_kind = stream_kinds.get(inp_name)
+            if stream_kind and stream_kind != "activation":
+                n_in["output_kind"] = stream_kind
             found = infer_input_shape(inp_name, br.nodes)
             if found and found[0]:
                 shape, axes = found
@@ -198,6 +207,7 @@ def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
         if template is not None:
             writers = model_result.analysis.program.stream_writers(template)
             for name, nodes in writers.items():
+                stream_kind = dict(meta.stream_out_kinds).get(name)
                 nodes_data.append({
                     "id": f"{name}>",
                     "op": "stream_out",
@@ -217,6 +227,8 @@ def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
                     "access_bytes": 0,
                     "arithmetic_intensity": None,
                 })
+                if stream_kind and stream_kind != "activation":
+                    nodes_data[-1]["output_kind"] = stream_kind
 
         kv_marks.stamp(nodes_data)
         edges_data = build_edges(nodes_data)
@@ -238,7 +250,7 @@ def build_block_graph_data(resolved_spec, batch_size=1, seq_len=1, *,
             "template": meta.wrapper_op or tmpl_name,
             "params": dict(meta.wrapper_params),
         }
-    return result, unmatched_nodes
+    return _validate_block_graph(result), unmatched_nodes
 
 
 def _mark_stream_writer(nodes_data, node, name: str) -> str:
@@ -698,7 +710,7 @@ def build_architecture_view(summary, layer_groups, resolved_spec, format_params,
         for section in extra_sections:
             _annotate_stream_roles(section["sub_layers"], program)
 
-    return {
+    return _validate_architecture_view({
         "model_name": model_name(summary, resolved_spec),
         "subtitle": subtitle,
         "badges": badges,
@@ -710,7 +722,7 @@ def build_architecture_view(summary, layer_groups, resolved_spec, format_params,
         # cards stand in order.
         "edges": edges,
         "summary_table": summary_table,
-    }
+    })
 
 
 def _with_stream_maps(program, metas, cards):
@@ -1177,4 +1189,4 @@ def build_model_config(summary, resolved_spec):
         block_types = list(block_types.values())
         result["block_types"] = block_types
 
-    return result
+    return _validate_model_config(result)

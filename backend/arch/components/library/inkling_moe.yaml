@@ -36,6 +36,7 @@ custom_ops:
     weight_tensor_suffix: ""
     formula: "y = s_window[e] . x  (packed [n_experts,Out,In] nn.Parameter)"
     description: "Plain BF16 packed per-expert linear: the n_experts experts share one 3-D nn.Parameter (mlp.experts.w13_weight / w2_weight) with no per-expert index and no .weight suffix. Single projection term (In*Out per expert); no existing primitive both omits the .weight suffix and dispatches n_experts-wide, so it cannot compose from the registered ops."
+input_kinds: [activation]
 graph:
   gate:                 { op: linear, in: x, dims: { in: d_model, out: "n_route_targets + n_shared_experts" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   gate.bias:            { op: parameter_vector, dim: n_experts, weight_axes: [{ replicated: true }] }

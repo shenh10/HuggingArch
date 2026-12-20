@@ -23,6 +23,7 @@
 role: hyper_connection
 description: "Hyper-Connections post-mix: scatter [B,s_ctx,d_model] back into n_hidden_copies copies + cross-mix residual via comb matrix → [B,s_ctx,n_hidden_copies,d_model]. Mirror of V4-Pro Block.hc_post."
 inputs: [x, residual, post, comb]
+input_kinds: [activation, activation, activation, activation]
 
 graph:
   out:

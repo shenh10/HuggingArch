@@ -40,6 +40,7 @@ dims:
 blocks:
   mimo_mtp_block:
     inputs: [x, e]   # x: last backbone layer's hidden state (before the final norm), e: shared embed_tokens output
+    input_kinds: [activation, activation]
     graph:
       token_layernorm:          { op: rmsnorm, in: e, dim: d_model, weight_axes: [{ replicated: true }] }
       hidden_layernorm:         { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
@@ -63,7 +64,7 @@ checkpoint: { root: model }
 
 model:
   - { name: embed_tokens, inputs: [input_ids], op: embedding, boundary_role: input_embedding, dims: { n_vocab: n_vocab, d_model: d_model }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }] }
-  - { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { carries: true } }}
+  - { name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: { hidden: { edge_kind: activation, carries: true } }}
   - { name: norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }] , inputs: [layers]}
   - { name: lm_head, op: linear, checkpoint: { path: lm_head }, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], tied_weight: { to: embed_tokens, when: config.tie_word_embeddings } , inputs: [norm]}
   - name: mtp
@@ -81,7 +82,7 @@ model:
     inputs: [layers, embed_tokens]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - { name: mtp, template: mimo_mtp_block, inputs: [layers, embed_tokens] }
       # MiMoMultiTokenPredictor.compute_logits (vllm mimo_mtp.py:142-150)

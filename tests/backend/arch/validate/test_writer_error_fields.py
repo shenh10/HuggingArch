@@ -167,12 +167,12 @@ def test_gating_findings_suggest_authorable_fields():
     findings = []
     findings += check_field_contracts(_make_resolved({"a": _attn()}))
     findings += check_field_contracts(
-        _make_resolved({"a": _attn(entries=[{"node": "wq", "kind": "kv"}])}))
+        _make_resolved({"a": _attn(entries=[{"edge_kind": "cache", "node": "wq", "kind": "kv"}])}))
     findings += check_field_contracts(
         _make_resolved({"a": _attn(family="GQA")}))
-    swa = _make_resolved({"swa": _attn(family="SWA", entries=[{"node": "wq", "kind": "kv"}])})
+    swa = _make_resolved({"swa": _attn(family="SWA", entries=[{"edge_kind": "cache", "node": "wq", "kind": "kv"}])})
     findings += [f for call in _calls(swa) for f in call.judge()]
-    windowed = _make_resolved({"a": _attn(entries=[{"node": "wq", "kind": "kv"}])},
+    windowed = _make_resolved({"a": _attn(entries=[{"edge_kind": "cache", "node": "wq", "kind": "kv"}])},
                               config={"sliding_window": 4096})
     findings += _check_config_windowing(windowed, _calls(windowed))
 

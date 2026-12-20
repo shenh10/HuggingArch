@@ -6,6 +6,7 @@
 #   residual = x; x = layer_norm2(x); x = mlp(x);       x = residual + x
 role: block
 description: "CLIP ViT encoder layer: pre-norm (LayerNorm) + biased MHA + biased GELU MLP. MiniMax-M3 vision tower."
+input_kinds: [activation]
 graph:
   layer_norm1:   { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   self_attn:     { op: clip_vision_attention, in: layer_norm1 }

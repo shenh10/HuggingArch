@@ -329,11 +329,11 @@ def test_ulysses_reads_only_its_resident_prefix_rows(monkeypatch):
         def take_after_rewrite(analysis, **kwargs):
             layer = physical_access_after_rewrite(analysis, **kwargs)
             # The access of the graph before the fusion rewrite and after
-            # it are both derivations over a rewritten graph once the casts
-            # are grafted (`serving.build_serving_layers`): the pre-fusion
-            # one passes the identity rewrite.
+            # it are both derivations over a rewritten graph once comm/cast
+            # insertions are grafted (`serving.build_serving_layers`): the
+            # pre-fusion rewrite carries pure insertions (`origins` empty).
             rewrite = kwargs.get("rewrite")
-            stage = ("pre" if rewrite is None or rewrite.is_identity()
+            stage = ("pre" if rewrite is None or not rewrite.origins
                      else "post")
             if not any(row[:3] == (prefix, label, stage)
                        for row in captured):

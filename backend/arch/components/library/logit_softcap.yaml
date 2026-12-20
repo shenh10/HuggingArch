@@ -17,6 +17,7 @@
 
 description: "Final-logit soft-cap: c·tanh(logits/c) over the vocabulary, switched by n_logit_softcap. Gemma 2, Gemma 4."
 inputs: [x]
+input_kinds: [activation]
 
 graph:
   scale_in:  { op: scale_const, in: x, dims: { in: n_vocab }, when: n_logit_softcap }

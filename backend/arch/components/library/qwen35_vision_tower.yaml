@@ -21,6 +21,7 @@
 #                n_spatial_merge, d_vis_merge, d_proj_out
 role: aux_block
 description: "Qwen3.5 / Qwen3.8 vision tower: patch embed + interpolated learned position grid + n_vis_layers ViT blocks + 2x2 patch merger (norm, fc1, GELU, fc2) to the text width."
+input_kinds: [activation]
 graph:
   patch_embed.proj: { op: linear, in: x, dims: { in: "n_vis_channels * s_patch_temporal * s_patch * s_patch", out: d_vis_model, bias: "1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   # The learned position table itself: the add below samples it. vLLM reads

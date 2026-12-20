@@ -70,20 +70,21 @@ cache:
     # hub kernel is fla's `chunk_kda` (:483), whose final state fla-core 0.5.2
     # allocates as float32 (fla/ops/common/chunk_delta_h.py:704, :707). The
     # conv states stay at the model's dtype.
-    - { state: recurrent_state, kind: recurrent_state, carrier: delta_rule, shape: [n_lin_v_heads, d_lin_k_head, d_lin_v_head], dtype: F32 }
+    - { edge_kind: state, state: recurrent_state, kind: recurrent_state, carrier: delta_rule, shape: [n_lin_v_heads, d_lin_k_head, d_lin_v_head], dtype: F32 }
     # Each short conv keeps its window, [C, kernel_size]: the cache keeps the
     # last `conv_kernel_size` columns (:673-674 `update_conv_state(...,
     # conv_kernel_size=self.conv_kernel_size)`; causal_conv1d_update:384-387
     # `state_len = conv_state.shape[-1]`).
-    - { state: q_conv_state, kind: conv_state, carrier: q_conv1d, shape: [C, kernel_size] }
-    - { state: k_conv_state, kind: conv_state, carrier: k_conv1d, shape: [C, kernel_size] }
-    - { state: v_conv_state, kind: conv_state, carrier: v_conv1d, shape: [C, kernel_size] }
+    - { edge_kind: state, state: q_conv_state, kind: conv_state, carrier: q_conv1d, shape: [C, kernel_size] }
+    - { edge_kind: state, state: k_conv_state, kind: conv_state, carrier: k_conv1d, shape: [C, kernel_size] }
+    - { edge_kind: state, state: v_conv_state, kind: conv_state, carrier: v_conv1d, shape: [C, kernel_size] }
 
 # KV growth: none. The recurrent state is [n_lin_v_heads, d_lin_k_head,
 # d_lin_v_head] and the three conv states are [C, kernel_size] — both fixed
 # by the layer's shapes, not by how many tokens have been seen: the scan
 # OVERWRITES the state each step instead of appending a per-token entry.
 
+input_kinds: [activation]
 graph:
   # --- Q / K / V projections, each with its own depthwise short conv + SiLU ---
   q_proj:   { op: linear, in: x, dims: { in: d_model, out: "n_lin_v_heads * d_lin_k_head" }, weight_axes: [{ world: attention, parts: n_lin_v_heads, fit: replica_cells }, { replicated: true }] }

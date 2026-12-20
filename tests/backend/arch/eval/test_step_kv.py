@@ -51,7 +51,7 @@ def test_the_draft_block_reads_the_window_and_its_own_keys():
     assert nodes, "the DSpark attention declares its draft keys as a stream"
     for live in nodes:
         # The draft block's roped keys are read, not computed and dropped.
-        assert str(live.inputs[0]).startswith("kv_concat")
+        assert live.inputs_obj[0].raw.startswith("kv_concat")
     scores = [node for node in program.nodes()
               if node.op == "attention_score"
               and "dsv41_dspark_attention" in node.display_path]
@@ -278,14 +278,14 @@ def _pure_live_only_spec(single_layer: bool) -> str:
         layers_yaml = """  - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     template: b_live"""
         extra_blocks = ""
     else:
         layers_yaml = """  - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     per_layer:
       assign:
         - { type: own, range: ["0", "0"] }
@@ -293,7 +293,8 @@ def _pure_live_only_spec(single_layer: bool) -> str:
       map: { own: { template: b_own }, live: { template: b_live } }"""
         extra_blocks = """  own_attn:
     role: attention
-    cache: { family: GQA, entries: [{ node: k, kind: kv }, { node: v, kind: kv }] }
+    cache: { family: GQA, entries: [{ edge_kind: cache, node: k, kind: kv }, { edge_kind: cache, node: v, kind: kv }] }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -307,7 +308,7 @@ def _pure_live_only_spec(single_layer: bool) -> str:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  b_own: { graph: { a: { op: own_attn, in: x } }, outputs: [a] }
+  b_own: { input_kinds: [activation], graph: { a: { op: own_attn, in: x } }, outputs: [a] }
 """
     return f"""
 match: {{ model_type: [_test_step_kv_pure_live_{single_layer}] }}
@@ -316,6 +317,7 @@ blocks:
 {extra_blocks}  live_attn:
     role: attention
     cache: {{ family: GQA }}
+    input_kinds: [activation]
     graph:
       q: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
       k_raw: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -331,7 +333,7 @@ blocks:
       merged: {{ op: head_merge, in: ctx, dims: {{ n_heads: n_heads, d_head: d_head }} }}
       out: {{ op: linear, in: merged, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
     outputs: [out]
-  b_live: {{ graph: {{ a: {{ op: live_attn, in: x }} }}, outputs: [a] }}
+  b_live: {{ input_kinds: [activation], graph: {{ a: {{ op: live_attn, in: x }} }}, outputs: [a] }}
 model_inputs: {{ input_ids: {{ kind: tokens }} }}
 model:
   - {{ name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,

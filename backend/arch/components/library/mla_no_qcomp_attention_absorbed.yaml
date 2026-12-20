@@ -23,8 +23,9 @@ description: "MLA decode-time absorbed form, no Q compression (q_lora_rank=null)
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
+input_kinds: [activation]
 graph:
   # --- Q path: one projection, no LoRA ---
   q_proj:             { op: linear, in: x, dims: { in: d_model, out: "n_heads * (d_qk_nope + d_qk_rope)" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }

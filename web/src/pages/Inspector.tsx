@@ -6,9 +6,19 @@ import { DataTable, tbl, type ColumnDef } from "../DataTable";
 import { visibleSpan } from "../declarations";
 import { compressRanges, dimMeaning, formatFlops, formatGiB, formatNumber, setDimGlossary } from "../format";
 import { ArchGraph, type ArchGraphEdge, type ArchGraphNode } from "./ArchGraph";
-import { StreamMap, VARIANT_COLORS, type StreamRow } from "./StreamMap";
-import { type BlockGraphEntry } from "./BlockDag";
+import { StreamMap, VARIANT_COLORS } from "./StreamMap";
 import { GraphShell, type GraphDiffData } from "./Structure";
+import type {
+  ArchLayer as WireArchLayer,
+  ArchSection as WireArchSection,
+  ArchitectureView as WireArchitectureView,
+  BlockGraph as WireBlockGraph,
+  ModelConfig as WireModelConfig,
+  ModelConfigAttention as WireModelConfigAttention,
+  ModelConfigFact as WireModelConfigFact,
+  ModelConfigFfn as WireModelConfigFfn,
+  ModelConfigNorm as WireModelConfigNorm,
+} from "../wire";
 import { playgroundCompareHref, type PlaygroundPick } from "../url";
 import {
   fetchSpecJson,
@@ -157,58 +167,11 @@ type Dashboard = {
   spec_unresolved_note?: string | null;
 };
 
-type ModelConfigSwa = {
-  num_heads?: number;
-  num_kv_heads?: number;
-  head_dim?: number;
-  v_head_dim?: number;
-  rope_theta?: string | null;
-};
-type AttnFact = { symbol: string; value: number; config?: string | null };
-type AttnFamily = { name: string; layers: number; dims: AttnFact[] };
-type ModelConfigAttn = {
-  type?: string | null;
-  families?: AttnFamily[];
-  model_dims?: AttnFact[];
-  rope_theta?: string | number;
-  rope_scaling?: string;
-  sliding_window?: number;
-  swa?: ModelConfigSwa;
-};
-type ModelConfigFfn = {
-  type?: string;
-  intermediate_size?: number;
-  activation?: string;
-  num_experts?: number;
-  top_k?: number;
-  shared_experts?: number;
-  moe_intermediate_size?: number;
-  dense_layers?: number[];
-  mtp_layers?: number;
-};
-type ModelConfigNorm = { type?: string; eps?: unknown };
-type ConfigDim = { field?: string; symbol?: string; value?: number };
-type BlockTypeRow = {
-  template?: string;
-  label?: string;
-  count?: number;
-  attention_type?: string | null;
-  ffn_type?: string | null;
-};
-type ModelConfig = {
-  model_type?: string;
-  model_class?: string | null;
-  total_params?: number;
-  total_active_params?: number | null;
-  precision?: string;
-  tied_weight?: boolean | null;
-  max_position_embeddings?: number;
-  attention?: ModelConfigAttn;
-  ffn?: ModelConfigFfn;
-  norm?: ModelConfigNorm;
-  config_dims?: ConfigDim[];
-  block_types?: BlockTypeRow[];
-};
+type AttnFact = WireModelConfigFact;
+type ModelConfigAttn = WireModelConfigAttention;
+type ModelConfigFfn = WireModelConfigFfn;
+type ModelConfigNorm = WireModelConfigNorm;
+type ModelConfig = WireModelConfig;
 type RawSummary = {
   vocab_size?: number;
   hf_model_storage_bytes?: number;
@@ -265,53 +228,10 @@ type Composition = {
   kv_native_source: string | null;
 };
 
-type ArchLayer = {
-  id?: string;
-  name?: string;
-  type?: string;
-  detail?: string;
-  expandable?: boolean;
-  template?: string;
-  cycle_blocks?: ArchLayer[];
-  // A kind card's templates: the blocks of one kind that bind different
-  // components, each with its own layers.
-  variants?: ArchLayer[];
-  // A variant: the slots bound differently from the card's other variants,
-  // each with the component bound there and its declared description.
-  slots?: { slot: string; component: string; description: string }[];
-  // The template's own declared `description:` — what it does that its
-  // name does not say.
-  description?: string;
-  // The layer indices the card stands for, and the inner streams they
-  // write and read, layer by layer.
-  layers?: number[];
-  stream_map?: StreamRow[];
-  stream_produces?: string[];
-  stream_reads?: string[];
-  stream_windows?: Record<string, number | string>;
-  // Per inner stream the card's layers read: the `reads_from` they declare
-  // and, per reading layer, the layer whose write it reads.
-  stream_sources?: Record<string, { declared: string; reads: [number, number | string][] }>;
-};
-type ArchSection = {
-  id?: string;
-  name?: string;
-  repeat?: number;
-  sub_layers?: ArchLayer[];
-};
-type ArchView = {
-  model_name?: string;
-  subtitle?: string;
-  badges?: string[];
-  model_inputs?: { id: string; name: string }[];
-  layers?: ArchLayer[];
-  extra_sections?: ArchSection[];
-  // Who reads whom between the cards, by id; null when the view has no
-  // spec to read it off and the cards stand in order.
-  edges?: ArchGraphEdge[] | null;
-  summary_table?: Record<string, string>;
-};
-type BlockGraph = Record<string, BlockGraphEntry>;
+type ArchLayer = WireArchLayer;
+type ArchSection = WireArchSection;
+type ArchView = WireArchitectureView;
+type BlockGraph = WireBlockGraph;
 
 type ForwardSource = {
   source?: string;
@@ -3175,12 +3095,12 @@ function dashRow(label: string, value: ReactNode): ReactNode {
 /** vanilla `renderDashboardStats` — four cards into `#dashboard-stats`. */
 function DashboardStats({ data }: { data: AnalyzeData }) {
   const dash = data.dashboard || {};
-  const mc = data.model_config || {};
-  const attn = mc.attention || {};
-  const ffn = mc.ffn || {};
-  const norm = mc.norm || {};
-  const configDims = mc.config_dims || [];
-  const blockTypes = mc.block_types || [];
+  const mc: Partial<ModelConfig> = data.model_config ?? {};
+  const attn: Partial<ModelConfigAttn> = mc.attention ?? {};
+  const ffn: Partial<ModelConfigFfn> = mc.ffn ?? {};
+  const norm: Partial<ModelConfigNorm> = mc.norm ?? {};
+  const configDims = mc.config_dims ?? [];
+  const blockTypes = mc.block_types ?? [];
   // The breakdown is the main model's (MTP heads and encoders are their own
   // rows), so its shares are of the main-model headline.
   const total = dash.main_total_params;

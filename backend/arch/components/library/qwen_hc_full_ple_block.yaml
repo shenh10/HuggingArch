@@ -13,6 +13,7 @@ role: block
 description: "Qwen3.8 PLE layer block on a full-attention layer: QSA full attention + PLE n-gram embedding + MoE, with Hyper-Connections."
 # Formals: the widened stream `x`, and the token ids `input_ids` the PLE hashes.
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 graph:
   # ===================== PLE (on the widened stream, before attn HC) =====================
   ple_in:          { op: view_merge, in: x }

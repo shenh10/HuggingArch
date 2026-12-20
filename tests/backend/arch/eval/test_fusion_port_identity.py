@@ -30,9 +30,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from backend.arch.eval.fusion import OperandRoles
+from backend.arch.eval.analysis import Analysis
+from backend.arch.eval.layer import Layer
 from backend.arch.eval.launch import FusedNode
-from backend.inference.framework_bindings import get_binding
+from backend.arch.eval.occurrence import ReferenceTable
+from backend.inference.framework_bindings import ServingDeployment, get_binding
 from backend.inference.fusion_plans import FUSION_SCHEMES
+from backend.inference.gpu_specs import get_gpu
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.pipeline import analyze
 from tests.snapshots import (
@@ -59,6 +63,19 @@ CASES = tuple(
 def _port_name(io_name: str) -> str:
     """The name `FusedNode.output_ports` carries: `output` is the primary."""
     return "" if io_name == "output" else io_name
+
+
+def _tree_nodes(tree):
+    def walk(node):
+        yield node
+        for child in node.children or ():
+            yield from walk(child)
+
+    for root in tree.top_level:
+        yield from walk(root)
+    for _meta, roots in tree.blocks:
+        for root in roots:
+            yield from walk(root)
 
 
 def _violations(result, framework: str) -> list:
@@ -140,6 +157,63 @@ def test_the_rope_pair_is_told_apart_by_what_it_feeds():
     assert pairs == {(("k_out", "k_pe_rope"), ("q_out", "q_pe_rope"))}
 
 
+def test_partial_rope_named_ports_keep_their_edge_kinds():
+    """A named fused port is the origin tensor's edge, not an unknown edge.
+
+    DeepSeek-V3's prefill launch replaces the query concat and the rope key.
+    A preserving consumer such as a KV-cache view asks which kind `k_out`
+    carries; the materialized launch must answer from the rope it absorbed.
+    """
+    resolved = resolve_snapshot("deepseek-ai/DeepSeek-V3", shared_loader())
+    result = analyze(
+        resolved, parallel=ParallelConfig.from_dict({}),
+        framework_binding=get_binding("vllm"), batch_size=1,
+        avg_input_tokens=16, avg_output_tokens=0, phase="prefill",
+        breakdown=False, gpu=None)
+    launches = [
+        node for node in _tree_nodes(result.post_tree)
+        if node.op == "fused_qk_rope_partial_q"
+    ]
+    assert launches
+    for node in launches:
+        assert dict(node.secondary_output_kinds) == {
+            "q_out": "activation", "k_out": "activation"}
+        assert node.produced_kind(
+            resolved.spec.model_inputs, port="k_out") == "activation"
+
+
+def test_a_preserving_named_port_carries_its_upstream_kind():
+    """A preserving origin inside a fused launch keeps the caller's edge kind.
+
+    `fused_qk_rmsnorm_rope_gate` publishes `gate_out` from `gate_slice`,
+    which slices `q_gate_split_heads` (a polymorphic `head_split` wrapper
+    over `q_proj`). Because polymorphic components delegate `produced_kind`
+    through their live output child, `gate_out` resolves cleanly to
+    `activation` without fabricating `secondary_outputs` entries on the
+    fused leaf.
+    """
+    resolved = resolve_snapshot("Qwen/Qwen3.8-27B", shared_loader())
+    result = analyze(
+        resolved, parallel=ParallelConfig.from_dict({}),
+        framework_binding=get_binding("vllm").deployed(
+            ServingDeployment.at(activation_dtype="BF16")),
+        batch_size=1, avg_input_tokens=1, avg_output_tokens=0,
+        phase="prefill", breakdown=False, gpu=get_gpu("H100-SXM"))
+    launches = [
+        node for node in _tree_nodes(result.post_tree)
+        if node.op == "fused_qk_rmsnorm_rope_gate"
+    ]
+    assert launches
+    for node in launches:
+        assert dict(node.secondary_outputs) == {}
+        assert dict(node.secondary_output_kinds) == {
+            "gate_out": "activation", "k_out": "activation"}
+        assert node.produced_kind(
+            resolved.spec.model_inputs, port="gate_out") == "activation"
+        assert node.produced_kind(
+            resolved.spec.model_inputs, port="k_out") == "activation"
+
+
 def test_two_ropes_that_each_reach_q_and_k_are_refused():
     """`feeds` breaks the pattern's symmetry, not the graph's. Two ropes that
     each feed one score as the query and another as the key both satisfy
@@ -167,14 +241,27 @@ def test_two_ropes_that_each_reach_q_and_k_are_refused():
     nodes = [a_src, b_src, a_rope, b_rope,
              node(5, "score_ab", "attention_score", [a_rope, b_rope], score),
              node(6, "score_ba", "attention_score", [b_rope, a_rope], score)]
+    by_uid = {node.uid: node for node in nodes}
     program = SimpleNamespace(nodes=lambda: iter(nodes),
                               walked_nodes=lambda: iter(nodes),
-                              ir=SimpleNamespace(next_uid=len(nodes) + 1))
+                              ir=SimpleNamespace(next_uid=len(nodes) + 1),
+                              occurrence_layers=lambda uid: (None,),
+                              threads_loop=lambda reader, source: False,
+                              by_uid=by_uid.get,
+                              output_leaf=lambda node, port="out":
+                                  (node, port))
 
     operands = OperandRoles.of(program)
     assert operands.of_node(3) == operands.of_node(4) == {"q", "k"}
     # no dispatch condition: the walk's dims are not consulted
+    analysis = Analysis(
+        program=program,
+        cost=Layer(),
+        shapes=Layer(),
+        input_references=ReferenceTable(
+            program=program, arity={}, references={}),
+    )
     fused, rewrite = Fusion.named("fused_qk_rope", FUSION_SCHEMES).rewrite(
-        program, None)
+        program, analysis)
     assert rewrite.origins == {}
     assert [n.uid for n in fused.nodes()] == [n.uid for n in nodes]

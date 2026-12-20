@@ -28,8 +28,9 @@ params:
 cache:
   family: GQA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   q_proj:          { op: linear, in: x, dims: { in: d_model, out: "2 * n_heads * d_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }
   # HF views q_proj as [B,S,n_heads,2*d_head] and chunks the per-head field.

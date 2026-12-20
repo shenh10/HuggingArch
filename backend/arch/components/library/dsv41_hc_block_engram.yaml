@@ -24,7 +24,9 @@
 role: block
 description: "DSv4.1 decoder block with single-pass Hyper-Connections plus an Engram n-gram retrieval applied per hc copy at block entry (backbone layers 1 and 14)."
 reads: [hc_pre_mix]
+read_kinds: { hc_pre_mix: activation }
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 
 params:
   attn: { kind: component }
@@ -32,7 +34,7 @@ params:
 
 stream_out:
   hc_pre_mix: hc_ffn_split
-
+stream_out_kinds: { hc_pre_mix: activation }
 graph:
   # `h = layer.engram(h, ...)` — flattened in, WIDENED out (the engram's own
   # ops are per-copy, so it re-exposes the axis itself). Everything downstream

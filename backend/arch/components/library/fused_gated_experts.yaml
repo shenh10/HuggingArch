@@ -19,6 +19,7 @@
 
 role: ffn_moe
 description: "Routed expert bank of SwiGLU FFNs stored as packed gate_up_proj [n_expert_copies, 2·d_ffn, d_model] and down_proj [n_expert_copies, d_model, d_ffn]. Qwen3.5-MoE experts."
+input_kinds: [activation]
 graph:
   gate_up_proj: { op: linear_param, in: x, dims: { in: d_model, out: "2 * d_ffn" }, shape: [n_expert_copies, "2 * d_ffn", d_model],
                   weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { segments: [{ segment: gate, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }, { segment: up, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }] }, { replicated: true }] }

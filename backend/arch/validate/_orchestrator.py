@@ -807,6 +807,7 @@ def _ablate_warnings(checks, weight_fields, off):
         checks.unread_parameter_errors = []
         checks.dead_end_projection_errors = []
     if off("schedule"):
+        checks.coverage_errors = []
         checks.param_config_errors = []
     if off("packing"):
         checks.packing_errors = []

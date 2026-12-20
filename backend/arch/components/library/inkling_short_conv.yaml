@@ -32,7 +32,8 @@
 description: "Inkling depthwise causal short conv with its own residual (x + conv(x)) and a kernel_size-row conv state. Inkling K/V and attention/MLP-output streams."
 cache:
   entries:
-    - { state: conv_state, kind: conv_state, carrier: conv, shape: [C, kernel_size] }
+    - { edge_kind: state, state: conv_state, kind: conv_state, carrier: conv, shape: [C, kernel_size] }
+input_kinds: [activation]
 graph:
   conv:     { op: conv1d, in: x, module: null, dims: { C: C, C_in: C, C_out: C, kernel_size: kernel_size, dilation: "1", groups: C, bias: "0" }, weight_axes: [{ placement_by_symbol: { n_kv_heads: { world: attention, parts: n_kv_heads, fit: replica_cells }, n_kv_heads_swa: { world: attention, parts: n_kv_heads_swa, fit: replica_cells }, d_model: { replicated: true } } }, { replicated: true }, { replicated: true }] }
   residual: { op: add, in: [x, conv], dim: C }

@@ -18,8 +18,9 @@
 description: "CSA2 compressed-KV store: rotate the compressor's pre-RoPE latent, keep it in this layer's compressed cache and read back the rows the attention's union joins. Publishes compress_kv."
 cache:
   entries:
-    - { node: compress_pooled, kind: compressed_kv }
+    - { edge_kind: cache, node: compress_pooled, kind: compressed_kv }
 inputs: [latent]
+input_kinds: [activation]
 # `shared_attn.compress_kv = self.compress_kv_cache` (source/model.py:748),
 # read back by every consumer at :763. Published from the node that reads the
 # buffer, not from the buffer itself: a cached node is bound to this layer's
@@ -27,6 +28,7 @@ inputs: [latent]
 # own to attribute the read to.
 stream_out:
   compress_kv: compress_read
+stream_out_kinds: { compress_kv: cache }
 graph:
   # source/model.py:753-761 — after the indexer has read the latent. A
   # latent stands for the first token of its group, which is a position

@@ -15,8 +15,9 @@ description: "SWA + partial RoPE + sink + asymmetric V head dim, fused QKV."
 cache:
   family: SWA
   entries:
-    - { node: key_concat, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: key_concat, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   qkv_proj:
     op: linear

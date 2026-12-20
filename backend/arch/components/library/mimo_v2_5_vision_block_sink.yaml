@@ -20,6 +20,7 @@
 role: block
 description: "MiMo-V2.5 ViT windowed block: biased fused-QKV GQA + 2-D RoPE + bidirectional ±w window with a per-head key-0 bias + biased SwiGLU MLP. 24/28 vision blocks."
 
+input_kinds: [activation]
 graph:
   norm1:            { op: rmsnorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   attn.qkv:         { op: linear, in: norm1, dims: { in: d_vis_model, out: "n_vis_heads * d_vis_head + n_vis_kv_heads * d_vis_head + n_vis_kv_heads * d_vis_head", bias: "1" }, weight_axes: [{ segments: [{ segment: q, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: k, extent: "n_vis_kv_heads * d_vis_head", world: attention, parts: n_vis_kv_heads, fit: replica_cells }, { segment: v, extent: "n_vis_kv_heads * d_vis_head", world: attention, parts: n_vis_kv_heads, fit: replica_cells }] }, { replicated: true }] }

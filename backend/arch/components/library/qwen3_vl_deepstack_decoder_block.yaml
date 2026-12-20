@@ -20,7 +20,9 @@ params:
   norm: { kind: component, default: rmsnorm }
 
 reads: [deepstack_feat, deepstack_feat_video]
+read_kinds: { deepstack_feat: activation, deepstack_feat_video: activation }
 
+input_kinds: [activation]
 graph:
   input_layernorm:          { op: <norm>, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
   self_attn:                { op: <attn>, in: input_layernorm }

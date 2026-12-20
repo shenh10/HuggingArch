@@ -9,6 +9,7 @@
 role: ffn_dense
 description: "HunYuanVL ViT MLP shim: clip_vision_mlp stored as dense_h_to_4h / dense_4h_to_h."
 
+input_kinds: [activation]
 graph:
   mlp:
     module: null

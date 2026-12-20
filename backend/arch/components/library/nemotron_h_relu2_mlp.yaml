@@ -10,6 +10,7 @@
 # Required dims: d_model, d_ffn.
 role: ffn_dense
 description: "Non-gated FFN with squared-ReLU activation. NemotronH-3 routed expert AND wide shared expert."
+input_kinds: [activation]
 graph:
   up_proj:      { op: linear, in: x, dims: { in: d_model, out: d_ffn, bias: "0" }, weight_axes: [{ placement_by_symbol: { d_ffn: { world: dense_ffn, parts: d_ffn, fit: exact }, d_ffn_expert: { world: moe_expert, parts: d_ffn, fit: exact }, d_ffn_shared: { world: dense_ffn, parts: d_ffn, fit: exact } } }, { replicated: true }] }
   # act_fn = ACT2FN["relu2"] = relu(x)². The fused `relu_squared` op does it in

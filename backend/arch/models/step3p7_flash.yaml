@@ -86,6 +86,7 @@ blocks:
   # so `transformer` holds no module here.
   step3p7_mtp_block:
     inputs: [x, inputs_embeds]
+    input_kinds: [activation, activation]
     graph:
       layer: { op: step3p5_mtp_block, in: [x, inputs_embeds], module: null,
                params: { inner: { template: pre_norm, params: { attn: swa_qknorm_gated_full_rope_attention, ffn: swiglu_ffn } } },
@@ -170,7 +171,7 @@ model:
     inputs: [embed_merge]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         # Layer 0 — full attention + dense SwiGLU FFN.
@@ -201,7 +202,7 @@ model:
     inputs: [norm]
     repeat: n_mtp_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     layers:
       - name: mtp
         template: step3p7_mtp_block

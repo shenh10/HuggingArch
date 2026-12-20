@@ -59,7 +59,7 @@ model:
     inputs: [embed_tokens]
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     per_layer:
       assign:
         - { type: dense, range: ["0", "n_dense_layers - 1"] }

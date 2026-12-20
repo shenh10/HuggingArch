@@ -74,6 +74,7 @@ view:
 # pre_norm block (their FFN IS named `mlp`).
 blocks:
   minimax_m3_moe_block:
+    input_kinds: [activation]
     graph:
       input_layernorm:          { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       self_attn:                { op: gqa_qknorm_partial_rope_dsa_attention, in: input_layernorm }
@@ -122,7 +123,7 @@ model:
   - name: language_model.model.layers
     repeat: n_layers
     streams:
-      hidden: { carries: true }
+      hidden: { edge_kind: activation, carries: true }
     inputs: [language_model.model.embed_merge]
     per_layer:
       assign:

@@ -59,9 +59,10 @@ decode_variant: dsv4_compressor_overlap_decode
 # The per-request storage is exact.
 cache:
   entries:
-    - { node: pooled_out, kind: compressed_kv }
-    - { state: kv_state,    kind: compressor_state, carrier: weighted, shape: ["2 * compress_ratio", Cdim_io], dtype: fp32 }
-    - { state: score_state, kind: compressor_state, carrier: smax,   shape: ["2 * compress_ratio", Cdim_io], dtype: fp32 }
+    - { edge_kind: cache, node: pooled_out, kind: compressed_kv }
+    - { edge_kind: state, state: kv_state,    kind: compressor_state, carrier: weighted, shape: ["2 * compress_ratio", Cdim_io], dtype: fp32 }
+    - { edge_kind: state, state: score_state, kind: compressor_state, carrier: smax,   shape: ["2 * compress_ratio", Cdim_io], dtype: fp32 }
+input_kinds: [activation]
 graph:
   # The checkpoint stores ape F32 and wkv / wgate BF16, beside FP8 attention.
   ape:     { op: parameter_tensor, role: attention_position_embedding, shape: [Cape, Cdim_io], weight_axes: [{ replicated: true }, { replicated: true }] }

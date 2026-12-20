@@ -30,9 +30,12 @@
 
 description: "CSA2 indexer, shared-keys form: re-scores the shared index keys with its own wq_b / weights_proj inside the candidate source's blocks and publishes csa_topk. No wk, no key cache."
 inputs: [x, q_norm, latent]
+input_kinds: [activation, activation, activation]
 reads: [index_k, candidates]
+read_kinds: { index_k: cache, candidates: mask }
 stream_out:
   csa_topk: topk_idx
+stream_out_kinds: { csa_topk: mask }
 graph:
   # The shared index keys are read, not derived: a stream may be a node's
   # input the way `library/qwen3_vl_deepstack_decoder_block.yaml` reads

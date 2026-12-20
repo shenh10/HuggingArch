@@ -1465,7 +1465,7 @@ def _chain_op_then_continue(
     ts: str,
 ) -> Generator[str, None, None]:
     """Op writer in this job, then a second generate turn, then one PR."""
-    from backend.arch.ops_registry import PENDING_OP_PATCH_ENV
+    from backend.arch.registry_config import PENDING_OP_PATCH_ENV
     from backend.agents.base import host_agent_credentials
     from backend.op_workers.pipeline.chain import run_propose_review
     from ._prompts.tasks import continuation_after_op_prompt

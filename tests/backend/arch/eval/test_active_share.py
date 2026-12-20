@@ -94,6 +94,7 @@ dims:
 blocks:
   blk:
     inputs: [x]
+    input_kinds: [activation]
     graph:
       bank: {{ op: linear, in: x, repeat: "{_COPIES}", active: "{_RUNS}",
                dims: {{ in: d_model, out: d_model }},
@@ -108,7 +109,7 @@ model:
       dims: {{ n_vocab: n_vocab, d_model: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, template: blk, repeat: "1", inputs: [table],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: n_vocab }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

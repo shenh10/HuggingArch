@@ -33,7 +33,9 @@ variant_phases: [prefill, decode]
 # materializes one dtype or re-derives row count from the selection width is
 # a regression, not an optimization.
 reads: [dsa_topk, mla_latent, mla_rope_key]
+read_kinds: { dsa_topk: mask, mla_latent: cache, mla_rope_key: cache }
 
+input_kinds: [activation]
 graph:
   # Query path, contracted into the latent feature space the borrowed row uses.
   linear_gate:          { op: linear, in: x, dims: { in: d_model, out: "n_heads * d_v_head" }, weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells }, { replicated: true }] }

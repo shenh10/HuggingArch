@@ -19,13 +19,14 @@
 
 description: "GLM k-pool indexer compressor, decode form — one token per step into the ring; the pool computed and cached once every compress_ratio steps."
 inputs: [keys, gates]
+input_kinds: [activation, activation]
 cache:
   entries:
-    - { node: pooled_out, kind: index_key }
+    - { edge_kind: cache, node: pooled_out, kind: index_key }
     # Read when a pool completes — the same pools a step completes as the
     # slot axis below — not every token.
-    - { state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], reads: "s_ctx / compress_ratio", dtype: bf16 }
-    - { state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], reads: "s_ctx / compress_ratio", dtype: bf16 }
+    - { edge_kind: state, state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], reads: "s_ctx / compress_ratio", dtype: bf16 }
+    - { edge_kind: state, state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], reads: "s_ctx / compress_ratio", dtype: bf16 }
 graph:
   keys_win: { op: view_split, in: keys,  axis: 1, dims: { s_slots: "s_ctx / compress_ratio", window: compress_ratio } }
   gate_win: { op: view_split, in: gates, axis: 1, dims: { s_slots: "s_ctx / compress_ratio", window: compress_ratio } }

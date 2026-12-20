@@ -1,0 +1,340 @@
+{
+  "canaries": {
+    "component": {
+      "architecture_paths": [
+        "component_parser",
+        "ir_build",
+        "evaluation",
+        "rendering"
+      ],
+      "changed_files": [
+        "backend/arch/components/library/debug_tap_component.yaml",
+        "tests/backend/arch/test_component_blast_radius.py"
+      ],
+      "concept": "component",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/components/library/debug_tap_component.yaml",
+      "focused_test": "tests/backend/arch/test_component_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_component_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/components/library/debug_tap_component.yaml"
+      ],
+      "sync_point_owners": []
+    },
+    "edge_kind": {
+      "architecture_paths": [
+        "spec_parser",
+        "ir_build",
+        "evaluation",
+        "rendering",
+        "frontend_wire"
+      ],
+      "changed_files": [
+        "backend/arch/op_contract.py",
+        "tests/backend/arch/test_edge_kind_blast_radius.py"
+      ],
+      "concept": "edge_kind",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/op_contract.py",
+      "focused_test": "tests/backend/arch/test_edge_kind_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 2,
+        "failed": 0,
+        "passed": 2,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_edge_kind_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/op_contract.py"
+      ],
+      "sync_point_owners": []
+    },
+    "hard_primitive": {
+      "architecture_paths": [
+        "spec_parser",
+        "ir_build",
+        "evaluation",
+        "layout",
+        "rendering"
+      ],
+      "changed_files": [
+        "backend/arch/ops_declarations.py",
+        "tests/backend/arch/test_hard_primitive_blast_radius.py"
+      ],
+      "concept": "hard_primitive",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/ops_declarations.py",
+      "focused_test": "tests/backend/arch/test_hard_primitive_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_hard_primitive_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/ops_declarations.py"
+      ],
+      "sync_point_owners": []
+    },
+    "negative": {
+      "architecture_paths": [
+        "spec_parser",
+        "ir_build"
+      ],
+      "changed_files": [
+        "backend/arch/ops_declarations.py",
+        "tests/backend/arch/test_negative_blast_radius.py"
+      ],
+      "concept": "negative",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/ops_declarations.py",
+      "focused_test": "tests/backend/arch/test_negative_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 2,
+        "failed": 0,
+        "passed": 2,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_negative_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/ops_declarations.py"
+      ],
+      "sync_point_owners": []
+    },
+    "primitive": {
+      "architecture_paths": [
+        "spec_parser",
+        "ir_build",
+        "evaluation",
+        "rendering"
+      ],
+      "changed_files": [
+        "backend/arch/ops_declarations.py",
+        "tests/backend/arch/test_primitive_blast_radius.py"
+      ],
+      "concept": "primitive",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/ops_declarations.py",
+      "focused_test": "tests/backend/arch/test_primitive_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_primitive_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/ops_declarations.py"
+      ],
+      "sync_point_owners": []
+    },
+    "secondary_port": {
+      "architecture_paths": [
+        "component_parser",
+        "model_spine",
+        "ir_build",
+        "evaluation",
+        "rendering"
+      ],
+      "changed_files": [
+        "backend/arch/components/library/hc_pre.yaml",
+        "tests/backend/arch/test_secondary_port_blast_radius.py"
+      ],
+      "concept": "secondary_port",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/components/library/hc_pre.yaml",
+      "focused_test": "tests/backend/arch/test_secondary_port_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_secondary_port_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/components/library/hc_pre.yaml"
+      ],
+      "sync_point_owners": []
+    },
+    "state_kind": {
+      "architecture_paths": [
+        "component_parser",
+        "spec_parser",
+        "ir_build",
+        "evaluation",
+        "layout",
+        "rendering",
+        "docs_prompt"
+      ],
+      "changed_files": [
+        "backend/arch/cache_families.yaml",
+        "tests/backend/arch/test_state_kind_blast_radius.py"
+      ],
+      "concept": "state_kind",
+      "counts": {
+        "changed_files": 2,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 0,
+        "other_test_files": 0,
+        "production_files": 1
+      },
+      "declaration_owner": "backend/arch/cache_families.yaml",
+      "focused_test": "tests/backend/arch/test_state_kind_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_state_kind_blast_radius.py"
+      ],
+      "forbidden_sync_points": [],
+      "other_test_files": [],
+      "production_files": [
+        "backend/arch/cache_families.yaml"
+      ],
+      "sync_point_owners": []
+    }
+  },
+  "generator": "scripts/generate_blast_radius_canary_baseline.py",
+  "harness_sha256": "7918e89f173fd0b36fc1154d1f4a9b09c3b7e1019053b1c61d614c48c9bcde81",
+  "known_sync_debt": {
+    "inference_signature": {
+      "architecture_paths": [
+        "spec_parser",
+        "ir_build",
+        "evaluation",
+        "layout",
+        "inference_signature"
+      ],
+      "changed_files": [
+        "backend/arch/ops_declarations.py",
+        "backend/inference/op_signatures_catalog.py",
+        "tests/backend/arch/test_inference_signature_blast_radius.py"
+      ],
+      "concept": "inference_signature",
+      "counts": {
+        "changed_files": 3,
+        "focused_test_files": 1,
+        "forbidden_sync_points": 1,
+        "other_test_files": 0,
+        "production_files": 2
+      },
+      "debt_status": "required_sync_point",
+      "declaration_only": {
+        "changed_files": [
+          "backend/arch/ops_declarations.py",
+          "tests/backend/arch/test_inference_signature_blast_radius.py"
+        ],
+        "focused_test_counts": {
+          "collected": 1,
+          "failed": 1,
+          "passed": 0,
+          "skipped": 0
+        },
+        "focused_test_exit_code": 1
+      },
+      "declaration_owner": "backend/arch/ops_declarations.py",
+      "focused_test": "tests/backend/arch/test_inference_signature_blast_radius.py",
+      "focused_test_counts": {
+        "collected": 1,
+        "failed": 0,
+        "passed": 1,
+        "skipped": 0
+      },
+      "focused_test_exit_code": 0,
+      "focused_test_files": [
+        "tests/backend/arch/test_inference_signature_blast_radius.py"
+      ],
+      "forbidden_sync_points": [
+        "backend/inference/op_signatures_catalog.py"
+      ],
+      "other_test_files": [],
+      "phase3_acceptance": false,
+      "production_files": [
+        "backend/arch/ops_declarations.py",
+        "backend/inference/op_signatures_catalog.py"
+      ],
+      "sync_point_owners": [
+        "backend/inference/op_signatures_catalog.py"
+      ]
+    }
+  },
+  "schema_version": 7,
+  "source_fingerprint": "2df46867ef246473c5112fc797b19d5ad90e6ecc6f1039ce66cc5a42ccbdf599"
+}

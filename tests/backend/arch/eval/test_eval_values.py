@@ -133,6 +133,18 @@ class TestDimNumericProtocol(unittest.TestCase):
         with self.assertRaises(TypeError):
             f"{Dim(sp.Symbol('n'), sp.Symbol('n')):,.0f}"
 
+    def test_true_division_reads_the_value_exactly(self):
+        """`/` is the exact quotient in both domains, not a Python float only
+        when nobody asked SymPy to divide first."""
+        whole = Dim(sp.Symbol("d_model"), 4096)
+        part = Dim(sp.Symbol("n_heads"), 128)
+        quotient = whole / part
+        self.assertEqual(quotient.value, 32)
+        self.assertNotIsInstance(quotient.value, float)
+
+        uneven = Dim(sp.Symbol("tokens"), 10) / Dim(sp.Symbol("heads"), 4)
+        self.assertEqual(uneven.value, sp.Rational(5, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

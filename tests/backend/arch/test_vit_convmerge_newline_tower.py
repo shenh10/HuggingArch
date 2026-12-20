@@ -332,6 +332,7 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
             blocks:
               runtime_weight:
                 runtime_dims: [img_w]
+                input_kinds: [activation]
                 graph:
                   proj: { op: review_weight, in: x, dims: { In: img_w, out: img_w } }
                 outputs: [proj]
@@ -362,17 +363,20 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
               n_vocab: config.vocab_size
             blocks:
               review_inner:
+                input_kinds: [activation]
                 graph:
                   layers: { op: identity, in: x, chain: depth }
                 outputs: [layers]
               review_outer:
                 params:
                   inner: { kind: component }
+                input_kinds: [activation]
                 graph:
                   tower: { op: <inner>, in: x, dims: { depth: img_w } }
                 outputs: [tower]
               review_wrapper:
                 runtime_dims: [img_w]
+                input_kinds: [activation]
                 graph:
                   tower: { op: review_outer, in: x,
                            params: { inner: review_inner },
@@ -405,23 +409,27 @@ class TestVitConvmergeNewlineTower(unittest.TestCase):
               n_vocab: config.vocab_size
             blocks:
               review_inner:
+                input_kinds: [activation]
                 graph:
                   layers: { op: identity, in: x, chain: depth }
                 outputs: [layers]
               review_b:
                 params:
                   inner: { kind: component }
+                input_kinds: [activation]
                 graph:
                   tower: { op: <inner>, in: x, dims: { depth: img_w } }
                 outputs: [tower]
               review_a:
                 params:
                   inner: { kind: component }
+                input_kinds: [activation]
                 graph:
                   tower: { op: review_b, in: x, params: { inner: <inner> } }
                 outputs: [tower]
               review_top:
                 runtime_dims: [img_w]
+                input_kinds: [activation]
                 graph:
                   tower: { op: review_a, in: x,
                            params: { inner: review_inner },

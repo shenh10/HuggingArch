@@ -195,7 +195,7 @@ model:
 # by default; that is now a stream the stack declares. A stored spec written
 # before gets the declaration on every chain stack, and nothing is guessed.
 
-HIDDEN = {"carries": True}
+HIDDEN = {"edge_kind": "activation", "carries": True}
 
 CHAINS = """
 match: {model_type: [x]}
@@ -205,7 +205,7 @@ model:
     inputs: [embed]
     repeat: n_layers
     streams:
-      dsa_topk: {src: "threads prev_topk across layers"}
+      dsa_topk: { edge_kind: activation, src: "threads prev_topk across layers"}
     per_layer:
       assign: [{type: a, rest: true}]
       map: {a: {template: blk}}
@@ -242,7 +242,7 @@ def test_every_chain_stack_gets_the_carried_stream_where_it_repeats():
     doc = _load(out.text)
     # A per-layer stack keeps its inner stream beside the carried one.
     assert _layer(doc, "layers")["streams"] == {
-        "hidden": HIDDEN, "dsa_topk": {"src": "threads prev_topk across layers"}}
+        "hidden": HIDDEN, "dsa_topk": {"edge_kind": "activation", "src": "threads prev_topk across layers"}}
     # A repeated group around a block that does not repeat: on the group.
     assert _layer(doc, "mtp")["streams"] == {"hidden": HIDDEN}
     assert "streams" not in _layer(doc, "mtp", "mtp")
@@ -260,7 +260,7 @@ def test_the_carried_stream_rewrite_is_idempotent():
 
 
 def test_a_stream_already_named_hidden_is_a_blocker():
-    src = CHAINS.replace("dsa_topk: {src:", "hidden: {src:")
+    src = CHAINS.replace("dsa_topk: { edge_kind: activation, src:", "hidden: { edge_kind: activation, src:")
     out = migrate_yaml_text(src)
     assert not out.ok
     assert any("named `hidden`" in b for b in out.blockers)
@@ -312,15 +312,15 @@ model:
         repeat: n_vis_layers
         inputs: [visual.patch]
         streams:
-          hidden: {carries: true}
-          deepstack: {from: hidden, after: config.deepstack_visual_indexes, index: block, src: "tap"}
+          hidden: { edge_kind: activation, carries: true}
+          deepstack: { edge_kind: activation, from: hidden, after: config.deepstack_visual_indexes, index: block, src: "tap"}
       - {name: visual.mergers, template: merger, repeat: n_deepstack, inputs: [deepstack]}
   - name: layers
     template: blk
     repeat: n_layers
     inputs: [embed]
     streams:
-      hidden: {carries: true}
+      hidden: { edge_kind: activation, carries: true}
   - {name: lm_head, op: linear, boundary_role: output_head, inputs: [layers]}
 """
 
@@ -350,13 +350,13 @@ def test_the_appended_stream_rewrite_is_idempotent():
     (lambda s: s.replace(
         "{name: layers, template: blk, repeat: n_layers, inputs: [embed]}",
         "{name: layers, template: blk, repeat: n_layers, inputs: [embed], "
-        "streams: {hidden: {carries: true}, deepstack: {src: a}}}"),
+        "streams: {hidden: { edge_kind: activation,carries: true}, deepstack: { edge_kind: activation,src: a}}}"),
      "already names a layer"),
     # A reader that carries a stream does not read element by element.
     (lambda s: s.replace(
         "inputs: [visual.blocks.deepstack]}",
         "inputs: [visual.blocks.deepstack], "
-        "streams: {hidden: {carries: true}}}"),
+        "streams: {hidden: {edge_kind: activation, carries: true}}}"),
      "carries a stream"),
     # Under a repeating group, element j would have a reader per copy.
     (lambda s: s.replace("    aux_kind: vision\n",
@@ -1660,7 +1660,7 @@ model:
     dims: {n_vocab: n_vocab, d_model: d_model}
     boundary_role: input_embedding
     inputs: [input_ids]
-  - {name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: {hidden: {carries: true}}}  # 36 layers
+  - {name: layers, repeat: n_layers, template: block, inputs: [embed_tokens], streams: {hidden: {edge_kind: activation, carries: true}}}  # 36 layers
   - {name: lm_head, op: linear, boundary_role: output_head, dims: {in: d_model, out: n_vocab}, inputs: [layers]}
 model_inputs:
   input_ids:
@@ -1765,7 +1765,7 @@ UNNAMED_INPUTS = """
 match: {model_type: [x]}
 model:
   - {name: embed, op: embedding, boundary_role: input_embedding, dims: {n_vocab: n_vocab, d_model: d_model}}
-  - {name: layers, repeat: n_layers, template: blk, inputs: [embed], streams: {hidden: {carries: true}}}
+  - {name: layers, repeat: n_layers, template: blk, inputs: [embed], streams: {hidden: {edge_kind: activation, carries: true}}}
   - {name: norm, op: rmsnorm, dim: d_model, inputs: [layers]}
   - {name: head, op: linear, boundary_role: output_head, inputs: [norm], dims: {in: d_model, out: n_vocab}}
   - name: vis
@@ -1921,8 +1921,8 @@ model:
     repeat: n_layers
     inputs: [embed]
     streams:
-      hidden: {carries: true}
-      s: {src: "toy", window: "4", init: zeros}
+      hidden: { edge_kind: activation, carries: true}
+      s: { edge_kind: activation, src: "toy", window: "4", init: zeros}
     per_layer:
       assign:
         - {type: w, layers: ["0"]}
@@ -1955,7 +1955,7 @@ def test_a_declared_reader_migrates_clean():
     out = migrate_yaml_text(src)
     assert out.ok and out.changed
     stream = _load(out.text)["model"][1]["streams"]["s"]
-    assert stream == {"src": "toy"}
+    assert stream == {"edge_kind": "activation", "src": "toy"}
     assert not migrate_yaml_text(out.text).changed
 
 
@@ -1963,9 +1963,9 @@ COMPRESSOR = """
 role: attention
 cache:
   entries:
-    - { node: pooled_out, kind: compressed_kv }
-    - { state: kv_state,    kind: compressor_state, carrier: weighted, elements: "compress_ratio * Cdim_io", dtype: fp32 }
-    - { state: score_state, kind: compressor_state, carrier: smax,     elements: "compress_ratio * Cdim_io", dtype: fp32 }
+    - { edge_kind: cache, node: pooled_out, kind: compressed_kv }
+    - { edge_kind: state, state: kv_state,    kind: compressor_state, carrier: weighted, elements: "compress_ratio * Cdim_io", dtype: fp32 }
+    - { edge_kind: state, state: score_state, kind: compressor_state, carrier: smax,     elements: "compress_ratio * Cdim_io", dtype: fp32 }
 graph:
   weighted: {op: identity, in: [x]}
   smax: {op: identity, in: [x]}
@@ -1980,7 +1980,7 @@ def test_unique_cache_elements_become_shape():
     out = migrate_yaml_text(COMPRESSOR)
     assert out.ok and out.changed
     entries = _load(out.text)["cache"]["entries"]
-    assert entries[0] == {"node": "pooled_out", "kind": "compressed_kv"}
+    assert entries[0] == {"edge_kind": "cache", "node": "pooled_out", "kind": "compressed_kv"}
     assert entries[1]["shape"] == ["compress_ratio", "Cdim_io"]
     assert "elements" not in entries[1]
     assert entries[2]["shape"] == ["compress_ratio", "Cdim_io"]
@@ -1993,7 +1993,7 @@ def test_ambiguous_cache_elements_are_a_declaration():
 role: attention
 cache:
   entries:
-    - { state: recurrent_state, kind: recurrent_state, carrier: delta_rule, elements: "n_lin_v_heads * d_lin_k_head * d_lin_v_head" }
+    - { edge_kind: state, state: recurrent_state, kind: recurrent_state, carrier: delta_rule, elements: "n_lin_v_heads * d_lin_k_head * d_lin_v_head" }
 graph:
   delta_rule: {op: identity, in: [x]}
 outputs: [delta_rule]
@@ -2016,13 +2016,13 @@ match: {model_type: [x]}
 model_inputs: {input_ids: {kind: tokens}}
 model:
   - {name: embed, op: embedding, boundary_role: input_embedding, inputs: [input_ids]}
-  - {name: layers, repeat: n_layers, template: blk, inputs: [embed], streams: {hidden: {carries: true, close: true}}}
+  - {name: layers, repeat: n_layers, template: blk, inputs: [embed], streams: {hidden: { edge_kind: activation,carries: true, close: true}}}
   - {name: lm_head, op: linear, boundary_role: output_head, inputs: [layers]}
 """
     out = migrate_yaml_text(src)
     assert out.ok and out.changed
     assert _layer(_load(out.text), "layers")["streams"] == {
-        "hidden": {"carries": True}}
+        "hidden": HIDDEN}
     again = migrate_yaml_text(out.text)
     assert again.ok and not again.changed
 
@@ -2035,7 +2035,7 @@ role: attention
 cache:
   family: Mamba2
   entries:
-    - { state: recurrent_state, carrier: scan, shape: [n_ssm_heads, d_ssm_head, d_ssm_state] }
+    - { edge_kind: state, state: recurrent_state, carrier: scan, shape: [n_ssm_heads, d_ssm_head, d_ssm_state] }
 graph:
   scan: {op: mamba2_scan, in: [x]}
 outputs: [scan]
@@ -2056,7 +2056,7 @@ cache:
   family: GQA
   entries:
     - k
-    - { state: window, carrier: conv, shape: ["kernel_size - 1", C] }
+    - { edge_kind: state, state: window, carrier: conv, shape: ["kernel_size - 1", C] }
 graph:
   k: {op: identity, in: [x]}
   conv: {op: identity, in: [x]}

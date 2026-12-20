@@ -45,16 +45,17 @@ description: "GLM k-pool indexer compressor: softmax(gate + ape)-weighted poolin
 # Decode pools once per compress_ratio steps, on the ring's rows.
 decode_variant: glm_kpool_compressor_decode
 inputs: [keys, gates]
+input_kinds: [activation, activation]
 cache:
   entries:
     # One pooled key per complete pool: ⌈s_kv/m⌉ rows stored (the pending
     # pool owns a slot), ⌊s_kv/m⌋ readable — `token_pool_compressor`'s laws.
-    - { node: pooled_out, kind: index_key }
+    - { edge_kind: cache, node: pooled_out, kind: index_key }
     # The pending pool's raw K and gate score (vLLM `Glm5NextTailCache`, sglang
     # `_compress_tail_k` / `_compress_tail_score`): compress_ratio bf16 rows
     # each. Billed as read every step, as the DSv4 compressor's ring.
-    - { state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
-    - { state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], dtype: bf16 }
+    - { edge_kind: state, state: key_state,  kind: compressor_state, carrier: pool_weighted, shape: [compress_ratio, d_indexer_head], dtype: bf16 }
+    - { edge_kind: state, state: gate_state, kind: compressor_state, carrier: pool_probs,    shape: [compress_ratio, d_indexer_head], dtype: bf16 }
 graph:
   # The step's own complete pools: tail dropped, then folded into
   # (pool, position-in-pool) — [B,S,D] → [B, S//m, m, D].

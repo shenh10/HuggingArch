@@ -337,6 +337,7 @@ dims:
   d_qk_rope: "8"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       left: { op: linear, in: x, dims: { in: d_model, out: "n_heads * 2" },
               weight_axes: [{ world: attention, parts: n_heads, fit: replica_cells },
@@ -357,7 +358,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, template: blk, repeat: n_layers, inputs: [embed],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers],
       weight_axes: [{ replicated: true }, { replicated: true }] }

@@ -27,8 +27,12 @@ class TestHy4DynamicStepLoop(unittest.TestCase):
         cls.program = Program.of(cls.model.resolved())
 
     def analysis(self, width: int):
+        # Width 1 is the non-speculative walk, and the width law makes that
+        # a pin the caller states rather than a hidden engine special case.
         return Deployment(self.program).during("decode").at(
-            batch=1, input_tokens=4096, s_verify=width).analyze()
+            batch=1, input_tokens=4096, s_verify=width,
+            pinned=frozenset({"s_verify"}) if width == 1 else frozenset(),
+        ).analyze()
 
     def step_template(self):
         templates = [template for template in self.program.blocks

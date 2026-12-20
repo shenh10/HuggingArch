@@ -69,6 +69,7 @@ def _walk_leaves(node: dict, out: list) -> None:
 def _structural_layer_fixture():
     weightless = BlockGraph(
         inputs=["x"],
+        input_kinds=["activation"],
         graph={
             "act": GraphNode(op="silu", inputs=["x"], dim="d_model"),
         },
@@ -76,6 +77,7 @@ def _structural_layer_fixture():
     )
     weighted_singleton = BlockGraph(
         inputs=["x"],
+        input_kinds=["activation"],
         graph={
             "norm": GraphNode(
                 op="rmsnorm",
@@ -104,7 +106,7 @@ def _structural_layer_fixture():
                 template="weightless",
                 repeat="n_layers",
                 inputs=["embed"],
-                streams={"hidden": StreamSpec(carries=True)},
+                streams={"hidden": StreamSpec(edge_kind="activation", carries=True)},
             ),
             ModelLayer(
                 name="head", template="weighted_singleton", inputs=["layers"],

@@ -32,7 +32,8 @@ description: "ViT MHA: fused bare-Parameter biased QKV + 2-D axial RoPE on q/k +
 cache:
   family: ViT
   entries:
-    - { node: v_split, kind: kv }
+    - { edge_kind: cache, node: v_split, kind: kv }
+input_kinds: [activation]
 graph:
   # `nn.Parameter(zeros(3 * hidden, hidden))` + `nn.Parameter(zeros(3 * hidden))`
   # applied through F.linear (:238-239, :253-257): stored as the bare

@@ -206,8 +206,9 @@ def test_decode_pools_once_every_m_tokens(decode):
         for name in ("pooled", "norm", "pe_rope", "roped", "pooled_out"):
             assert nodes[name][1][:2] == (fold[0], fold[1]), name
         assert nodes["pooled_out"][1][2] == width
-        # RMSNorm is 2 FLOPs per element: one D-wide row per m tokens.
-        assert nodes["norm"][2] == 2 * fold[0] * sp.Rational(1, m) * width
+        # RMSNorm is 4 FLOPs per element (square + reduce + rsqrt/scale +
+        # affine weight, `443ca90a8`): one D-wide row per m tokens.
+        assert nodes["norm"][2] == 4 * fold[0] * sp.Rational(1, m) * width
     assert seen == {4, 128}
 
 

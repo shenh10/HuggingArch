@@ -59,7 +59,7 @@ def _build_single_block_analysis(
             ModelLayer(
                 name="layers", template="probe_block", repeat="n_layers",
                 inputs=["embed"],
-                streams={"hidden": {"carries": True}},
+                streams={"hidden": {"edge_kind": "activation", "carries": True}},
             ),
             ModelLayer(
                 name="lm_head", op="linear", boundary_role="output_head",

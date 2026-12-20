@@ -67,11 +67,12 @@ cache:
   # component, which is also the only place that knows whether this layer
   # owns them or reads another layer's (source/model.py:668-679, 520-525).
   entries:
-    - { node: kv_concat, kind: kv }
+    - { edge_kind: cache, node: kv_concat, kind: kv }
 params:
   compressor: { kind: component }
   indexer:    { kind: component }
   compressed: { kind: component }
+input_kinds: [activation]
 graph:
   # ---------------- query: q-LoRA + partial RoPE (no per-head q norm) --------
   wq_a:          { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }

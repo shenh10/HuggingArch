@@ -199,8 +199,8 @@ class Dim:
     def __rsub__(self, o): return self._rbinop(o, lambda a, b: a - b)
     def __mul__(self, o): return self._binop(o, lambda a, b: a * b)
     def __rmul__(self, o): return self._rbinop(o, lambda a, b: a * b)
-    def __truediv__(self, o): return self._binop(o, lambda a, b: a / b)
-    def __rtruediv__(self, o): return self._rbinop(o, lambda a, b: a / b)
+    def __truediv__(self, o): return self._binop(o, _exact_quotient)
+    def __rtruediv__(self, o): return self._rbinop(o, _exact_quotient)
     def __pow__(self, o): return self._binop(o, lambda a, b: a ** b)
     def __mod__(self, o): return self._binop(o, lambda a, b: a % b)
 

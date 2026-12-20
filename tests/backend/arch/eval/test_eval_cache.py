@@ -274,7 +274,8 @@ dims: {{ d_model: config.hidden_size, n_layers: config.num_hidden_layers,
 blocks:
   attn:
     role: attention
-    cache: {{ family: MLA, entries: [{{ node: kv, kind: latent }}] }}
+    cache: {{ family: MLA, entries: [{{ edge_kind: cache, node: kv, kind: latent }}] }}
+    input_kinds: [activation]
     graph:
       kv:      {{ op: linear, in: x, dims: {{ in: d_model, out: d_head }},
                  weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -289,6 +290,7 @@ blocks:
       y:       {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [y]
   blk:
+    input_kinds: [activation]
     graph:
       self_attn: {{ op: attn, in: x }}
     outputs: [self_attn]
@@ -301,7 +303,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: b, rest: true }}
@@ -359,7 +361,8 @@ blocks:
     role: attention
     params:
       score: {{ kind: component, default: attention_score }}
-    cache: {{ family: MLA, entries: [{{ node: kv, kind: latent }}] }}
+    cache: {{ family: MLA, entries: [{{ edge_kind: cache, node: kv, kind: latent }}] }}
+    input_kinds: [activation]
     graph:
       kv:      {{ op: linear, in: x, dims: {{ in: d_model, out: d_c }},
                  weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -374,6 +377,7 @@ blocks:
       y:       {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
     outputs: [y]
   blk:
+    input_kinds: [activation]
     graph:
       first:  {{ op: attn, in: x, {first} }}
       second: {{ op: attn, in: first, {second} }}
@@ -387,7 +391,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: b, rest: true }}
@@ -1102,6 +1106,7 @@ class TestCrossLayerBorrowedLineage(unittest.TestCase):
         ffn_def = """
   plain_ffn:
     role: ffn_dense
+    input_kinds: [activation]
     graph:
       proj: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [proj]
@@ -1125,8 +1130,10 @@ blocks:
     role: attention
 {variant_line}    cache:
       family: {family}
-      entries: [{{ node: kv, kind: {kv_kind} }}]
+      entries: [{{ edge_kind: cache, node: kv, kind: {kv_kind} }}]
     stream_out: {{ shared_kv: kv }}
+    stream_out_kinds: {{ shared_kv: cache }}
+    input_kinds: [activation]
     graph:
       qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
       k_proj: {{ op: linear, in: x, dims: {{ in: d_model, out: d_model }}, weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -1142,6 +1149,8 @@ blocks:
     role: attention
 {variant_line}    cache: {{ family: {family} }}
     reads: [shared_kv]
+    read_kinds: {{ shared_kv: cache }}
+    input_kinds: [activation]
     graph:
       qh: {{ op: head_split, in: x, dims: {{ n_heads: n_heads, d_head: d_head }} }}
       kh: {{ op: head_split, in: shared_kv, dims: {{ n_heads: n_heads, d_head: d_head }} }}
@@ -1153,10 +1162,12 @@ blocks:
     outputs: [out]
 {ffn_def}
   self_decoder:
+    input_kinds: [activation]
     graph:
       attn: {{ op: owned_attn, in: x }}
 {ffn_call}
   cross_decoder:
+    input_kinds: [activation]
     graph:
       attn: {{ op: borrowed_attn, in: x }}
     outputs: [attn]
@@ -1169,7 +1180,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }}, shared_kv: {{ shape: [B, s_query, d_model] }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }}, shared_kv: {{ edge_kind: cache, shape: [B, s_query, d_model] }} }}
     per_layer:
       assign:
         - {{ type: s, range: ["0", "0"] }}
@@ -1359,6 +1370,7 @@ blocks:
   live_attn:
     role: attention
     cache: { family: GQA }
+    input_kinds: [activation]
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k_raw: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -1374,7 +1386,7 @@ blocks:
       merged: { op: head_merge, in: ctx, dims: { n_heads: n_heads, d_head: d_head } }
       out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
-  blk: { graph: { a: { op: live_attn, in: x } }, outputs: [a] }
+  blk: { input_kinds: [activation], graph: { a: { op: live_attn, in: x } }, outputs: [a] }
 model_inputs: { input_ids: { kind: tokens } }
 model:
   - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
@@ -1382,7 +1394,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
     template: blk
   - { name: head, op: linear, boundary_role: output_head,
       dims: { in: d_model, out: n_vocab }, inputs: [layers], weight_axes: [{ replicated: true }, { replicated: true }] }

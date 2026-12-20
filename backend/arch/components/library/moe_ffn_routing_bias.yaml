@@ -11,6 +11,7 @@
 
 role: ffn_moe
 description: "MoE + load-balance bias as a top-level parameter (not nested under gate). MiniMax-M2 style routing."
+input_kinds: [activation]
 graph:
   gate:                     { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: n_router_bias_params }, weight_axes: [{ replicated: true }, { replicated: true }] }
   e_score_correction_bias:  { op: parameter_vector, dim: n_route_targets, weight_axes: [{ replicated: true }] }

@@ -21,6 +21,7 @@ def _component(*, bias: str = "Qb", description: str = "one") -> str:
     return f"""# a formatting-only comment
 role: attention
 description: {description}
+input_kinds: [activation]
 params:
   inner: component
 graph:
@@ -329,6 +330,7 @@ custom_ops:
     couples_on: []
 """
     draft = """role: attention
+input_kinds: [activation]
 graph:
   rel: {op: rel_logits_contract, in: x, dims: {H: n_heads}}
 outputs: [rel]
@@ -343,6 +345,7 @@ def test_a_draft_calling_a_custom_op_from_another_draft_keeps_its_formal():
 drafts: [shared, caller]
 """
     shared = """role: attention
+input_kinds: [activation]
 custom_ops:
   shared_op:
     signature:
@@ -355,6 +358,7 @@ graph:
 outputs: [out]
 """
     caller = """role: attention
+input_kinds: [activation]
 graph:
   out: {op: shared_op, in: x, dims: {H: n_heads}}
 outputs: [out]
@@ -368,6 +372,7 @@ outputs: [out]
 
 def test_a_draft_calling_a_formal_component_custom_op_keeps_its_formal():
     shared = """role: attention
+input_kinds: [activation]
 custom_ops:
   shared_op:
     signature:
@@ -380,6 +385,7 @@ graph:
 outputs: [out]
 """
     caller = """role: attention
+input_kinds: [activation]
 graph:
   out: {op: shared_op, in: x, dims: {H: n_heads}}
 outputs: [out]
@@ -399,6 +405,7 @@ model:
   - {name: x, op: shared_op, inputs: [embed], dims: {H: n_heads}}
 """
     shared = """role: attention
+input_kinds: [activation]
 custom_ops:
   shared_op:
     signature:

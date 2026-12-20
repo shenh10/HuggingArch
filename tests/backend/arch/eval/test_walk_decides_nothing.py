@@ -106,6 +106,7 @@ dims:
   s_dspark_block: "7"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       w: {{ op: slice, in: x, axis: 1,
             dims: {{ out: "s_dspark_block - 1", start: "0" }} }}
@@ -120,7 +121,7 @@ model:
       dims: {{ n_vocab: d_model, d_model: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, repeat: n_layers, template: blk, inputs: [embed],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: head, op: linear, boundary_role: output_head,
       dims: {{ in: d_model, out: d_model }}, inputs: [layers],
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

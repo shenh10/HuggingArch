@@ -4,7 +4,7 @@ from __future__ import annotations
 import pytest
 
 from backend.views.abstraction import Sums, abstract
-from backend.rendering import _operands as operands
+from backend import operands
 from tests.stamped_nodes import declared_operands, declared_roles
 from backend.views.graph_view import (
     diff_of_graphs, diff_representative_blocks, entry_from_graph,

@@ -9,10 +9,14 @@ constructs these, `projections` reads them.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+import copy
+from dataclasses import dataclass, field, replace
 from typing import Any, Dict, Iterator, List, Literal, Optional, Set, Tuple
 
 from backend.arch.ops import OP_REGISTRY, ShapeKind
+from backend.arch.ops_base import (
+    declared_secondary_output_kind, resolve_declared_output_kind,
+)
 from backend.arch.schema import HISTORY_AXIS
 from backend.arch.spec_id_compose import (
     compose_aggregation_id,
@@ -35,6 +39,10 @@ class StackReads:
     # The inner streams this layer declares (`ModelLayer.inner_streams`).
     inner: Tuple[str, ...] = ()
     carried: Optional[str] = None
+    # Every stream this layer names, by name — the edge kind the model
+    # declaration states. Copied with the read set so IR consumers do not
+    # reach back into YAML.
+    edge_kinds: Tuple[Tuple[str, str], ...] = ()
     # Whether the carried stream restarts at each pass of a loop.
     restart_each_pass: bool = False
     # Isolated-component `shape:` per stream name, copied off YAML so
@@ -57,6 +65,7 @@ class TreeStream:
     writers: Tuple[int, ...]
     from_: str
     slice: Optional[Tuple[int, int]]
+    edge_kind: str
     kind: str
 
 
@@ -277,7 +286,9 @@ class BlockMeta:
     # BlockGraph, copied at enumerate. Nested copies live on the call
     # SpecIRNode. Not the graph object.
     stream_out: Tuple[Tuple[str, str], ...] = ()
+    stream_out_kinds: Tuple[Tuple[str, str], ...] = ()
     stream_reads: Tuple[str, ...] = ()
+    stream_read_kinds: Tuple[Tuple[str, str], ...] = ()
     kv_cached: Tuple[str, ...] = ()
     # The `layer_path` of the model layer whose iterations this invocation
     # runs (`iteration_owner`): its own layer when that repeats, else the
@@ -535,7 +546,7 @@ def validate_overrides_against_spec(
                 f"(first 10): {sorted(name_set)[:10]}"
             )
     return errors
-@dataclass
+@dataclass(frozen=True)
 class InputRef:
     """Object-reference form of a resolved input edge.
 
@@ -581,6 +592,33 @@ class InputRef:
     #: stays the tensor's own identity (one per carried tensor), which no
     #: reader parses. "" for every other ref.
     crosses: str = ""
+    #: The authored input spelling, preserved on the same object as the
+    #: resolved reference. The walker sets it from the YAML `in:` / `inputs:`
+    #: entry; the node does not carry a parallel string tuple.
+    raw: str = ""
+
+    def __post_init__(self) -> None:
+        """Keep an authored spelling even when a caller built only the
+        structural half, so a consumer of `raw` never sees an empty string."""
+        if self.raw:
+            return
+        if self.src is not None:
+            object.__setattr__(
+                self, "raw",
+                (f"{self.src.name}.{self.port}" if self.port
+                 else self.src.name))
+        else:
+            object.__setattr__(self, "raw", self.external_sid)
+
+    def retarget(self, **changes: Any) -> "InputRef":
+        """Replace structural fields without losing the declared edge.
+
+        A rewrite changes who produces an edge, not what the author wrote in
+        `in:`. `raw`, `grafted`, `crosses`, and every field not named here
+        ride along; a synthetic edge that genuinely needs a new spelling
+        says so explicitly with `raw=...`.
+        """
+        return replace(self, **changes)
 
 
 @dataclass
@@ -689,13 +727,25 @@ class SpecIRNode:
     # (DSv4's `compressor` / `indexer`). Then "the free child" is two or three
     # children and the derivation is silently ambiguous.
     output_names: Tuple[str, ...] = ()
+    #: The edge kind this component's primary output carries, copied from
+    #: the same `BlockGraph` the walk expands. `None` means the boundary did
+    #: not state a kind; it is not silently an activation. Secondary ports
+    #: still answer from `secondary_output_kinds`, which is their own
+    #: declaration.
+    primary_output_kind: Optional[str] = None
     # Nested-recipe facts copied at emit from the same BlockGraph the walk
     # expands. Empty on a leaf. Not the graph object: formals, extra ports,
     # stream interface, cache slots / recurrent states.
     formals: Tuple[str, ...] = ()
+    # The target names stay component facts: a fusion replacement has no
+    # child to name. Its named-output KINDS still exist, and materialization
+    # copies each one from the origin node whose tensor the launch publishes.
     secondary_outputs: Tuple[Tuple[str, str], ...] = ()
+    secondary_output_kinds: Tuple[Tuple[str, str], ...] = ()
     stream_out: Tuple[Tuple[str, str], ...] = ()
+    stream_out_kinds: Tuple[Tuple[str, str], ...] = ()
     stream_reads: Tuple[str, ...] = ()
+    stream_read_kinds: Tuple[Tuple[str, str], ...] = ()
     kv_cached: Tuple[str, ...] = ()
     kv_entries: Tuple[Any, ...] = ()
     kv_states: Tuple[Any, ...] = ()
@@ -785,7 +835,6 @@ class SpecIRNode:
     # keyword to carry: `docs/design.md` §1.2, `docs/known_limitations.md` §5.2.
     chained: bool = False
     # Topology ----------------------------------------------------------
-    inputs: Tuple[str, ...] = ()
     children: List["SpecIRNode"] = field(default_factory=list)
     # Engine-flow markers ----------------------------------------------
     # MoE dispatch zone: True for nodes between any `permute` and
@@ -810,9 +859,9 @@ class SpecIRNode:
     axes: Optional[List[int]] = None
     has_bias: bool = False           # linear nodes — bias dim resolved to non-zero
     # Object-ref topology (populated by `finalize_ir_tree` at the tail
-    # of `iter_tree`, in parallel with the string-keyed `inputs` /
-    # `resolved_inputs` / `spec_id` fields). Consumers migrating off
-    # string ids should prefer these.
+    # of `iter_tree`, in parallel with `resolved_inputs` / `spec_id`).
+    # The authored spelling lives on each `InputRef.raw`; the node itself
+    # does not expose a second `inputs` string tuple.
     parent: Optional["SpecIRNode"] = None
     inputs_obj: Tuple[InputRef, ...] = ()
     uid: int = 0
@@ -861,7 +910,7 @@ class SpecIRNode:
     #: tensor itself (absorbed MLA's W_UK / W_UV out of `kv_b_proj`, vLLM
     #: `split_kv_b_proj`, sglang `w_kc` / `w_vc`). Set by the one tie that
     #: means it — weight holders sharing a `module:` with the parameter
-    #: stored there (`build._tie_shared_modules`); a tied LM head streams
+    #: stored there (`finalization._tie_shared_modules`); a tied LM head streams
     #: the table it is tied to as stored. What the split piece is held at is
     #: the deployment's answer (`ResolvedPrecision.load_split_format`).
     split_at_load: bool = False
@@ -1005,6 +1054,130 @@ class SpecIRNode:
             for ref in self.inputs_obj
         )
 
+    def produced_kind(
+        self, model_inputs: Any = None, port: str = ""
+    ) -> Optional[str]:
+        """The edge kind one of this node's output ports carries.
+
+        Most ops answer from their declaration. A view that preserves input
+        kind follows the operand its declaration selects — not operand 0 by
+        accident — through another such view, or to the model input the
+        chain starts at. A secondary port follows the internal child that
+        produces it. An input whose kind the local scope does not state is
+        unstated — a preserving source is not silently an activation.
+
+        A malformed in-memory object graph can make a preserving chain read
+        itself. That is a contract error, not an unstated kind: say so before
+        the walk overflows the stack.
+        """
+        return self._produced_kind(model_inputs, port, (), ())
+
+    def _produced_kind(
+        self,
+        model_inputs: Any,
+        port: str,
+        seen: Tuple[int, ...],
+        path: Tuple[str, ...],
+    ) -> Optional[str]:
+        if port and port != "out":
+            return self._secondary_output_kind(model_inputs, port)
+        if self.is_component:
+            if self.primary_output_kind is not None:
+                return self.primary_output_kind
+            return self._component_primary_output_kind(
+                model_inputs, seen, path)
+        declaration = self.declaration
+        if declaration is None:
+            return "activation"
+
+        def source_kind(position: int) -> Optional[str]:
+            refs = self.inputs_obj or ()
+            ref = refs[position] if position < len(refs) else None
+            if ref is not None and ref.src is not None:
+                if id(self) in seen:
+                    cycle = " -> ".join((*path, self.name))
+                    raise ValueError(
+                        f"preserving-kind cycle in IR nodes: {cycle}")
+                return ref.src._produced_kind(
+                    model_inputs, ref.port, (*seen, id(self)),
+                    (*path, self.name))
+            name = (ref.external_sid or ref.crosses) if ref is not None else ""
+            if model_inputs is not None and name in model_inputs:
+                return model_inputs[name].edge_kind
+            return None
+
+        return resolve_declared_output_kind(
+            declaration, source_kind,
+            where=f"{self.display_path} ({self.op})")
+
+    def _component_primary_output_kind(
+        self,
+        model_inputs: Any,
+        seen: Tuple[int, ...],
+        path: Tuple[str, ...],
+    ) -> Optional[str]:
+        """Resolve a polymorphic component's primary output kind at its callsite.
+
+        A component whose primary output is a preserving view over a
+        polymorphic formal (`head_split`, `head_broadcast`, `head_merge`, ...)
+        has no single static `primary_output_kind` on the template: the kind
+        depends on what the caller passes in. Once instantiated in the IR,
+        its live output child is wired to that caller and answers the edge
+        kind directly. An unexpanded component node without children still
+        answers `None` rather than guessing `activation`.
+        """
+        if not self.output_names or not self.children:
+            return None
+        if id(self) in seen:
+            cycle = " -> ".join((*path, self.name))
+            raise ValueError(f"preserving-kind cycle in IR nodes: {cycle}")
+        target = str(self.output_names[0])
+        child: Optional[SpecIRNode] = None
+        child_port = ""
+        matches = [c for c in self.children if c.name == target]
+        if len(matches) == 1:
+            child = matches[0]
+        elif "." in target:
+            child_name, candidate_port = target.rsplit(".", 1)
+            matches = [c for c in self.children if c.name == child_name]
+            if len(matches) == 1:
+                child = matches[0]
+                child_port = candidate_port
+        if child is None:
+            return None
+        return child._produced_kind(
+            model_inputs, child_port, (*seen, id(self)), (*path, self.name))
+
+    def _secondary_output_kind(
+        self, model_inputs: Any, port: str
+    ) -> Optional[str]:
+        """Answer a named output port from its declared contract.
+
+        A component's copied `secondary_output_kinds` and a primitive/custom
+        op's declaration are the same contract. If an in-memory node bypassed
+        validation and states none, the answer is unstated (`None`), not a
+        guessed activation.
+        """
+        declared = dict(self.secondary_output_kinds or {}).get(port)
+        if declared is not None:
+            return declared
+        declaration = self.declaration
+        if declaration is not None:
+            kind = declared_secondary_output_kind(declaration, port)
+            if kind is not None:
+                return kind
+        target = dict(self.secondary_outputs or {}).get(port)
+        if target is None:
+            if declaration is not None and port in (
+                    declaration.secondary_outputs or {}):
+                return None
+            raise ValueError(
+                f"{self.display_path} ({self.op}) has no secondary output "
+                f"port {port!r}")
+        # Like BlockGraph, an IR node may bypass schema validation. A port
+        # without an explicit kind is unstated, never inferred from its child.
+        return None
+
     @property
     def enclosing_components(self) -> Tuple[str, ...]:
         """The components this node sits inside, outermost first: the op
@@ -1069,8 +1242,13 @@ class SpecIRNode:
 
 @dataclass
 class SpecIRTree:
-    """Output of `iter_tree(resolved)`: model-root and block structure made
-    entirely of `SpecIRNode`s, before analysis layers attach derived facts."""
+    """Model-root and block structure made entirely of `SpecIRNode`s.
+
+    A walker emits this as a raw structure, then finalization completes its
+    references and stream schedule and publishes the complete graph as a
+    `PublishedSpecIRTree`. Analysis layers attach their derived facts only
+    after publication.
+    """
     top_level: List[SpecIRNode] = field(default_factory=list)
     blocks: List[Tuple[Any, List[SpecIRNode]]] = field(default_factory=list)
     # Appended streams re-expressed at construction. Writer identity is
@@ -1110,28 +1288,26 @@ class SpecIRTree:
     # similar 1-node alias adapters, the wrapper is collapsed and the
     # body comes from the inlined sub-graph.
     _next_uid: int = 0
-    # Monotonic uid allocator for mutation-time node creation.
-    # `wire_parents_and_uids` seeds this with `max(existing_uid) + 1`
-    # after build_ir_tree. Runtime graph rewrites
-    # call `make_node(...)` to get fresh uids without a post-pass rebuild.
-    _uid_owner: Optional["SpecIRTree"] = field(
-        default=None, repr=False, compare=False
+    #: Construction stage. Private on purpose: `SpecIRTree` remains the public
+    #: type, while `build` / `finalization` enforce that only a fully published
+    #: tree (structure *and stream schedule) is consumed or mutated as one.
+    #: `structural` is deliberately distinct from `finalized`: it marks the
+    #: intermediate tree that has references and names but has not yet had its
+    #: stream schedule filled.
+    _construction_stage: Literal["raw", "structural", "finalized"] = field(
+        default="raw", repr=False, compare=False
     )
-    # A scope view delegates allocation to the complete tree it aliases.
-    # Scope-local roots are the mutation boundary; UID ownership is global.
+
 
     @property
     def next_uid(self) -> int:
         """The uid the next `alloc_uid` hands out. A rewrite that mints node
         identities of its own (fusion) reads this so the uids it chooses sit
         above every uid this tree holds or will hand out."""
-        if self._uid_owner is not None:
-            return self._uid_owner.next_uid
         return self._next_uid
 
     def alloc_uid(self) -> int:
-        if self._uid_owner is not None:
-            return self._uid_owner.alloc_uid()
+        _require_finalized_ir_tree(self)
         u = self._next_uid
         self._next_uid += 1
         return u
@@ -1145,6 +1321,7 @@ class SpecIRTree:
         `parent` is NOT set here — caller pairs it with `insert_child`
         or `replace_span`, which knows the destination list.
         """
+        _require_finalized_ir_tree(self)
         # A node a mutation pass creates (a grafted collective, a fusion
         # replacement) carries its op's registry declaration like a built
         # leaf does; a fused-kernel name with no registration carries None
@@ -1176,6 +1353,7 @@ class SpecIRTree:
         in the same step. `before=None` appends; otherwise inserts
         immediately before `before` (must already be a child of `parent`).
         """
+        _require_finalized_ir_tree(self)
         child.parent = parent
         if before is None:
             parent.children.append(child)
@@ -1205,6 +1383,7 @@ class SpecIRTree:
         `parent` is the SpecIRNode that owns `siblings` (or None when
         `siblings` is a top-level / block root list).
         """
+        _require_finalized_ir_tree(self)
         indices = [i for i, n in enumerate(siblings) if n.display_path in matched_set]
         if {siblings[i].display_path for i in indices} != matched_set:
             return False
@@ -1216,8 +1395,96 @@ class SpecIRTree:
         siblings.insert(first_idx, replacement)
         replacement.parent = parent
         return True
-def iter_block_scopes(tree: "SpecIRTree") -> Iterator["SpecIRTree"]:
-    """Yield one mini-`SpecIRTree` per scope — the model-root level plus
+
+
+class PublishedSpecIRTree(SpecIRTree):
+    """A complete `SpecIRTree` published by `RawSpecIRTree.finalize()`.
+
+    This is a typed boundary, not a second IR representation: it aliases the
+    finalized tree's nodes and containers. Construction is deliberately closed
+    so a raw, structural, partial, or scope-local tree cannot pose as the
+    complete publication by setting a private label. Rewrites may deep-copy it;
+    the copy remains published because it still owns a complete graph.
+    """
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        raise TypeError(
+            "PublishedSpecIRTree is created only by "
+            "RawSpecIRTree.finalize(); build a SpecIRTree and finalize it "
+            "through the walker's raw result"
+        )
+
+    @classmethod
+    def _from_finalized(cls, tree: SpecIRTree) -> "PublishedSpecIRTree":
+        """Adopt the finalized structural tree without rebuilding its IR."""
+        if tree._construction_stage != "finalized":
+            raise RuntimeError(
+                "PublishedSpecIRTree requires a finalized SpecIRTree"
+            )
+        tree.__class__ = PublishedSpecIRTree
+        return tree
+
+    def __copy__(self) -> "PublishedSpecIRTree":
+        copied = object.__new__(type(self))
+        copied.__dict__.update(self.__dict__)
+        return copied
+
+    def __deepcopy__(self, memo: Dict[int, Any]) -> "PublishedSpecIRTree":
+        copied = object.__new__(type(self))
+        memo[id(self)] = copied
+        for name, value in self.__dict__.items():
+            setattr(copied, name, copy.deepcopy(value, memo))
+        return copied
+
+
+@dataclass(frozen=True)
+class IRScopeView:
+    """One rewrite scope of a complete published tree.
+
+    `top_level` is the real roots list, so mutations made through this view
+    propagate to `owner`. The view deliberately does not expose the complete
+    tree's block list or stream tables: a rewrite scope is not a program IR.
+    """
+
+    top_level: List[SpecIRNode]
+    owner: PublishedSpecIRTree = field(repr=False, compare=False)
+
+    def make_node(self, **fields: Any) -> SpecIRNode:
+        """Create a node with a uid owned by the complete tree."""
+        return self.owner.make_node(**fields)
+
+    def insert_child(
+        self,
+        parent: SpecIRNode,
+        child: SpecIRNode,
+        *,
+        before: Optional[SpecIRNode] = None,
+    ) -> None:
+        self.owner.insert_child(parent, child, before=before)
+
+    def replace_span(
+        self,
+        siblings: List[SpecIRNode],
+        matched_set: Set[str],
+        replacement: SpecIRNode,
+        *,
+        parent: Optional[SpecIRNode],
+    ) -> bool:
+        return self.owner.replace_span(
+            siblings, matched_set, replacement, parent=parent)
+
+
+def _require_finalized_ir_tree(tree: "SpecIRTree") -> None:
+    """Refuse an unpublished walk where the public tree contract is required."""
+    if tree._construction_stage != "finalized":
+        raise RuntimeError(
+            "SpecIRTree is not published: call RawSpecIRTree.finalize() "
+            "before consuming it as the public IR tree"
+        )
+
+
+def iter_block_scopes(tree: PublishedSpecIRTree) -> Iterator[IRScopeView]:
+    """Yield one `IRScopeView` per scope — the model-root level plus
     each block — where spec_ids are unique WITHIN the scope.
 
     Any pass that REWRITES the tree (comm injection, kernel fusion, and
@@ -1238,11 +1505,19 @@ def iter_block_scopes(tree: "SpecIRTree") -> Iterator["SpecIRTree"]:
     Fusion / comm are intra-layer, so no legal rewrite spans a scope
     boundary.
     """
-    yield SpecIRTree(
-        top_level=tree.top_level, blocks=[], _uid_owner=tree
-    )
-    for _meta, roots in tree.blocks:
-        yield SpecIRTree(top_level=roots, blocks=[], _uid_owner=tree)
+    if not isinstance(tree, PublishedSpecIRTree):
+        raise TypeError(
+            "iter_block_scopes() requires a PublishedSpecIRTree; a raw, "
+            "partial, or scope-local tree cannot provide complete scopes"
+        )
+    _require_finalized_ir_tree(tree)
+
+    def scopes() -> Iterator[IRScopeView]:
+        yield IRScopeView(top_level=tree.top_level, owner=tree)
+        for _meta, roots in tree.blocks:
+            yield IRScopeView(top_level=roots, owner=tree)
+
+    return scopes()
 
 
 # Op classification driven by `OP_REGISTRY[op].weight_shape` —

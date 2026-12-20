@@ -10,6 +10,7 @@
 #   visual.final_norm [6144]
 role: aux_block
 description: "Inkling hmlp vision encoder: 4 linear+norm hierarchical patch-fold stages → d_model."
+input_kinds: [activation]
 graph:
   visual.layers.linear_0: { op: linear, in: x, dims: { in: "75", out: "128" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   visual.layers.norm_0:   { op: rmsnorm, in: visual.layers.linear_0, dim: "128", weight_axes: [{ replicated: true }] }

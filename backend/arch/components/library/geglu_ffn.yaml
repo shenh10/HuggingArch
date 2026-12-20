@@ -7,6 +7,7 @@
 
 role: ffn_dense
 description: "GeGLU FFN (gate_proj + up_proj + exact gelu + down_proj)."
+input_kinds: [activation]
 graph:
   gate_proj: { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ world: dense_ffn, parts: d_ffn, fit: exact }, { replicated: true }] }
   up_proj:   { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ world: dense_ffn, parts: d_ffn, fit: exact }, { replicated: true }] }

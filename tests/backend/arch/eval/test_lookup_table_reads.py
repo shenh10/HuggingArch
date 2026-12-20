@@ -46,6 +46,7 @@ dims:
   d_model: config.hidden_size
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
     outputs: [n]
@@ -56,7 +57,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: "n_heads * d_head" },
       weight_axes: [{ replicated: true }, { world: attention, parts: n_heads, fit: exact }] }
   - { name: layers, template: blk, repeat: "1", inputs: [table],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: norm, op: rmsnorm, dim: d_model, inputs: [layers], weight_axes: [{ replicated: true }] }
   - { name: head, op: linear, boundary_role: output_head, inputs: [norm],
       dims: { in: d_model, out: n_vocab },

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 from typing import Optional
 
+from backend.arch.registry_config import configured_registry_from_env
 from backend.arch.validate import validate as _arch_validate
 from backend.arch.validate.__main__ import main as _cli
 
@@ -24,12 +25,14 @@ PUBLICATION_GATES = (replay_gate,)
 def validate(model_id: str, spec_name: Optional[str] = None,
              overlay_dir: Optional[str] = None) -> dict:
     """The publication validate: arch gates, then the analysis replay."""
-    return _arch_validate(model_id, spec_name, overlay_dir=overlay_dir,
-                          downstream_gates=PUBLICATION_GATES)
+    with configured_registry_from_env():
+        return _arch_validate(model_id, spec_name, overlay_dir=overlay_dir,
+                              downstream_gates=PUBLICATION_GATES)
 
 
 def main() -> None:
-    _cli(downstream_gates=PUBLICATION_GATES)
+    with configured_registry_from_env():
+        _cli(downstream_gates=PUBLICATION_GATES)
 
 
 if __name__ == "__main__":

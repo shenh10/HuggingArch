@@ -66,6 +66,7 @@ DOWN_OP_ORDER = """\
 
 DRAFT = """\
 role: ffn_moe
+input_kinds: [activation]
 graph:
   gate:    {{ op: router_softmax_topk, in: x }}
   permute: {{ op: permute, in: [x, gate] }}
@@ -109,6 +110,7 @@ dims:
   n_routed_scale: "0"
 {quant}blocks:
   blk:
+    input_kinds: [activation]
     graph:
       ffn: {{ op: toy_packed_moe, in: x }}
       o: {{ op: add, in: [x, ffn], dim: d_model }}
@@ -120,7 +122,7 @@ model:
       dims: {{ n_vocab: n_vocab, d_model: d_model }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
   - {{ name: layers, repeat: n_layers, template: blk, inputs: [embed_tokens],
-      streams: {{ hidden: {{ carries: true }} }} }}
+      streams: {{hidden: {{ edge_kind: activation, carries: true }} }} }}
   - {{ name: lm_head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: n_vocab }},
       weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}

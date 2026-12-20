@@ -224,6 +224,8 @@ blocks:
   # TWO entries — [x (the layer entry), attn_sconv] — with mlp_queries.0.
   inkling2_first_block:
     stream_out: { block_states: hist_entry }
+    stream_out_kinds: { block_states: activation }
+    input_kinds: [activation]
     graph:
       attn_norm:  { op: rmsnorm, in: x, dim: d_model, weight_axes: [{ replicated: true }] }
       attn:       { op: swa_l2clip_sconv_rel_sink_attention, in: attn_norm }
@@ -243,6 +245,8 @@ blocks:
   # the MLP; standard residual add around attention (:1004).
   inkling2_sliding_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
+    input_kinds: [activation]
     graph:
       attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
@@ -267,9 +271,12 @@ blocks:
   # the history its MLP combine reads (:1002).
   inkling2_boundary_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
     stream_out:
       block_states: hist_entry
       loop_block_message: loop_block_entry
+    stream_out_kinds: { block_states: activation, loop_block_message: activation }
+    input_kinds: [activation]
     graph:
       attn_query: { op: parameter_tensor, module: null, shape: ["1", d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
@@ -295,9 +302,12 @@ blocks:
   # separate query/key/value hidden states, each through its own stored norm.
   inkling2_full_block:
     reads: [block_states]
+    read_kinds: { block_states: activation }
     # Layer 5 seeds `loop_message` for the first messaged layer; layer 23's
     # write is unread because the final-input pool reads the history directly.
     stream_out: { loop_message: out }
+    stream_out_kinds: { loop_message: activation }
+    input_kinds: [activation]
     graph:
       attn_query: { op: parameter_tensor, module: null, shape: [n_attn_res_queries, d_model], checkpoint: { prefix: model.llm.attn_res.attn_queries, index: stack, offset: "-1" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_res_pool: { op: learned_query_attn_res, in: [x, block_states, attn_query] }
@@ -339,7 +349,10 @@ blocks:
 
   inkling2_loop_sliding_msg_block:
     reads: [block_states, loop_message, loop_block_message]
+    read_kinds: { block_states: activation, loop_message: activation, loop_block_message: activation }
     stream_out: { loop_message: out }
+    stream_out_kinds: { loop_message: activation }
+    input_kinds: [activation]
     graph:
       message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
@@ -385,10 +398,13 @@ blocks:
 
   inkling2_loop_boundary_msg_block:
     reads: [block_states, loop_message, loop_block_message]
+    read_kinds: { block_states: activation, loop_message: activation, loop_block_message: activation }
     stream_out:
       block_states: hist_entry
       loop_message: out
       loop_block_message: loop_block_entry
+    stream_out_kinds: { block_states: activation, loop_message: activation, loop_block_message: activation }
+    input_kinds: [activation]
     graph:
       message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
@@ -436,7 +452,10 @@ blocks:
 
   inkling2_loop_full_msg_block:
     reads: [block_states, loop_message, loop_block_message]
+    read_kinds: { block_states: activation, loop_message: activation, loop_block_message: activation }
     stream_out: { loop_message: out }
+    stream_out_kinds: { loop_message: activation }
+    input_kinds: [activation]
     graph:
       message_query_bank: { op: parameter_tensor, module: null, shape: ["2", d_model], checkpoint: { prefix: model.llm.middle_cycle_cross_pass_queries, index: flat, offset: "-loop_first" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       attn_message_slice: { op: slice, in: message_query_bank, axis: 0, dims: { out: "1", start: "0" } }
@@ -504,12 +523,15 @@ model:
     repeat: n_layers
     loop: { layers: [loop_first, loop_last], passes: n_loop_passes }
     streams:
-      hidden: { carries: true, restart_each_pass: true }
+      hidden: { edge_kind: activation, carries: true, restart_each_pass: true }
       block_states:
+        edge_kind: activation
         src: "block_states = torch.cat([block_states.to(hidden_states.device), hidden_states.unsqueeze(-2)], dim=-2)"
       loop_message:
+        edge_kind: activation
         src: "messages = self.message_input(previous_block_states, previous_hidden_states, loop_layer_idx)"
       loop_block_message:
+        edge_kind: activation
         src: "previous_block_states = block_states[..., num_pre_loop_blocks + 1 :, :]"
     per_layer:
       assign:

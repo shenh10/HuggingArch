@@ -104,5 +104,30 @@ class TestFactoryConstruction(unittest.TestCase):
         self.assertIn("no 'AutoModel' entry", stop)
 
 
+class TestExtractForwardOps(unittest.TestCase):
+    def test_nested_submodule_calls_inside_residual_adds_are_extracted(self):
+        import ast
+        from backend.arch.structural.forward_ast import extract_forward_ops
+
+        src = (
+            "def forward(self, x):\n"
+            "    x = x + self.self_attn(self.input_layernorm(x))\n"
+            "    x += self.mlp(self.post_attention_layernorm(x))\n"
+            "    return x\n"
+        )
+        fn = ast.parse(src).body[0]
+        ops = extract_forward_ops(fn)
+        summary = [(o.kind, o.name) for o in ops]
+        self.assertEqual(summary, [
+            ("call", "input_layernorm"),
+            ("call", "self_attn"),
+            ("add", ""),
+            ("call", "post_attention_layernorm"),
+            ("call", "mlp"),
+            ("add", ""),
+            ("return", ""),
+        ])
+
+
 if __name__ == "__main__":
     unittest.main()

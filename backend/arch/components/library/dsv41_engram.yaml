@@ -53,6 +53,7 @@ description: "DSv4.1 Engram: 24-column n-gram hash lookup → fused wkv → per-
 # reads (`layer.engram(h, engram_hashes[:, :, layer.engram.layer_hash_index, :],
 # engram_mask)`, source/model.py:1258 — the hashes derive from the token ids).
 inputs: [x, input_ids]
+input_kinds: [activation, tokens]
 graph:
   # One fp8 table of `n_vocab` rows × 256. Each position hashes its 2-, 3- and
   # 4-grams over 8 heads = 24 ids into disjoint prime-sized bucket ranges

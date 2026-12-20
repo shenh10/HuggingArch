@@ -12,6 +12,7 @@ fused qk-norm+rope kernel (qwen3_moe.py:515-530).
 from __future__ import annotations
 
 import json
+import dataclasses
 import sys
 from pathlib import Path
 
@@ -361,7 +362,8 @@ def test_rope_2d_does_the_work_of_a_rotation():
 def test_an_encoder_rotation_reading_three_streams_is_refused(monkeypatch):
     """Multimodal RoPE is the text decoder's rotation; an encoder rotation
     reading three streams is named with what to write."""
-    monkeypatch.setattr(OP_REGISTRY["rope_2d"], "rotary_position_axes", 3)
+    monkeypatch.setitem(OP_REGISTRY, "rope_2d", dataclasses.replace(
+        OP_REGISTRY["rope_2d"], rotary_position_axes=3))
     stem = "Qwen__Qwen3-VL-235B-A22B-Instruct"
     findings = run_rotary_position_check(_resolved(stem), _config(stem))
     assert findings and {f.op for f in findings} == {"rope_2d"}
@@ -449,8 +451,8 @@ model:
     repeat: n_layers
     inputs: [embed_tokens]
     streams:
-      hidden: {{ carries: true }}
-      dsa_topk: {{ shape: [B, s_query, n_topk_keys] }}
+      hidden: {{ edge_kind: activation, carries: true }}
+      dsa_topk: {{ edge_kind: activation, shape: [B, s_query, n_topk_keys] }}
     per_layer:
       assign:
 {chr(10).join(assign)}
@@ -564,13 +566,15 @@ dims:
   n_layers: config.num_hidden_layers
 blocks:
   attn_prefill:
+    input_kinds: [activation]
     role: attention
     decode_variant: attn_decode_bad
+    input_kinds: [activation]
     cache:
       family: MHA
       entries:
-        - { node: k_rope, kind: kv }
-        - { node: v_h, kind: kv }
+        - { edge_kind: cache, node: k_rope, kind: kv }
+        - { edge_kind: cache, node: v_h, kind: kv }
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -587,12 +591,14 @@ blocks:
       out: { op: linear, in: merged, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
     outputs: [out]
   attn_decode_bad:
+    input_kinds: [activation]
     role: attention
+    input_kinds: [activation]
     cache:
       family: MHA
       entries:
-        - { node: k_rope, kind: kv }
-        - { node: v_h, kind: kv }
+        - { edge_kind: cache, node: k_rope, kind: kv }
+        - { edge_kind: cache, node: v_h, kind: kv }
     graph:
       q: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
       k: { op: linear, in: x, dims: { in: d_model, out: d_model }, weight_axes: [{ replicated: true }, { replicated: true }] }
@@ -617,7 +623,7 @@ model:
     repeat: n_layers
     template: attn_prefill
     inputs: [embed_tokens]
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
   - { name: lm_head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: { in: d_model, out: n_vocab }, weight_axes: [{ replicated: true }, { replicated: true }] }
 """
@@ -649,6 +655,7 @@ dims:
   n_vocab: config.vocab_size
 blocks:
   blk:
+    input_kinds: [activation]
     params:
       act: { kind: component, default: silu }
     decode_variant: blk_dec
@@ -656,6 +663,7 @@ blocks:
       a: { op: <act>, in: x, dim: d_model }
     outputs: [a]
   blk_dec:
+    input_kinds: [activation]
     params:
       act: { kind: component, default: silu }
       extra: { kind: component }

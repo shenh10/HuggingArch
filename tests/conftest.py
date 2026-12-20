@@ -177,17 +177,22 @@ yaml.safe_load = _ParsedYaml(yaml.safe_load)
 # test whose first case is already marked `regression` by hand has no case
 # in the default run.
 #
-# `tests/meta` is exempt: those are the repo's own rule gates, one case per
-# file or per declaration, cheap, and a gate that checks one file of N lets
-# the other N-1 rot (CLAUDE.md §5.5).
+# `tests/meta` and the fast architecture property layer are exempt: their
+# cases are cheap by construction, and a matrix that checks one case of N
+# lets the other N-1 rot (CLAUDE.md §5.5).
 
 
 @pytest.hookimpl(tryfirst=True)
 def pytest_collection_modifyitems(config, items):
-    meta = PROJECT_ROOT / "tests" / "meta"
+    all_cases = (
+        PROJECT_ROOT / "tests" / "meta",
+        PROJECT_ROOT / "tests" / "backend" / "arch" / "property",
+    )
     for item in items:
         callspec = getattr(item, "callspec", None)
-        if callspec is None or item.path.resolve().is_relative_to(meta):
+        if callspec is None or any(
+            item.path.resolve().is_relative_to(path) for path in all_cases
+        ):
             continue
         if any(callspec.indices.values()):
             item.add_marker(pytest.mark.regression)

@@ -12,7 +12,8 @@ description: "PE-style MHA: fused biased QKV linear + biased out_proj."
 cache:
   family: ViT
   entries:
-    - { node: v_split, kind: kv }
+    - { edge_kind: cache, node: v_split, kind: kv }
+input_kinds: [activation]
 graph:
   # Sharded axes are written in head-decomposed form (`n_vis_heads * d_vis_head`) so the
   # `shard_symbols: [n_vis_heads]` match fires on the fused QKV / out_proj weights —

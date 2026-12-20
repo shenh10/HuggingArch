@@ -41,6 +41,7 @@ def _spec() -> str:
         blocks:
           draft_block:
             inputs: [hidden]
+            input_kinds: [activation]
             graph:
               dense:
                 op: linear
@@ -50,6 +51,7 @@ def _spec() -> str:
             outputs: [dense]
           correction_step:
             inputs: [hidden_row, previous_id]
+            input_kinds: [activation, tokens]
             graph:
               hidden_norm:
                 op: rmsnorm
@@ -168,8 +170,12 @@ def _program(n_verify: int) -> tuple[Program, object]:
 
 
 def _analysis(program: Program, n_verify: int):
+    # Width 1 is the walk that does not speculate. Under the width law that
+    # is a pin the caller states, not a special case hidden in the engine.
     return Deployment(program).during("decode").at(
-        batch=1, input_tokens=n_verify, s_verify=n_verify).analyze()
+        batch=1, input_tokens=n_verify, s_verify=n_verify,
+        pinned=frozenset({"s_verify"}) if n_verify == 1 else frozenset(),
+    ).analyze()
 
 
 def _step_templates(program: Program):
@@ -419,7 +425,7 @@ class TestDynamicStepLoop(unittest.TestCase):
             "    outputs: [next_id]\n",
             "    cache:\n"
             "      entries:\n"
-            "        - { state: previous_id, kind: token_window, "
+            "        - { edge_kind: state, state: previous_id, kind: token_window, "
             "carrier: next_id, shape: [\"1\"], dtype: I32 }\n"
             "    outputs: [next_id]\n")
         with self.assertRaisesRegex(

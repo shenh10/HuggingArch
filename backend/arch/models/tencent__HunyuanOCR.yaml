@@ -89,7 +89,7 @@ model:
     op: scatter_rows_replace
     inputs: [embed_tokens, vit]
     prompt_slots: { domain: pixel_values, defines: true, source_anchor: "transformers 5.17 hunyuan_vl/modeling_hunyuan_vl.py:1078 inputs_embeds.masked_scatter(image_mask, image_embeds)" }
-  - {name: layers, repeat: n_layers, template: block, inputs: [embed_merge], streams: {hidden: {carries: true}}}
+  - {name: layers, repeat: n_layers, template: block, inputs: [embed_merge], streams: { hidden: { edge_kind: activation, carries: true } }}
   - {name: norm, op: rmsnorm, dim: d_model, weight_axes: [{replicated: true}], inputs: [layers]}
   # Tied to embed_tokens in the forward (modeling_hunyuan_vl.py:1110); the
   # checkpoint's own lm_head.weight is the copy vLLM skips (see header).

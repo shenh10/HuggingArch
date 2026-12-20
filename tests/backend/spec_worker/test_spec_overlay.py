@@ -199,14 +199,14 @@ def test_seed_writes_serving_files_and_lazy_formal_proposals(tmp_path, monkeypat
     monkeypatch.setenv("HA_SPEC_RUNS_ROOT", str(tmp_path / "runs"))
     proposal = BundleFile(
         "backend/arch/components/library/attention.yaml",
-        "role: norm\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n",
+        "role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n",
         formal_body_sha256="0" * 64,
     )
     seed = normalize_bundle(
         "meta/Foo", "match: {model_id: meta/Foo}\ndrafts: [new_attention]\n",
         [proposal], FormalSource(models={}, components={}),
         run_drafts={
-            "new_attention": "role: norm\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n",
+            "new_attention": "role: norm\ninput_kinds: [activation]\ngraph: {out: {op: rmsnorm, in: x, dim: d_model}}\noutputs: [out]\n",
         },
     )
     root = overlay.seed_run_overlay("user-a", "meta/Foo", seed)

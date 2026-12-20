@@ -33,7 +33,7 @@ its own grammar and responsibility boundary.
 
 `OpSpec` and `OP_REGISTRY` live in `backend/arch/ops_base.py`; the built-in
 ops are registered with `register_op(OpSpec(...))` in
-`backend/arch/ops_registry.py`, and `backend/arch/ops.py` is the lookup facade
+`backend/arch/ops_declarations.py`, and `backend/arch/ops.py` is the lookup facade
 (`get_op`, `is_primitive`, …). Each primitive carries a parameter-count
 formula (`params_fn`), a FLOPs formula (`flops_fn`), a shape specification
 (`shape_kind`, plus a hand-written DimMap for an irregular case; see §2.3),
@@ -114,6 +114,12 @@ Each component describes a **DAG**:
   KV-cache topology: which graph values persist, their optional dtype override,
   the cache-family label, and — for each recurrent state — the node that
   carries it and its `shape` (the state's axes, outermost first; its size is their product).
+  Every entry also states `edge_kind`: `cache` for a per-token node slot,
+  `state` for a fixed recurrent state; its reads and writes carry that kind.
+- Repeated stacks declare each stream's `edge_kind`, and the components at
+  its boundary declare matching `read_kinds` / `stream_out_kinds`. A hidden
+  state is an activation; a shared DSA selection is a mask; a shared KV row
+  is a cache.
   The per-node storage *law* is not a component field; it is
   resolved from graph op laws (the node, subcomponent output, consumer, or
   attention anchor) — see
@@ -1324,7 +1330,7 @@ lacks is chained to an op writer and reviewer (`spec_worker/_op_chain.py`,
 | `backend/spec_worker/failover.py`, `resume.py` | Backend failover and resuming a stopped run             |
 | `backend/inference/validate.py`            | The publish entry point (validate + analysis replay)        |
 | `backend/arch/validate/`                   | Publish gates and structured diagnostics                    |
-| `backend/arch/ops_registry.py`             | Primitive op registry (auto-feeds the prompt)               |
+| `backend/arch/ops_declarations.py`             | Primitive op registry (auto-feeds the prompt)               |
 | `backend/arch/components/{library,adapters,drafts}/*.yaml` | Component manifest                          |
 | `backend/arch/models/*.yaml`               | Model specs (what the coding agent writes)                  |
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+import dataclasses
 from pathlib import Path
 
 
@@ -35,14 +36,14 @@ from backend.arch.schema import (
     GraphNode,
     parse_input_ref,
 )
-from backend.rendering import _operands as operands
+from backend import operands
 
 
 def unread_sources(nodes):
     """The drawn source nodes nothing in `nodes` reads.
 
     Asked of the drawn payload's own owner for this fact
-    (`backend.rendering._operands`, which projects the IR's
+    (`backend.operands`, which projects the IR's
     `SpecIRNode.inputs_obj` onto the payload) rather than by spelling the
     key the payload happens to carry it on: a reader that spells it gets silence
     when the payload changes, and silence here reads as "every source is
@@ -80,6 +81,23 @@ class TestNewPrimitivesRegistered(unittest.TestCase):
         self.assertIsNotNone(op)
         # Main `out` port → `pre`. Secondary ports → `post`, `comb`.
         self.assertEqual(set(op.secondary_outputs), {"post", "comb"})
+
+    def test_hc_split_sinkhorn_secondary_output_kinds_match_ports(self):
+        op = OP_REGISTRY["hc_split_sinkhorn"]
+        self.assertEqual(
+            op.secondary_output_kinds,
+            {"post": "activation", "comb": "activation"})
+
+    def test_op_spec_secondary_output_kinds_must_match_ports(self):
+        op = OP_REGISTRY["hc_split_sinkhorn"]
+        with self.assertRaisesRegex(ValueError, "do not match"):
+            dataclasses.replace(op, secondary_output_kinds={"post": "activation"})
+
+        with self.assertRaisesRegex(ValueError, "unknown kind"):
+            dataclasses.replace(
+                op,
+                secondary_output_kinds={
+                    "post": "sparkle", "comb": "activation"})
 
     def test_hc_split_sinkhorn_main_and_secondary_shapes(self):
         op = OP_REGISTRY["hc_split_sinkhorn"]
@@ -228,10 +246,9 @@ class TestRmsnormUnscaled(unittest.TestCase):
     def test_registered_with_no_weight(self):
         op = OP_REGISTRY.get("rmsnorm_unscaled")
         self.assertIsNotNone(op)
-        # Same FLOPs as rmsnorm (forward is identical except the gain mul).
-        self.assertEqual(int(op.flops_fn({"B": 1, "s_ctx": 8, "dim": 128})),
-                         int(OP_REGISTRY["rmsnorm"].flops_fn(
-                             {"B": 1, "s_ctx": 8, "dim": 128})))
+        # 3 per element: square+reduce (2) and the rsqrt scale (1); no gain.
+        dims = {"B": 1, "s_ctx": 8, "dim": 128}
+        self.assertEqual(int(op.flops_fn(dims)), 3 * 1 * 8 * 128)
         # ZERO params and no weight_shape — spec_tree must not emit
         # a `.weight` LeafTensor for this op.
         self.assertEqual(int(op.params_fn({"dim": 128})), 0)
@@ -578,6 +595,19 @@ class TestUnknownOpRejected(unittest.TestCase):
         resolved = self._resolved_with_op("rmsnorm")
         project_block(resolved, "block", batch=1, input_tokens=1)
 
+    def test_an_isolated_report_carries_no_ambient_parallelism(self):
+        """`dp_attention` belongs to a deployment, not the component's own
+        frame. The old whole-model report path stamped it into every block;
+        the isolated pipeline reports what the component itself binds."""
+        from backend.arch.eval.projection import project_block
+        report = project_block(
+            self._resolved_with_op("rmsnorm"), "block",
+            batch=1, input_tokens=1,
+        )
+        self.assertNotIn("dp_attention", report.dims)
+        for node in report.nodes:
+            self.assertNotIn("dp_attention", node.op_dims or {})
+
 
 class TestV3MultiOutputStates(unittest.TestCase):
     def test_hc_ports_publish_distinct_states_in_the_single_walk(self):
@@ -691,6 +721,8 @@ class TestCustomOpSpecExtensions(unittest.TestCase):
                 "post": ["B", "s_ctx", "n_hidden_copies"],
                 "comb": ["B", "s_ctx", "n_hidden_copies", "n_hidden_copies"],
             },
+            secondary_output_kinds={
+                "post": "activation", "comb": "activation"},
             shape_kind="axis_replace", out_key="n_hidden_copies",
             description="test",
         )
@@ -721,6 +753,7 @@ class TestCustomOpSpecExtensions(unittest.TestCase):
                 signature={"x": ["B", "s_ctx"]},
                 couples_on=[],
                 secondary_outputs={"a": ["B", "s_ctx"], "b": ["B", "s_ctx"]},
+                secondary_output_kinds={"a": "activation", "b": "activation"},
                 description="t",
                 shape_kind="preserve",
             ),
@@ -777,6 +810,7 @@ class TestCustomOpSpecExtensions(unittest.TestCase):
                         signature={"x": ["B", "s_ctx", "d_model"]},
                         couples_on=[],
                         secondary_outputs={"post": ["B", "s_ctx", "d_model"]},
+                        secondary_output_kinds={"post": "activation"},
                         description="t",
                         shape_kind="preserve",
                     ),

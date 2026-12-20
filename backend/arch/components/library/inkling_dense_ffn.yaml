@@ -6,6 +6,7 @@
 #   mlp.global_scale  [1]       global output scalar
 role: ffn_dense
 description: "Inkling dense fused-SwiGLU FFN (w13_dn / w2_md) + global scale."
+input_kinds: [activation]
 graph:
   w13_dn:       { op: linear, in: x, dims: { in: d_model, out: "2 * d_ffn" }, weight_axes: [{ segments: [{ segment: gate, extent: d_ffn, world: dense_ffn, parts: d_ffn, fit: exact }, { segment: up, extent: d_ffn, world: dense_ffn, parts: d_ffn, fit: exact }] }, { replicated: true }] }
   gate_slice:   { op: slice, in: w13_dn, dims: { in: "2 * d_ffn", out: d_ffn } }

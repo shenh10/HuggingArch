@@ -30,6 +30,7 @@
 role: hyper_connection
 description: "HC post-block combine: y = post*x + hc_mix(comb, residual). Outputs [B,s_ctx,n_hidden_copies,d_model]."
 inputs: [x, residual, post, comb]
+input_kinds: [activation, activation, activation, activation]
 graph:
   # --- Branch 1: post * x → [B,s_ctx,n_hidden_copies,d_model] ---
   post_exp:  { op: broadcast, in: post, axis: -1, dims: { width: d_model } }      # [B,s_ctx,n_hidden_copies] → [B,s_ctx,n_hidden_copies,d_model]

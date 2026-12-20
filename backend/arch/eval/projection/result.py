@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, replace
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Literal, Optional, Tuple
 
 import sympy as sp
 
@@ -13,7 +13,7 @@ from ..dim import algebra, as_extent, as_number, bound_or_folded, expr_of, value
 from ..flops import merge_bindings
 from ..cache import prefill_reach
 from ..program import BlockStage, BlockTemplate, OpStage, Program
-from ..transforms import CallSite, Deployment, isolate_resolved
+from ..transforms import CallSite, Deployment, analyze_isolated
 from ..values import Cost, Shape
 
 #: Which roles count as attention / feed-forward work, and which are mere
@@ -440,10 +440,10 @@ def _flops_law(analysis: Any, node: Any, cost: Cost,
 
 
 def _classified(nodes: List[NodeReport], roles: frozenset[str],
-                field_name: str) -> int:
+               field: Literal["flops", "params"]) -> int:
     def visit(node: NodeReport) -> int:
         if node.role in roles:
-            return int(getattr(node, field_name))
+            return int(node.flops if field == "flops" else node.params)
         if node.role is not None and node.role not in _WRAPPER_ROLES:
             return 0
         return sum(visit(child) for child in (node.children or ()))
@@ -719,19 +719,27 @@ def project_block(resolved: Any, template: str, *, batch: int = 1,
                          ) -> BlockReport:
     """Evaluate one block or component graph outside a model stack.
 
-    The isolated graph is wrapped as a one-stage temporary model while keeping
-    the original component library, config, and dimensions. This is the eval
-    single-block entry point; consumers use it
-    for validation and topology questions, not model accounting. The report
-    is the component's: its nodes are the body the stage's call runs
-    (`BlockTemplate.shown`), under the component's name.
+    The isolated stage is evaluated through the same `analyze_isolated`
+    pipeline cache and axiom checks use, then projected as the one block it
+    is. Consumers use this for validation and topology questions, not model
+    accounting. The report is the component's: its nodes are the body the
+    stage's call runs (`BlockTemplate.shown`), under the component's name.
+    It carries the component's own frame, not an ambient deployment dim:
+    `dp_attention` stays off an isolated report unless the component binds
+    it itself.
     """
-    isolated = isolate_resolved(resolved, template, dim_overrides, site)
-    blocks = project_blocks(
-        isolated, batch=batch, input_tokens=input_tokens, phase=phase,
+    analysis = analyze_isolated(
+        resolved, template, dim_overrides, site,
+        batch=batch, input_tokens=input_tokens, phase=phase,
         precision=precision,
     )
+    blocks = {
+        block_template: block
+        for block_template, _count, block
+        in project_analysis(analysis).block_results
+    }
 
-    if isolated.site.block not in blocks:
+    block_name = analysis.program.resolved.site.block
+    if block_name not in blocks:
         raise KeyError(f"isolated eval omitted block/component {template!r}")
-    return replace(blocks[isolated.site.block], template_name=template)
+    return replace(blocks[block_name], template_name=template)

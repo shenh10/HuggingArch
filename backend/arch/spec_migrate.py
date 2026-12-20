@@ -1741,7 +1741,7 @@ def _carry_hidden(layers: list, notes: list[str], blockers: list[str]) -> None:
 
     Before it was declared, every stack threaded the hidden state through
     its block's first formal by default. That is now the stack's
-    `hidden: { carries: true }`; a stack without it hands
+    `hidden: { edge_kind: activation, carries: true }`; a stack without it hands
     nothing from one iteration to the next. A stack that already carries a
     stream is left alone, so the rewrite is idempotent.
     """
@@ -1761,7 +1761,10 @@ def _carry_hidden(layers: list, notes: list[str], blockers: list[str]) -> None:
         if "hidden" in streams:
             declaration = streams["hidden"]
             if (isinstance(declaration, dict)
-                    and set(declaration) <= {"restart_each_pass"}):
+                    and set(declaration) <= {"restart_each_pass", "edge_kind"}
+                    and declaration.get("edge_kind", "activation")
+                    == "activation"):
+                declaration["edge_kind"] = "activation"
                 declaration["carries"] = True
                 notes.append(
                     f"declared the carried stream `hidden` on chain stack "
@@ -1778,7 +1781,8 @@ def _carry_hidden(layers: list, notes: list[str], blockers: list[str]) -> None:
                 isinstance(decl, dict) and decl.get("from") == "out"
                 for decl in streams.values()):
             continue
-        stack["streams"] = {"hidden": {"carries": True},
+        stack["streams"] = {"hidden": {"edge_kind": "activation",
+                                       "carries": True},
                             **streams}
         notes.append(
             f"declared the carried stream `hidden` on chain stack {name!r}")
@@ -1879,7 +1883,8 @@ def _keep_to_appended(layers: list, notes: list[str],
         return
     for writer, port, kept, carried, readers, source in rewrites:
         writer.setdefault("streams", {})[port] = {
-            "from": carried, "after": kept["layers"], "index": kept["index"],
+            "edge_kind": "activation", "from": carried,
+            "after": kept["layers"], "index": kept["index"],
             "src": kept["src"]}
         for reader in readers:
             reader["inputs"] = [port if ref == source else ref

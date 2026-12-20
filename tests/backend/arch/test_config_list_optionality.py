@@ -26,10 +26,12 @@ dims:
   n_layers: config.num_hidden_layers
 blocks:
   a:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model }}
     outputs: [n]
   b:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model }}
     outputs: [n]
@@ -41,7 +43,7 @@ model:
   - name: layers
     inputs: [embed]
     repeat: n_layers
-    streams: {{ hidden: {{ carries: true }} }}
+    streams: {{hidden: {{ edge_kind: activation, carries: true }} }}
     per_layer:
       assign:
         - {{ type: special, from: "{source}", is: special }}

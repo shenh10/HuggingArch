@@ -114,6 +114,78 @@ class TestArchDimsFingerprint(unittest.TestCase):
         self.assertEqual(before, arch_dims_fingerprint(got))
 
 class TestBlockGraphSourceSchema(unittest.TestCase):
+    def test_component_input_kinds_are_an_authored_field(self):
+        """`input_kinds` is part of the component contract, so the source
+        parser has to carry the authored list into `BlockGraph` — not merely
+        whitelist the key while silently dropping its value."""
+        from backend.arch.spec_parsing import _parse_block_graph
+
+        graph = _parse_block_graph({
+            "inputs": ["ids"],
+            "input_kinds": ["tokens"],
+            "graph": {
+                "out": {"op": "embedding", "in": "ids",
+                        "dims": {"n_vocab": "1", "d_model": "1"}},
+            },
+            "outputs": ["out"],
+        })
+        self.assertEqual(graph.input_kinds, ["tokens"])
+
+    def test_component_secondary_output_kinds_are_an_authored_field(self):
+        from backend.arch.spec_parsing import _parse_block_graph
+
+        graph = _parse_block_graph({
+            "inputs": ["ids"],
+            "input_kinds": ["tokens"],
+            "graph": {
+                "out": {"op": "identity", "in": "ids"},
+            },
+            "outputs": ["out"],
+            "secondary_outputs": {"post": "out"},
+            "secondary_output_kinds": {"post": "tokens"},
+        })
+        self.assertEqual(graph.secondary_output_kinds, {"post": "tokens"})
+
+    def test_block_source_keys_are_exactly_the_authored_schema_fields(self):
+        """The source-key gate is the parser's view of `BlockGraph`.
+
+        A hand-copied key list can accept a field the schema dropped (which
+        silently discards the author's declaration) or reject one it added.
+        Deriving the gate from the model keeps those two contracts one fact.
+        """
+        from backend.arch.spec_parsing import _BLOCK_GRAPH_SOURCE_KEYS
+        from backend.arch.schema import BlockGraph
+
+        authored = {
+            name for name, field in BlockGraph.model_fields.items()
+            if not (field.json_schema_extra or {}).get("loader_derived")
+        }
+        self.assertEqual(_BLOCK_GRAPH_SOURCE_KEYS, authored)
+
+    def test_component_formula_is_not_an_authoring_channel(self):
+        """A compound's math is `derived_formula`, not a component field.
+
+        The old hand-written `formula:` was retired; node and custom-op
+        captions remain valid because a primitive has no inner graph to
+        derive its caption from.
+        """
+        from backend.arch.spec_parsing import _parse_block_graph
+
+        raw = {
+            "formula": "y = x",
+            "graph": {
+                "out": {"op": "rmsnorm", "in": "x", "dim": "d_model"},
+            },
+            "outputs": ["out"],
+        }
+        expected = r"Unknown component/block field\(s\): \['formula'\]"
+        with self.assertRaisesRegex(ValueError, expected):
+            _parse_block_graph(raw, identity="inline_block")
+
+        from backend.arch.spec_parsing import parse_component_source
+        with self.assertRaisesRegex(ValueError, expected):
+            parse_component_source(dict(raw), identity="standalone_component")
+
     def test_unknown_component_field_is_rejected(self):
         from backend.arch.spec_parsing import _parse_block_graph
 
@@ -151,7 +223,8 @@ class TestBlockGraphSourceSchema(unittest.TestCase):
             _parse_block_graph({
                 "name": "plain_gqa",
                 "role": "attention",
-                "cache": {"family": "GQA", "entries": [{"node": "k", "kind": "kv"}]},
+                "cache": {"family": "GQA", "entries": [
+                    {"node": "k", "kind": "kv", "edge_kind": "cache"}]},
                 "graph": {
                     "k": {"op": "linear", "in": "x",
                           "dims": {"in": "d_model", "out": "d_model"}},
@@ -255,7 +328,8 @@ class TestBlockGraphSourceSchema(unittest.TestCase):
 
         graph = _parse_block_graph({
             "role": "attention",
-            "cache": {"family": "GQA", "entries": [{"node": "k", "kind": "kv"}]},
+            "cache": {"family": "GQA", "entries": [
+                {"node": "k", "kind": "kv", "edge_kind": "cache"}]},
             "graph": {
                 "k": {
                     "op": "linear",
@@ -279,6 +353,7 @@ class TestBlockGraphStreams(unittest.TestCase):
         from backend.arch.spec_parsing import _parse_block_graph
         bg = _parse_block_graph({
             "reads": ["aux"],
+            "read_kinds": {"aux": "activation"},
             "graph": {
                 "norm": {"op": "rmsnorm", "in": "x", "dim": "d_model"},
                 # `aux` is the stream name — should validate without
@@ -288,6 +363,7 @@ class TestBlockGraphStreams(unittest.TestCase):
             },
             "outputs": ["fused"],
             "stream_out": {"aux": "next_aux"},
+            "stream_out_kinds": {"aux": "activation"},
         })
         self.assertEqual(bg.reads, ["aux"])
         self.assertEqual(bg.stream_out, {"aux": "next_aux"})
@@ -302,6 +378,7 @@ class TestBlockGraphStreams(unittest.TestCase):
                 },
                 "outputs": ["norm"],
                 "stream_out": {"aux": "synthetic_node"},
+                "stream_out_kinds": {"aux": "activation"},
             })
 
     def test_stream_read_must_be_consumed(self):
@@ -312,6 +389,7 @@ class TestBlockGraphStreams(unittest.TestCase):
         with self.assertRaisesRegex(Exception, r"reads:` \['aux'\] but no node"):
             _parse_block_graph({
                 "reads": ["aux"],
+                "read_kinds": {"aux": "activation"},
                 "graph": {
                     "norm": {"op": "rmsnorm", "in": "x", "dim": "d_model"},
                 },
@@ -679,6 +757,14 @@ class TestQuantContext(unittest.TestCase):
         self.assertEqual(sorted(spec.quant_context.known_methods()), ["fp8"])
         self.assertEqual(len(spec.quant_context.overrides), 2)
 
+    def test_a_role_without_a_method_is_not_a_known_method(self):
+        """`method: null` is a dtype-only row, not the method `None`."""
+        from backend.arch.schema import QuantContext
+        qc = QuantContext(per_role={
+            "default": {"method": None, "dtype": "BF16"},
+        })
+        self.assertEqual(qc.known_methods(), set())
+
 
 class TestInlineBlockParams(unittest.TestCase):
     """Spec yaml may declare a parameterized block in `blocks:` and
@@ -716,6 +802,7 @@ class TestInlineBlockParams(unittest.TestCase):
               parameterized:
                 params:
                   norm: { kind: component }
+                input_kinds: [activation]
                 graph:
                   n: { op: <norm>, in: x, dim: H }
                 outputs: [n]
@@ -724,7 +811,7 @@ class TestInlineBlockParams(unittest.TestCase):
             model:
               - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
                   dims: { n_vocab: H, d_model: H } }
-              - { name: layers, repeat: "1", streams: { hidden: { carries: true } }, template: parameterized,
+              - { name: layers, repeat: "1", streams: {hidden: { edge_kind: activation, carries: true } }, template: parameterized,
                   params: { norm: rmsnorm }, inputs: [embed] }
               - { name: head, op: linear, boundary_role: output_head,
                   dims: { in: H, out: H }, inputs: [layers] }
@@ -765,6 +852,7 @@ class TestInlineBlockParams(unittest.TestCase):
               H: config.hidden_size
             blocks:
               fixed:
+                input_kinds: [activation]
                 graph:
                   n: { op: rmsnorm, in: x, dim: H }
                 outputs: [n]
@@ -773,7 +861,7 @@ class TestInlineBlockParams(unittest.TestCase):
             model:
               - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
                   dims: { n_vocab: H, d_model: H } }
-              - { name: layers, repeat: "1", streams: { hidden: { carries: true } }, template: fixed, inputs: [embed] }
+              - { name: layers, repeat: "1", streams: {hidden: { edge_kind: activation, carries: true } }, template: fixed, inputs: [embed] }
               - { name: head, op: linear, boundary_role: output_head,
                   dims: { in: H, out: H }, inputs: [layers] }
         """)
@@ -956,7 +1044,11 @@ class TestEdgeKinds(unittest.TestCase):
     def test_every_op_kind_is_in_the_vocabulary(self):
         from backend.arch.ops import (EDGE_KIND_VOCABULARY, OP_REGISTRY)
         for name, spec in OP_REGISTRY.items():
-            self.assertIn(spec.output_kind, EDGE_KIND_VOCABULARY, name)
+            if spec.preserves_input_kind:
+                self.assertIsNone(spec.output_kind, name)
+                self.assertEqual(len(spec.preserving_sources), 1, name)
+            else:
+                self.assertIn(spec.output_kind, EDGE_KIND_VOCABULARY, name)
             for k in spec.input_kinds:
                 self.assertIn(k, EDGE_KIND_VOCABULARY, name)
 
@@ -973,6 +1065,32 @@ class TestDerivedFormula(unittest.TestCase):
         assert "split.post" in f and "split.comb" in f
         # shared nodes are named once, not inlined twice
         assert f.count("view_merge(") == 1
+
+    def test_a_single_reader_is_inlined_and_a_boundary_output_counts_as_a_use(self):
+        from backend.arch.schema import BlockGraph, GraphNode
+
+        inline = BlockGraph(
+            inputs=["x"],
+            graph={
+                "inner": GraphNode(op="identity", inputs=["x"]),
+                "out": GraphNode(op="identity", inputs=["inner"]),
+            },
+            outputs=["out"],
+        )
+        self.assertEqual(inline.derived_formula(), "out = identity(identity(x))")
+
+        exposed = BlockGraph(
+            inputs=["x"],
+            graph={
+                "inner": GraphNode(op="identity", inputs=["x"]),
+                "out": GraphNode(op="identity", inputs=["inner"]),
+            },
+            outputs=["inner", "out"],
+        )
+        self.assertEqual(
+            exposed.derived_formula(),
+            "inner = identity(x)\n(inner, out) = (inner, identity(inner))",
+        )
 
 
 class TestABrokenSpecRefusesByEitherName(unittest.TestCase):

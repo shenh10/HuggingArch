@@ -35,6 +35,7 @@ description: "ViT encoder layer: pre-RMSNorm, biased fused QKV with per-head Q/K
 # no autoregressive state: `Glm5NextVisionAttention.forward` takes no Cache and
 # `Glm5NextVisionBlock.forward` only threads cu_seqlens / position_embeddings.
 
+input_kinds: [activation]
 graph:
   norm1:         { op: rmsnorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   attn.qkv:      { op: linear, in: norm1, dims: { in: d_vis_model, out: "3 * d_vis_model", bias: "1" }, weight_axes: [{ segments: [{ segment: q, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: k, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: v, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }] }, { replicated: true }] }

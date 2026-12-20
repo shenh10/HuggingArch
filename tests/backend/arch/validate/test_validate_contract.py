@@ -207,6 +207,7 @@ class TestCallSiteRoleOverride(unittest.TestCase):
         # Inner dense FFN — `swiglu_ffn`-shaped.
         (base / "components" / "library" / "_dense_ffn.yaml").write_text(textwrap.dedent("""\
             role: ffn_dense
+            input_kinds: [activation]
             graph:
               gate_proj: { op: linear, in: x,         dims: { in: d_model, out: d_ffn } }
               up_proj:   { op: linear, in: x,         dims: { in: d_model, out: d_ffn } }
@@ -217,6 +218,7 @@ class TestCallSiteRoleOverride(unittest.TestCase):
         role_field = ", role: ffn_moe" if with_call_site_role else ""
         (base / "components" / "library" / "_moe_wrapper.yaml").write_text(textwrap.dedent(f"""\
             role: ffn_moe
+            input_kinds: [activation]
             graph:
               experts: {{ op: _dense_ffn{role_field}, in: x, repeat: "n_experts" }}
             outputs: [experts]
@@ -237,7 +239,7 @@ class TestCallSiteRoleOverride(unittest.TestCase):
               - { name: embed, op: embedding, inputs: [input_ids], boundary_role: input_embedding,
                   dims: { n_vocab: d_model, d_model: d_model } }
               - { name: layers, repeat: "1", template: _moe_wrapper, inputs: [embed],
-                  streams: { hidden: { carries: true } } }
+                  streams: {hidden: { edge_kind: activation, carries: true } } }
               - { name: head, op: linear, boundary_role: output_head,
                   dims: { in: d_model, out: d_model }, inputs: [layers] }
         """))
@@ -421,7 +423,7 @@ model:
     template: broken_block
     repeat: n_layers
     inputs: [embed]
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
   - name: head
     op: linear
     boundary_role: output_head
@@ -429,6 +431,7 @@ model:
     inputs: [layers]
 blocks:
   broken_block:
+    input_kinds: [activation]
     graph:
       wide:
         op: linear
@@ -775,3 +778,26 @@ class TestParamConfigFindingsRideTheRightLayer(unittest.TestCase):
         self.assertFalse(result["valid"])
         self.assertIn("probe param_config_mismatch",
                       " ".join(str(e) for e in result["errors"]))
+
+
+class TestOrchestratorContractFixes(unittest.TestCase):
+    def test_schedule_ablation_clears_coverage_errors_too(self):
+        from types import SimpleNamespace
+        from backend.arch.validate._finding import Finding
+        from backend.arch.validate._orchestrator import _ablate_warnings
+
+        checks = SimpleNamespace(
+            shape_mismatches=[], slice_offset_errors=[], slice_offset_warnings=[],
+            axiom_warnings=[], selection_read_errors=[], type_contract_warnings=[],
+            score_scaling_errors=[], score_scaling_warnings=[],
+            selection_width_errors=[], cross_layer_warnings=[],
+            module_exec_warnings=[], rotary_position_errors=[],
+            attention_mask_errors=[], unread_parameter_errors=[],
+            dead_end_projection_errors=[],
+            coverage_errors=[Finding(kind="coverage", detail="gap")],
+            param_config_errors=[Finding(kind="param", detail="bad")],
+            packing_errors=[], analysable_errors=[], structural_warnings=[],
+        )
+        _ablate_warnings(checks, ([], 0, [], []), lambda lever: lever == "schedule")
+        self.assertEqual(checks.coverage_errors, [])
+        self.assertEqual(checks.param_config_errors, [])

@@ -26,6 +26,7 @@ params:
   # construction overrides and no K2.5 path reaches.
   act: { kind: component, default: gelu_tanh, config: [vision_config.activation_func] }
 
+input_kinds: [activation]
 graph:
   norm0:         { op: layernorm, in: x, dim: d_vis_model, weight_axes: [{ replicated: true }] }
   wqkv:          { op: linear, in: norm0, dims: { in: d_vis_model, out: "3 * d_vis_model", bias: "1" }, weight_axes: [{ segments: [{ segment: q, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: k, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }, { segment: v, extent: "n_vis_heads * d_vis_head", world: attention, parts: n_vis_heads, fit: replica_cells }] }, { replicated: true }] }

@@ -17,6 +17,7 @@
 
 role: ffn_dense
 description: "SwiGLU FFN clamped after the activation: min(silu(gate_proj), limit) · clamp(up_proj, ±limit) → down_proj. Step-5 dense MLP and shared expert."
+input_kinds: [activation]
 graph:
   gate_proj:  { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ world: dense_ffn, parts: d_ffn, fit: exact }, { replicated: true }] }
   up_proj:    { op: linear, in: x, dims: { in: d_model, out: d_ffn }, weight_axes: [{ world: dense_ffn, parts: d_ffn, fit: exact }, { replicated: true }] }

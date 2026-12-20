@@ -36,6 +36,7 @@ dims:
   n_vis_layers: "2"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -62,20 +63,20 @@ model:
         repeat: n_vis_layers
         inputs: [vis.patch]
         streams:
-          hidden: {{ carries: true }}
+          hidden: {{ edge_kind: activation, carries: true }}
   - {{ name: merge, op: scatter_rows_replace, inputs: [embed, vis.blocks],
       prompt_slots: {{ domain: features, defines: true, source_anchor: "a test merge" }} }}
   - name: enc
     repeat: n_layers
     inputs: [merge]
     streams:
-      hidden: {{ carries: true }}
+      hidden: {{ edge_kind: activation, carries: true }}
     template: blk
   - name: dec
     repeat: n_layers
     inputs: [enc]
     streams:
-      hidden: {{ carries: true }}
+      hidden: {{ edge_kind: activation, carries: true }}
     template: blk
   - {{ name: norm, op: rmsnorm, dim: d_model, inputs: [dec],
       weight_axes: [{{ replicated: true }}] }}
@@ -101,7 +102,7 @@ model:
         repeat: "1"
         inputs: [{mtp_in}]
         streams:
-          hidden: {{ carries: true }}
+          hidden: {{ edge_kind: activation, carries: true }}
       - {{ name: mtp_logits, op: linear, boundary_role: output_head,
           inputs: [mtp.blocks], dims: {{ in: d_model, out: d_model }},
           weight_axes: [{{ replicated: true }}, {{ replicated: true }}] }}
@@ -274,6 +275,7 @@ dims:
   n_layers: "2"
 blocks:
   blk:
+    input_kinds: [activation]
     graph:
       n: {{ op: rmsnorm, in: x, dim: d_model, weight_axes: [{{ replicated: true }}] }}
       o: {{ op: add, in: [x, n], dim: d_model }}
@@ -302,7 +304,7 @@ model:
     repeat: n_layers
     inputs: [merge]
     streams:
-      hidden: {{ carries: true }}
+      hidden: {{ edge_kind: activation, carries: true }}
     template: blk
   - {{ name: head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: {{ in: d_model, out: d_model }},
@@ -484,11 +486,14 @@ def test_a_gap_or_overlap_in_the_iteration_space_is_refused_at_pp_1(change):
     indices = indices[1:] if change == "gap" else [*indices, indices[0] + 1]
     meta = replaced(first.template.meta, layer_indices=tuple(indices))
     broken = replace(first, template=BlockTemplate(meta, first.template.roots))
-    program.__dict__["stacks"] = tuple(
+    broken_stacks = tuple(
         replace(stack, stages=tuple(broken if s is first else s
                                     for s in stack.stages))
         if stack is backbone else stack
         for stack in program.stacks)
+    program._structure.__dict__["stacks"] = broken_stacks
+    program._structure.__dict__.pop("walk_stacks", None)
+    program.__dict__["stacks"] = broken_stacks
     with pytest.raises(ValueError, match=change):
         Evaluator(program, rule=LayoutPropagation.of(ParallelConfig(),
                                                      "prefill"),

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from typing import Annotated, Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import Annotated, Any, Dict, FrozenSet, Mapping, Optional, Tuple
 
 from pydantic import (AfterValidator, BaseModel, Field,
                       SerializerFunctionWrapHandler, TypeAdapter,
@@ -13,12 +13,20 @@ from pydantic import (AfterValidator, BaseModel, Field,
 # (and via `backend.arch.schema`) for schema-side callers.
 from backend.arch.ops import OpDeclaration as OpDeclaration
 from backend.arch.ops import resolve_op_declaration as resolve_op_declaration
-from backend.arch.ops_base import (INPUT_ROLE_VOCABULARY,
-                                   recurrent_declaration_gap,
-                                   unnamed_label_gap)
-# Declared with the op registry, which registered ops share with custom ops.
-from backend.arch.ops_base import AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES
-from backend.arch.ops_base import AxisUseDecl as AxisUseDecl
+from backend.arch.op_contract import (
+    AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES,
+)
+from backend.arch.op_contract import (
+    AxisUseDecl as AxisUseDecl,
+    declaration_contract_gap,
+    frozen_mapping,
+    declared_input_kind,
+    declared_input_usage,
+    completed_output_kind,
+    recurrent_declaration_gap,
+    resolve_declared_output_kind,
+    unnamed_label_gap,
+)
 
 
 def check_custom_op_collisions(custom_ops: Optional[Mapping[str, Any]]) -> None:
@@ -62,9 +70,10 @@ class CustomOpSpec(BaseModel):
     reviewed, it can be promoted to `ops.py::register_op` for library-wide
     reuse.
 
-    This declares exactly what `ops.build_custom_op_spec()` needs to
-    CONSTRUCT an `ops.OpSpec` — not a field-level copy of one. An op's
-    vocabulary has a single home (`OpSpec`); what an author writes here are
+    This declares exactly what `custom_op_projection.build_custom_op_spec()`
+    needs to CONSTRUCT an `ops.OpSpec` — not a field-level copy of one. An
+    op's declaration vocabulary and cross-field rules have a single home
+    (`op_contract`); what an author writes here are
     its inputs, and the registration flow supplies the rest. A behavior an
     author cannot express in these fields is a behavior that belongs in
     `ops.py`, where it can carry a DimMap or ring-attention
@@ -83,14 +92,24 @@ class CustomOpSpec(BaseModel):
                   participates in upstream-driven shape inference and gets
                   the same coverage from validate_spec's cross-input
                   consistency check.
+      input_usages — Whether each signature operand is a value or shape
+                  metadata, from `ops.OpSpec.input_usages`.
+      input_kinds — What each signature operand carries, from
+                  `ops.OpSpec.input_kinds`.
+      preserving_sources — Signature positions that are declared preserving
+                  sources.
+      output_kind — What a non-preserving op's main output carries. The
+                  default is an activation; a preserving view leaves it unset.
+      preserves_input_kind — Whether a view keeps the edge concept arriving at
+                  its one declared preserving source.
       formula   — One-line math description shown in the node UI.
       description — Why this can't decompose into existing primitives.
     """
-    model_config = {"extra": "forbid"}
+    model_config = {"extra": "forbid", "frozen": True}
 
     flops: str = "0"
     params: str = "0"
-    signature: Dict[str, List[Any]]
+    signature: Dict[str, Tuple[Any, ...]]
     formula: str = ""
     description: str = ""
     shape_kind: str
@@ -103,7 +122,11 @@ class CustomOpSpec(BaseModel):
     # disambiguated against `secondary_outputs` keys at load time. Empty
     # (default) means single-output (referenced as bare `<node>` or
     # `<node>.out`). The main `out` port still comes from `shape_kind`.
-    secondary_outputs: Dict[str, List[Any]] = {}
+    secondary_outputs: Dict[str, Tuple[Any, ...]] = {}
+    # What each secondary output port carries. The keys must be exactly the
+    # `secondary_outputs` keys; an omitted port is not silently activation.
+    secondary_output_kinds: Dict[str, str] = Field(
+        default={}, exclude_if=lambda kinds: not kinds)
     # The op is a recurrence streaming a state across decode steps — see
     # `ops.OpSpec.carries_recurrent_state`. Reachable from YAML because a
     # component may implement its recurrence with a custom op, and every node
@@ -119,8 +142,38 @@ class CustomOpSpec(BaseModel):
     # part a reader tells apart; the whole field None for an op that is no
     # anchor. Left out of the dump when undeclared, so declaring it on one op
     # does not change the serialized form of every other.
-    input_roles: Optional[List[Optional[str]]] = Field(
+    input_roles: Optional[Tuple[Optional[str], ...]] = Field(
         default=None, exclude_if=lambda roles: roles is None)
+    # How each operand is used, aligned with the signature's operand order —
+    # see `ops.OpSpec.input_usages`. `value` is the default; `shape` says an
+    # operand is metadata about a value tensor rather than the tensor the op
+    # re-indexes. Like `input_roles`, this is a per-position declaration a
+    # reader of the graph can rely on; unlike a role it does not make the op
+    # an anchor.
+    input_usages: Optional[Tuple[str, ...]] = Field(
+        default=None, exclude_if=lambda usages: usages is None)
+    # What each operand carries on its edge — see `ops.OpSpec.input_kinds`.
+    # `activation` is the default; a custom lookup can declare that an
+    # operand is `tokens`, or a custom selection that it is a `mask`.
+    input_kinds: Optional[Tuple[str, ...]] = Field(
+        default=None, exclude_if=lambda kinds: kinds is None)
+    # Signature positions carrying the preserving-source concept — see
+    # `ops.OpSpec.preserving_sources`. A custom view names exactly one when
+    # it declares `preserves_input_kind`; a custom attention kernel may name
+    # its K / V slots when they read either live activations or cache rows.
+    preserving_sources: Optional[Tuple[int, ...]] = Field(
+        default=None, exclude_if=lambda sources: sources is None)
+    # The static main-output kind for a non-preserving op. Most custom ops
+    # write activations; a preserving view leaves this unset and follows its
+    # declared source.
+    output_kind: Optional[str] = Field(
+        default=None,
+        exclude_if=lambda kind: kind is None or kind == "activation")
+    # A custom row-padding / row-stripping view can preserve the kind of its
+    # concept arriving at its declared preserving source, as `pad_rows` does.
+    # The source is stated with `preserving_sources`; usage, roles, and gather
+    # laws do not select it implicitly.
+    preserves_input_kind: bool = False
     # The shape labels this op is NOT separable along — see
     # `ops.OpSpec.couples_on`, whose three states this inherits exactly.
     # Reachable from YAML because a custom op is a first-class primitive and
@@ -130,7 +183,7 @@ class CustomOpSpec(BaseModel):
     # The names are the `signature:` keys' SHAPE LABELS, the same vocabulary
     # a registered op's `shape_in` uses — `In` for an op declaring
     # `x: [B, s_ctx, In]`, not `x`.
-    couples_on: List[str]
+    couples_on: Tuple[str, ...]
     # On-disk weight-tensor-name suffix. Default `.weight` matches
     # nn.Linear / nn.Embedding storage; empty `""` matches naked
     # nn.Parameter idiom (no `.weight` suffix on the checkpoint
@@ -142,7 +195,7 @@ class CustomOpSpec(BaseModel):
     # weight-bearing custom ops whose geometry is not the default `(out, in)`
     # linear — e.g. `[d_head]` for a norm scale, `[n_vocab, d_model]` for an embedding.
     # Resolved against the node's dims.
-    weight_shape: Optional[List[Any]] = None
+    weight_shape: Optional[Tuple[Any, ...]] = None
     # How the op couples along each axis in `couples_on`, for the layout
     # walk. Declared by the author for the recurrent and geometry families;
     # for the linear family (a `[Out, In]` weight) it is derived — the in
@@ -161,9 +214,18 @@ class CustomOpSpec(BaseModel):
     def _omit_default_input_rank_is_exact(
         self, handler: SerializerFunctionWrapHandler
     ) -> Dict[str, Any]:
-        """Omit default `input_rank_is_exact=False` from dumps (Pydantic 2.5+)."""
+        """Omit fields whose `exclude_if` says the value is not a declared
+        fact (the normalizer's `activation` default, unset lists, defaults
+        a reader can re-derive) from dumps."""
         data = handler(self)
-        if not self.input_rank_is_exact and isinstance(data, dict):
+        if not isinstance(data, dict):
+            return data
+        for name in list(data):
+            extra = (type(self).model_fields[name].json_schema_extra or {})
+            exclude_if = extra.get("exclude_if")
+            if exclude_if is not None and exclude_if(data[name]):
+                del data[name]
+        if not self.input_rank_is_exact:
             data.pop("input_rank_is_exact", None)
         return data
 
@@ -338,27 +400,12 @@ class CustomOpSpec(BaseModel):
             raise ValueError(
                 "CustomOpSpec.description must explain why the op cannot be "
                 "decomposed into registered primitives")
-        roles = [r for r in (self.input_roles or ()) if r is not None]
-        unknown_roles = sorted(set(roles) - INPUT_ROLE_VOCABULARY)
-        if unknown_roles:
-            raise ValueError(
-                f"CustomOpSpec.input_roles: unknown role(s) {unknown_roles}; "
-                f"valid: {sorted(INPUT_ROLE_VOCABULARY)}")
-        if len(set(roles)) != len(roles):
-            raise ValueError(
-                f"CustomOpSpec.input_roles: duplicate role in {self.input_roles!r}")
-        if len(self.input_roles or ()) > len(self.signature):
-            raise ValueError(
-                f"CustomOpSpec.input_roles: {len(self.input_roles)} roles for "
-                f"{len(self.signature)} signature operand(s)")
-        invalid_ports = sorted(
-            name for name in self.secondary_outputs
-            if not name.strip() or name == "out")
-        if invalid_ports:
-            raise ValueError(
-                "CustomOpSpec.secondary_outputs uses invalid port name(s) "
-                f"{invalid_ports}; names must be non-empty and `out` is the "
-                "reserved main-output port")
+        object.__setattr__(
+            self, "output_kind", completed_output_kind(self))
+        gap = declaration_contract_gap(
+            self, where="CustomOpSpec: ", field_prefix="CustomOpSpec.")
+        if gap is not None:
+            raise ValueError(gap)
         if self.input_rank_is_exact:
             if self.shape_kind == "broadcast":
                 raise ValueError(
@@ -411,12 +458,51 @@ class CustomOpSpec(BaseModel):
             raise ValueError(f"CustomOpSpec: {gap}")
         return self
 
+    @model_validator(mode="after")
+    def _freeze_nested_declaration_maps(self) -> "CustomOpSpec":
+        """A frozen model that still owns mutable dicts shares its fields
+        with whoever reaches into them; the signature and the secondary /
+        axis maps are facts every consumer reads, so they go read-only
+        after the declaration contract has checked them."""
+        for name in ("signature", "secondary_outputs",
+                     "secondary_output_kinds", "axis_use"):
+            value = getattr(self, name)
+            object.__setattr__(self, name, frozen_mapping(value))
+        return self
+
+    def model_copy(self, *, update=None, deep=False):
+        """Copy through validation so updated declarations stay immutable.
+
+        Pydantic's default ``model_copy(update=...)`` bypasses validators;
+        an updated nested map would come back as an ordinary dict.  A copy
+        that changes a declaration is a new declaration, so it enters the
+        same construction contract as every other declaration.
+        """
+        if update:
+            values = self.model_dump(mode="python")
+            values.update(update)
+            return type(self).model_validate(values)
+        return super().model_copy(update=update, deep=deep)
+
     def arity(self) -> int:
         """Number of inputs this op expects — the signature's length.
 
         Used by ArchSpec validation to check call-site `in:` length.
         """
         return len(self.signature)
+
+    def input_kind(self, position: int) -> str:
+        """The edge kind operand `position` carries, activation by default."""
+        return declared_input_kind(self, position)
+
+    def input_usage(self, position: int) -> str:
+        """Whether operand `position` is a value or shape metadata."""
+        return declared_input_usage(self, position)
+
+    def produced_kind(self, input_kind: str) -> str:
+        """The main output's kind, following the selected value operand."""
+        return resolve_declared_output_kind(
+            self, lambda _position: input_kind, where="CustomOpSpec")
 
     def declared_param_names(self) -> FrozenSet[str]:
         """Every dim parameter name this custom op's own declaration reads:

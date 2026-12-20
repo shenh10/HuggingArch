@@ -16,6 +16,7 @@
 # Optional dims: n_router_bias_params (router bias, 0=no bias, 1=has bias).
 role: ffn_moe
 description: "MoE + a single wide shared expert (d_ffn=d_ffn_expert×n_shared_experts) instead of n_shared_experts narrow shared experts."
+input_kinds: [activation]
 graph:
   gate:          { op: linear, in: x, dims: { in: d_model, out: n_route_targets, bias: n_router_bias_params }, weight_axes: [{ replicated: true }, { replicated: true }] }
   permute:       { op: permute, in: [x, gate] }

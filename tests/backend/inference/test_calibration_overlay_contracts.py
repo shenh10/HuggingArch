@@ -45,6 +45,7 @@ from backend.arch.eval.program import Program
 from backend.arch.eval.access import LeafAccess
 from backend.arch.eval.values import Cost, Shape
 from backend.arch.spec_tree import SpecIRNode, SpecIRTree
+from backend.arch.spec_tree.finalization import RawSpecIRTree
 from backend.inference.benchmark_identity import (
     compute_per_row_dtype_env_json,
     hardware_hash,
@@ -343,12 +344,18 @@ class _StubAnalysis(AnalysisResult):
             model=[],
             custom_ops={},
             encoder_groups=lambda: (),
+            stream_names=lambda: SimpleNamespace(produced=set()),
         )
+        resolved = SimpleNamespace(
+            spec=spec, config={}, site=None,
+            shipped_dtype=lambda: ("BF16", "config"),
+        )
+        # The stub is wired through the same publication lifecycle.
+        tree = RawSpecIRTree(tree, resolved).finalize()
         program = Program(
             # A fixture analysis has to say what it ships at — the same
             # question every real spec answers.
-            resolved=SimpleNamespace(spec=spec, config={},
-                                     shipped_dtype=lambda: ("BF16", "config")),
+            resolved=resolved,
             ir=tree,
         )
         cost = Layer(program, {node.uid: Cost(flops=1_000_000)})

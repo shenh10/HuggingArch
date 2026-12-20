@@ -129,6 +129,7 @@ blocks:
   mlp:
     role: ffn_dense
     decode_variant: mlp_decode
+    input_kinds: [activation]
     graph:
       gate_up: { op: linear, in: x, dims: { in: d_model, out: "2 * d_ffn" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       gate: { op: slice, in: gate_up, dims: { in: "2 * d_ffn", out: d_ffn, start: "0" } }
@@ -139,6 +140,7 @@ blocks:
     outputs: [down]
   mlp_decode:
     role: ffn_dense
+    input_kinds: [activation]
     graph:
       gate_up: { op: linear, in: x, dims: { in: d_model, out: "2 * d_ffn" }, weight_axes: [{ replicated: true }, { replicated: true }] }
       gate: { op: slice, in: gate_up, dims: { in: "2 * d_ffn", out: d_ffn, start: "0" } }
@@ -156,7 +158,7 @@ model:
     repeat: n_layers
     template: mlp
     inputs: [embed_tokens]
-    streams: { hidden: { carries: true } }
+    streams: {hidden: { edge_kind: activation, carries: true } }
   - { name: lm_head, op: linear, boundary_role: output_head, inputs: [layers],
       dims: { in: d_model, out: n_vocab }, weight_axes: [{ replicated: true }, { replicated: true }] }
 """

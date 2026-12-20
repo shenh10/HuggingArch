@@ -8,8 +8,9 @@ description: "Plain multi-head attention (n_kv_heads=n_heads). Older transformer
 cache:
   family: MHA
   entries:
-    - { node: k_split_heads, kind: kv }
-    - { node: v_split_heads, kind: kv }
+    - { edge_kind: cache, node: k_split_heads, kind: kv }
+    - { edge_kind: cache, node: v_split_heads, kind: kv }
+input_kinds: [activation]
 graph:
   q_proj:
     op: linear

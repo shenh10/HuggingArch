@@ -16,7 +16,7 @@ import pytest
 import yaml
 
 from backend.views.abstraction import Sums, abstract
-from backend.rendering import _operands as operands
+from backend import operands
 from tests.stamped_nodes import declared_operands, declared_roles
 from backend.arch.eval.precision import AS_SHIPPED
 

@@ -4,6 +4,7 @@
 role: block
 description: "Qwen3.5-MoE full-attention layer: pre-norm + fused-QZ sigmoid-gated GQA + scaled-shared MoE FFN."
 
+input_kinds: [activation]
 graph:
   layer:
     module: null

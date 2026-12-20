@@ -55,6 +55,7 @@ dims:
 blocks:
   blk:
     inputs: [x, input_ids]
+    input_kinds: [activation, tokens]
     graph:
       ffn: { op: dsv4_moe_sigmoid, in: [x, input_ids] }
       o: { op: add, in: [x, ffn], dim: d_model }
@@ -66,7 +67,7 @@ model:
       dims: { n_vocab: n_vocab, d_model: d_model },
       weight_axes: [{ replicated: true }, { replicated: true }] }
   - { name: layers, repeat: n_layers, template: blk, inputs: [embed_tokens, input_ids],
-      streams: { hidden: { carries: true } } }
+      streams: {hidden: { edge_kind: activation, carries: true } } }
   - { name: norm, op: rmsnorm, dim: d_model, inputs: [layers],
       weight_axes: [{ replicated: true }] }
   - { name: lm_head, op: linear, boundary_role: output_head, inputs: [norm],

@@ -25,6 +25,7 @@
 role: hyper_connection
 description: "Hyper-Connections pre-mix: flatten n_hidden_copies copies, project to d_hc_mix-dim mix vector via externally-owned weight, sinkhorn-split into (pre[n_hidden_copies], post[n_hidden_copies], comb[n_hidden_copies,n_hidden_copies]), reduce n_hidden_copies copies → [B,s_ctx,d_model]. Pure-function compound mirroring V4-Pro Block.hc_pre — params owned by caller."
 inputs: [x, fn, scale, base]   # x: [B,s_ctx,n_hidden_copies,d_model], fn: [d_hc_mix, n_hidden_copies·d_model], scale: [3], base: [d_hc_mix]
+input_kinds: [activation, activation, activation, activation]
 
 graph:
   flat:    { op: view_merge, in: x }
@@ -43,3 +44,6 @@ outputs: [reduced]
 secondary_outputs:
   post: split.post
   comb: split.comb
+secondary_output_kinds:
+  post: activation
+  comb: activation

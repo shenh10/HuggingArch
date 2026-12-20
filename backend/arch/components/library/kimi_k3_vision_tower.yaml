@@ -16,6 +16,7 @@
 # Required dims: d_vis_model, n_vis_heads, d_vis_qkv, d_vis_head, d_vis_ffn, n_vis_layers, n_vis_channels, s_patch, n_spatial_merge, d_proj_in, PeH, PeW, d_model.
 role: aux_block
 description: "Kimi-K3 MoonViT-3D vision tower + PatchMergerMLPV2 projector. Singleton wrapper — bare HF tensor paths (vision_tower.*, mm_projector.*)."
+input_kinds: [activation]
 graph:
   vision_tower.patch_embed.proj:        { op: linear, in: x, dims: { in: "n_vis_channels * s_patch * s_patch", out: d_vis_model, bias: "0" }, weight_axes: [{ replicated: true }, { replicated: true }] }
   vision_tower.patch_embed.pos_emb.weight:     { op: parameter_tensor, shape: [PeH, PeW, d_vis_model], weight_axes: [{ replicated: true }, { replicated: true }, { replicated: true }] }

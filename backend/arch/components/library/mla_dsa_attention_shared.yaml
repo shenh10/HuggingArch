@@ -17,8 +17,8 @@ description: "MLA + DSA sparse attention, shared indexer (no own indexer weights
 cache:
   family: MLA
   entries:
-    - { node: kv_a_layernorm, kind: latent }
-    - { node: k_pe_rope, kind: rope_key }
+    - { edge_kind: cache, node: kv_a_layernorm, kind: latent }
+    - { edge_kind: cache, node: k_pe_rope, kind: rope_key }
 
 attn_variant: DSA
 decode_variant: mla_dsa_attention_shared_absorbed
@@ -29,9 +29,11 @@ variant_phases: [prefill, decode]
 # threaded across the stack as the `dsa_topk` stream; `qk_score` takes it as
 # its third input.
 reads: [dsa_topk]
+read_kinds: { dsa_topk: mask }
 # MLA latent (BF16) only — this layer stores no lightning-indexer key (it has
 # no indexer). Read stays sparse (top-K reused from a full layer);
 # `attn_variant: DSA` marks the sparse-read compute flavor.
+input_kinds: [activation]
 graph:
   q_a_proj:             { op: linear, in: x, dims: { in: d_model, out: d_q_lora }, weight_axes: [{ replicated: true }, { replicated: true }] }
   q_a_layernorm:        { op: rmsnorm, in: q_a_proj, dim: d_q_lora, weight_axes: [{ replicated: true }] }

@@ -20,6 +20,7 @@
 
 description: "iHC head reduce: flatten n_hidden_copies copies, project to n_hidden_copies-dim mix vector, sigmoid(scale·mixes+base) gate + hc_eps, weighted reduce → [B,s_ctx,d_model]. Hy4 HYV4HyperHead."
 inputs: [x, fn, scale, base]   # x: [B,s_ctx,n_hidden_copies,d_model], fn: [n_hidden_copies, n_hidden_copies·d_model], scale: [1], base: [n_hidden_copies]
+input_kinds: [activation, activation, activation, activation]
 
 graph:
   flat:        { op: view_merge, in: x }
