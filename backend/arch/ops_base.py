@@ -22,11 +22,11 @@ from backend.arch.dtypes import canonical
 
 from .op_contract import (
     AXIS_USE_CATEGORIES as AXIS_USE_CATEGORIES,
-    completed_output_kind as completed_output_kind,
-    frozen_mapping as frozen_mapping,
     AXIS_USE_RECURRENT as AXIS_USE_RECURRENT,
     AxisUseDecl as AxisUseDecl,
+    CacheContract as CacheContract,
     EDGE_KIND_VOCABULARY as EDGE_KIND_VOCABULARY,
+    EdgeContract as EdgeContract,
     INPUT_ROLE_VOCABULARY as INPUT_ROLE_VOCABULARY,
     INPUT_ROLES as INPUT_ROLES,
     INPUT_SELECTION_ROLES as INPUT_SELECTION_ROLES,
@@ -34,14 +34,22 @@ from .op_contract import (
     InputRole as InputRole,
     LAYOUT_FAMILIES as LAYOUT_FAMILIES,
     LINEAR_FAMILY as LINEAR_FAMILY,
+    LayoutContract as LayoutContract,
+    Lookup as Lookup,
     RECURRENT_FAMILY as RECURRENT_FAMILY,
+    ShapeContract as ShapeContract,
     ShapeKind as ShapeKind,
     ShapeKindLike as ShapeKindLike,
+    StorageContract as StorageContract,
+    TensorDecl as TensorDecl,
+    completed_output_kind as completed_output_kind,
+    declaration_contract_gap as declaration_contract_gap,
     declared_input_kind as declared_input_kind,
     declared_input_usage as declared_input_usage,
     declared_secondary_output_kind as declared_secondary_output_kind,
-    declaration_contract_gap as declaration_contract_gap,
+    decoded_operands as decoded_operands,
     edge_kinds_compatible as edge_kinds_compatible,
+    frozen_mapping as frozen_mapping,
     is_preserving_source as is_preserving_source,
     is_preserving_view_source as is_preserving_view_source,
     preserved_input_position as preserved_input_position,
@@ -56,65 +64,6 @@ from .op_contract import (
 from backend.arch.eval import dim as _dim
 from backend.arch.eval.refusal import SpecRefusal
 from sympy import Expr, Integer
-
-
-@dataclass(frozen=True)
-class Lookup:
-    """A row gather from a stored table indexed by ids — the stored-table
-    case of the law `OpSpec.gather_source` states for an activation edge.
-
-    `ids` is the input port carrying the ids. `table` is where the table
-    lives: None when it is the op's own weight (`embedding`, `hash_embedding`
-    — an author fact, since `weight_shape` + SOURCE would also describe a bare
-    parameter or a precomputed buffer), or the input port that carries a
-    stored parameter (DeepSeek-V4 `hash_route`, `tid2eid[input_ids]`).
-
-    One geometry for both: the table's leading axis is its rows, its last
-    axis is the row width, and the output's last axis is that width. What it
-    declares about traffic: a step reads the rows it gathers, one per
-    lookup, capped at the table (`traffic._table_read_fractions`). A table
-    split along its rows (vocab-parallel) is read under the BALANCED-LOOKUP
-    convention: lookups are taken to fall uniformly over the real rows, so a
-    rank serves the share of lookups that its share of rows is, and its
-    figure is the long-run average expected useful bytes — not one step's
-    physical bytes on the busiest rank. A table split along its width, or
-    not split, is exact: every rank reads one row per lookup.
-    """
-    ids: int = 0
-    table: Optional[int] = None
-
-    @property
-    def owns_table(self) -> bool:
-        """The table is the op's own weight, not an input."""
-        return self.table is None
-
-    def check(self, op: "OpSpec") -> None:
-        """The ports exist on `op`'s signature, and the table is in exactly
-        one place."""
-        arity = op.arity()
-        ports = [("ids", self.ids)] + (
-            [] if self.table is None else [("table", self.table)])
-        for what, port in ports:
-            if not isinstance(port, int) or not 0 <= port < arity:
-                raise ValueError(
-                    f"OpSpec({op.name!r}): lookup {what} port {port!r} is not "
-                    f"one of its {arity} input(s)")
-        if self.table is None and not op.has_weight():
-            raise ValueError(
-                f"OpSpec({op.name!r}): a lookup into its own table declares "
-                "the table as its weight")
-        if self.table is not None:
-            if self.table == self.ids:
-                raise ValueError(
-                    f"OpSpec({op.name!r}): lookup ids and table share port "
-                    f"{self.ids}")
-            # The row's whole weight read is the table's: `phases` restates
-            # it at another step's lookups.
-            if op.has_weight():
-                raise ValueError(
-                    f"OpSpec({op.name!r}): a lookup reads its table off input "
-                    f"{self.table} and stores a weight of its own; the table "
-                    "is one or the other")
 
 
 @dataclass(frozen=True)
@@ -511,68 +460,12 @@ def _derive_display(fn: Callable) -> str:
     return _format_display(expr)
 
 
-@dataclass(frozen=True)
-class TensorDecl:
-    """One tensor an op owns: its checkpoint suffix, its shape, and the dim that
-    gates its existence.
-
-    `when` names a dim the spec sets per node (`bias: "1"`), so whether a module
-    has a bias is the spec's statement, exactly as its width is. `None` means
-    unconditional. `when_unset` is the op's own answer for a node that leaves
-    the dim unset, the default of the module it mirrors: a `linear` writes no
-    bias unless it says `bias: "1"`; a `layernorm` stores its beta unless it
-    says `bias: "0"` (`nn.LayerNorm(bias=False)`, or a checkpoint that stores
-    only the gain).
-    """
-
-    suffix: str
-    shape: Tuple[Any, ...] = ()
-    when: Optional[str] = None
-    when_unset: bool = False
-    kind: Optional[str] = None      # override the rank-derived StorageKind
-    # Projection from this tensor's axes to the primary weight's axes.
-    # ``None`` means the primary tensor itself (identity).  A linear bias is
-    # ``(0,)`` because it follows only the output axis.  This is op geometry,
-    # not endpoint placement, and prevents consumers guessing sibling
-    # provenance from equal numeric extents.
-    axis_refs: Optional[Tuple[int, ...]] = None
-
-    def flag(self, dims: Mapping[str, Any]) -> Any:
-        """The `when` switch at a node's dims: the bound value, or the op's
-        `when_unset` where the node leaves it unset. 1 for an unconditional
-        tensor."""
-        if self.when is None:
-            return 1
-        value = dims.get(self.when)
-        return int(self.when_unset) if value is None else value
-
-
 #: The two ops that bound a MoE dispatch region: tokens leave the dense stream
 #: at `permute` (routed to experts) and rejoin it at `combine`. Declared once
 #: here, next to the registry that defines them; `layout.zone` re-exports them
 #: and every dispatch judgement reads these names rather than spelling them.
 DISPATCH_OP = "permute"
 COMBINE_OP = "combine"
-
-
-def decoded_operands(raw: Any) -> Tuple[Tuple[Any, ...], ...]:
-    """One declared form's per-operand axis labels, out of `shape_in`'s
-    encoding: a flat tuple of axis names for one operand, a tuple of those
-    for two or more.
-
-    ONE decoder of that encoding, because it is one op's way of writing one
-    fact and every reader wants the same thing out of it: `operand_shapes`
-    asks it of the primary form and `declared_forms` of each further form
-    `alt_shape_in` carries. A nested form counts whether it was written as
-    tuples or lists — the discriminant used to be `tuple` alone in one
-    reader while every other took either, and a law finding a tagged axis
-    through that one saw a single operand where the op declared several.
-    """
-    if not raw:
-        return ()
-    if isinstance(raw[0], (tuple, list)):
-        return tuple(tuple(shape) for shape in raw)
-    return (tuple(raw),)
 
 
 class ProcessorStep(str, Enum):
@@ -639,9 +532,55 @@ class OpView(Protocol):
     permute_to: Optional[Tuple[int, ...]]
 
 
-@dataclass(frozen=True)
+class _SubContractAttr:
+    """Read-only forwarding descriptor for a field owned by one of OpSpec's
+    composed sub-contracts.
+
+    Raises `dataclasses.FrozenInstanceError` on assignment or deletion so
+    sub-contract attributes keep the exact immutability contract of a frozen
+    `OpSpec` dataclass field.
+    """
+
+    __slots__ = ("_attr", "_contract")
+
+    def __init__(self, contract: str, attr: str) -> None:
+        self._contract = contract
+        self._attr = attr
+
+    def __get__(self, obj: Any, objtype: Any = None) -> Any:
+        if obj is None:
+            return self
+        return getattr(getattr(obj, self._contract), self._attr)
+
+    def __set__(self, obj: Any, value: Any) -> None:
+        raise dataclasses.FrozenInstanceError(
+            f"cannot assign to field {self._attr!r}")
+
+    def __delete__(self, obj: Any) -> None:
+        raise dataclasses.FrozenInstanceError(
+            f"cannot delete field {self._attr!r}")
+
+
+@dataclass(frozen=True, init=False)
 class OpSpec:
     """A primitive compute operation.
+
+    Composed from five explicit, immutable sub-contracts owned by
+    `op_contract`:
+      * `edge: EdgeContract` — input/output kinds, usages, roles, preserving
+        sources, secondary ports, gather source;
+      * `shape: ShapeContract` — input/output templates, shape kind, axis
+        rewrites, dim-map derivability, call-site contracts;
+      * `storage: StorageContract` — weights, buffers, checkpoint tensors,
+        table lookup;
+      * `layout: LayoutContract` — layout family, coupling, collectives,
+        dispatch boundaries;
+      * `cache: CacheContract` — KV cardinality, step-pair laws, stream
+        markers/unions.
+
+    Callers may construct `OpSpec` with composed sub-contract objects or with
+    flat keyword arguments (or a disjoint mix of both). Existing readers keep
+    direct read-only access to every sub-contract attribute.
 
     `flops_expr` / `params_expr` (display strings shown in per-node
     tooltips) are auto-derived from the corresponding `_fn` lambda by
@@ -653,114 +592,14 @@ class OpSpec:
     name: str
     flops_fn: Callable[[Dict[str, Any]], Expr]
     params_fn: Callable[[Dict[str, Any]], Expr]
-    # Shape templates — list of dim key names. Engine substitutes concrete
-    # values: ["B", "s_ctx", "in"] with dims {B:1, s_ctx:2048, in:3584} → [1, 2048, 3584].
-    #
-    # These document the op's canonical I/O signature and are consumed by
-    # FOUR runtime paths besides display:
-    #   • spec_worker prompt: dim symbols → required-dims column in the
-    #     primitive ops table the agent reads.
-    #   • rendering._node_build: `if not shape_in` marks zero-input ops
-    #     as DAG sources (parameter_vector, rotary_inv_freq_buffer, …)
-    #     so the SVG renderer doesn't draw spurious incoming edges.
-    #   • rendering._shapes.build_edges: multi-input ops' incoming-edge
-    #     labels come from the operand role projected from `input_roles`.
-    #   • engine display fallback: when zero-input ops have no upstream
-    #     shape, `shape_in_list = self._resolve_shape(shape_in, dims)`.
-    # Runtime SHAPE INFERENCE (the per-node `shape_out` value the engine
-    # computes) is driven by `shape_kind` + `infer_shape` against
-    # actual upstream shapes — not template substitution.
-    shape_in: Tuple[str, ...] = ()
-    shape_out: Tuple[str, ...] = ()
-    #: Further input templates this op accepts, each in `shape_in`'s encoding.
-    #:
-    #: An op applied at more than one rank has more than one index signature,
-    #: and they are different MAPPINGS rather than one mapping with a
-    #: tolerance: `slice` after a `head_split` reads
-    #: `(B, n_heads, s_ctx, in)`, and the `n_heads` label is what tells a
-    #: consumer that axis 1 of the output is axis 1 of the input. A wildcard
-    #: would match the rank and lose the label, which is the half that
-    #: answers identity questions.
-    #:
-    #: Only the input half is declared: the output follows from `shape_kind`
-    #: exactly as it does for the canonical template, so an alternative that
-    #: restated it could disagree with itself.
-    alt_shape_in: Tuple[Tuple, ...] = ()
-    # --- Edge semantics (7.1) ---
-    # What flows along each input edge, aligned with the input positions of
-    # `shape_in` (missing trailing positions default to `activation`), and
-    # what the op's output edge carries. Shape says how big a tensor is;
-    # kind says what it IS — a top-k index list is int32[B,Sq,K]-shaped like
-    # an activation, and only the kind stops it being wired where an
-    # activation belongs. BlockGraph validation checks every edge against
-    # this pair (producer's output_kind vs consumer's input kind at that
-    # position).
-    input_kinds: Tuple[str, ...] = ()
-    #: How each input is used, aligned with the input positions. This is a
-    #: separate question from `input_kinds`: an activation edge can carry
-    #: only shape metadata, while a mask edge can be a value a consumer
-    #: computes on. Rendering projects non-default usage onto the operand
-    #: contract.
-    input_usages: Tuple[str, ...] = ()
-    #: Input positions carrying the declared preserving-source concept. A view
-    #: with `preserves_input_kind` emits the concept arriving at its one
-    #: source; an attention kernel's K / V source may read either a live
-    #: activation or cache-resident rows. This declaration, not a role or a KV
-    #: flag, owns that polymorphism.
-    preserving_sources: Tuple[int, ...] = ()
-    #: The static kind of the primary output. `None` is not an unstated guess:
-    #: it is the preserving-source contract, resolved from the one source a
-    #: preserving view declares. Every non-preserving op gets `activation`
-    #: unless it states another kind.
-    output_kind: Optional[str] = None
-    #: Whether the primary output carries the edge concept arriving at the
-    #: op's one preserving source. A row-padding or row-stripping view is not
-    #: inherently an activation: padded token ids are still token ids, and
-    #: padded activations are still activations.
-    preserves_input_kind: bool = False
-    # What each input IS TO THE OP, aligned with graph input positions like
-    # `input_kinds` (which says what flows on the edge). Score reads its
-    # query at 0 and its keys at 1; `permute` routes its tokens (0) by a
-    # routing decision (1). Declared only on ops whose operands play
-    # distinct parts that a reader of the graph needs to tell apart — the
-    # structure views group a component by the operand each node feeds.
-    # Positions may exceed `shape_in`: `permute` is wired with two inputs
-    # but declares one shape template, on purpose (see its registration).
-    # Closed vocabulary; a `mask` edge must be the `select` role. None marks
-    # a position that plays no part a reader tells apart (a per-head
-    # parameter wired between operands, as in `mamba2_scan`).
-    # A part is for telling an op's operands apart, so declaring one is
-    # also what makes the node an anchor the structure view groups around
-    # (`views.abstraction.is_anchor`) — do not reach for a part to mark an
-    # operand as metadata ABOUT a tensor. That is `input_usages` (value /
-    # shape), which is where a reader asks which operand carries the
-    # tensor (`backend.operands.reads_tensor`).
-    input_roles: Tuple[Optional[str], ...] = ()
-    # --- Shape transform kind ---
-    # See ShapeKind for the taxonomy. Accepts either the enum member or
-    # its string value for ergonomic registration; normalized to the
-    # enum in __post_init__ so downstream comparisons can use `is`.
-    # Every registered op declares one of the documented kinds.
-    shape_kind: ShapeKindLike = ShapeKind.EXPLICIT
-    # axis_replace: dim key whose resolved value becomes the new axis size.
-    out_key: Optional[str] = None
-    # axis_replace: pin the axis to a fixed value. If None, the call
-    # site's `node.axis` (default -1) is used. Set this for ops where
-    # the axis is part of the op's mathematical definition rather than
-    # a call-site choice.
-    axis_locked: Optional[int] = None
-    # The op has no default axis: every call site declares `axis:` and the
-    # schema rejects a node without one. For a reshape whose axis is the
-    # whole meaning (`view_split`: which axis factors), a silent default is a
-    # derived fact standing in for a declared one.
-    axis_required: bool = False
-    # permute: 0-based positional permutation of axes. e.g. (0, 2, 1, 3)
-    # for the (B, s_ctx, n_heads, d_head) → (B, n_heads, s_ctx, d_head)
-    # transpose used after view_split.
-    # Length must equal input rank. Per-call-site override comes from
-    # `node.axes`; this field provides a default when the OpSpec wraps a
-    # fixed permutation.
-    permute_to: Optional[Tuple[int, ...]] = None
+
+    # --- Composed declaration sub-contracts ---
+    edge: EdgeContract = field(default_factory=EdgeContract)
+    shape: ShapeContract = field(default_factory=ShapeContract)
+    storage: StorageContract = field(default_factory=StorageContract)
+    layout: LayoutContract = field(default_factory=LayoutContract)
+    cache: CacheContract = field(default_factory=CacheContract)
+
     # Manual override for the display string. Empty (default) means
     # auto-derive from `flops_fn` / `params_fn`. Use only when the
     # lambda's symbolic execution can't represent the intended display
@@ -773,52 +612,6 @@ class OpSpec:
     # node UI so the user can see *what* the op computes, not just *how much*.
     formula: str = ""
     description: str = ""
-    # On-disk weight tensor shape, derived from a node's resolved dims
-    # (the spec_tree.iter_leaves leaf-emission path). Only set for ops
-    # that actually store a learnable weight on disk: linear / per_head_linear /
-    # embedding / norm / conv1d / parameter_vector. Returns None when
-    # required dims are unbound. spec_tree calls this to filter
-    # "weight-bearing leaves" and derive shape — replaces the prior
-    # hardcoded `_LINEAR_OPS` / `_NORM_OPS` / `_CONV_OPS` frozensets in
-    # spec_tree.py: adding a new param-storing op now means registering
-    # one entry here, not editing spec_tree.
-    #
-    # DECLARED as a template, not written as code. Each entry is an op-slot
-    # name or a dim expression over slots (`"C_in // groups"`), resolved
-    # against the node's dims by the same evaluator every other shape in this
-    # file uses. Custom ops already declared it this way (`CustomOpSpec.
-    # weight_shape`); primitives were the outlier, and it cost the usual:
-    # eight of the nine were a name tuple wrapped in an identical "return None
-    # if unresolved" guard — one policy, copied eight times — and a lambda's
-    # names cannot be checked against the slot vocabulary, rendered, or read
-    # by anything that wants the shape rather than a call.
-    #
-    # `_shape` as a single slot means the call site's `shape:` list
-    # (parameter_tensor).
-    weight_shape: Tuple[Any, ...] = ()
-    # On-disk tensor-name suffix appended to the spec_id when emitting a
-    # weight LeafTensor. Default `.weight` matches `nn.Linear` / `nn.Embedding`
-    # / `nn.LayerNorm` storage convention (the underlying nn.Module hangs
-    # its parameter under the `.weight` attribute). Empty string means
-    # "store under the spec_id directly" — used by ops whose weight is a
-    # naked `nn.Parameter` declared on the parent module (no enclosing
-    # nn.Module wraps it). Examples: `parameter_vector` (`e_score_correction_bias`,
-    # `attention_sinks`, …) and `linear_param` (V4-Pro hyper-connection
-    # `hc_attn_fn` is `nn.Parameter`, called via `F.linear(x, hc_fn)`,
-    # checkpoint name is the bare `hc_attn_fn` not `hc_attn_fn.weight`).
-    weight_tensor_suffix: str = ".weight"
-    # Multi-output port specifications. Empty (default) means single-output —
-    # the op produces one tensor referenced as `<node>` or `<node>.out`.
-    # Populated only when an op produces multiple distinct tensors that
-    # downstream nodes reference independently (e.g. `hc_split_sinkhorn`
-    # → `pre / post / comb`). Each entry maps a port name to a shape
-    # template of dim symbols, same encoding as YAML `secondary_outputs`.
-    # The main `out` port still comes from `shape_kind` / DimMap.
-    secondary_outputs: Dict[str, Tuple[str, ...]] = field(default_factory=dict)
-    # What each secondary output port carries, keyed by the same port names.
-    # An omitted port is unstated, not activation: the edge-kind checker skips
-    # it until the contract is declared.
-    secondary_output_kinds: Dict[str, str] = field(default_factory=dict)
     # Explicit list of dim keys that `flops_fn` / `params_fn` rely on
     # (read via `dims["<key>"]` or `dims.get("<key>")`). The schema's
     # BlockGraph validator
@@ -887,140 +680,6 @@ class OpSpec:
     # refuses the step. An op whose operands differ declares per operand,
     # in a field of its own.
     absent_operand_identity: Optional[str] = None
-    # The op's storage is a precomputed BUFFER, not a learnable parameter: it
-    # occupies bytes on disk and in HBM, and it is excluded from the
-    # HF-comparable parameter total. Declared here because nothing else implies
-    # it — `engine._is_quant_meta` reaches the same exclusion by name, and by
-    # the same predicate it uses for quantisation scales, which is why the two
-    # cannot be told apart downstream.
-    is_buffer: bool = False
-    # A precomputed SIDE BUFFER that branches off the backbone instead of
-    # advancing the residual stream — a position table or precomputed RoPE.
-    # Declared because the top-level compute graph wires it as a standalone
-    # source (no backbone inputs); nothing else implies it — the pre-declaration
-    # name set held `rotary_emb`, which matched nothing.
-    is_side_buffer: bool = False
-    # A dispatch-zone BOUNDARY — the `permute` that splits tokens by expert and
-    # the `combine` that reduces them back. The nodes between the two carry
-    # `in_dispatch_zone`; the boundaries themselves are excluded from it, yet
-    # their memory-bound time is part of the MoE block's real MFU. Declared so
-    # the block aggregation reads the fact off the op instead of matching the
-    # `permute` / `combine` names.
-    is_dispatch_boundary: bool = False
-    # The op IS a recurrence: it reads last step's state and writes this
-    # one's, through the kernel's own channel rather than through an edge.
-    # Nothing else can say so. A `state:` cache entry declares the bytes and
-    # names the node carrying them, since no edge reads a state; this flag is
-    # the other half of that tie — every node running such an op must be
-    # some state's `carrier:` (`ArchSpec._check_recurrent_state_carriers`),
-    # or a Mamba layer's decode, which is that read almost entirely, is
-    # billed to nobody. An op that only sometimes keeps a state (a causal
-    # `conv1d` keeps its window in a recurrent layer and nothing in an audio
-    # encoder) does not set it; the entry naming it is the tie.
-    carries_recurrent_state: bool = False
-
-    # The layout law of an op the layout walk has no hand-written handler
-    # for — an op an op proposal adds. `linear`: one `[Out, In]` weight
-    # contracting the operand's last axis (`weight_shape: (Out, In)` with
-    # `out_key: Out`), its axis use derived. `recurrent`: a recurrence
-    # (`carries_recurrent_state`) whose `axis_use` tags every axis it
-    # streams its state along `recurrent` — the law holds exactly those
-    # whole, at the positions this op's own operand shapes put them, so a
-    # one-operand recurrence and a Q/K/V one are the same law with
-    # different declarations (`recurrent_declaration_gap`). None: the op's
-    # law is its entry in `layout/propagation.py` `_HANDLERS` and its axis
-    # use is `layout/axis_use.py` `AXIS_USE`.
-    layout_family: Optional[str] = None
-    # How the op couples along each `couples_on` axis, for the recurrent
-    # family (the linear family's is derived).
-    axis_use: Mapping[str, AxisUseDecl] = field(default_factory=dict)
-
-    def __freeze_declaration_maps(self) -> None:
-        """Nested declaration maps are read by every registry consumer;
-        a frozen dataclass that still owns mutable dicts shares its fields
-        with whoever reaches into them. Wrap them read-only at
-        construction, after the declaration contract has checked them."""
-        for name in ("secondary_outputs", "secondary_output_kinds",
-                     "axis_use"):
-            value = getattr(self, name)
-            object.__setattr__(
-                self, name, frozen_mapping(value))
-
-    # Every tensor this op owns on disk, in checkpoint order. A module with a
-    # bias puts TWO entries in the file under two names, and which axis the bias
-    # follows is a fact about the op — `linear` biases the first axis of
-    # `(out, in)`, `headwise_linear` the first two, `conv1d` the first of
-    # `(channels_out, channels_in, kernel_width)`. There is no positional rule,
-    # which is the argument for
-    # declaring it rather than for recovering it by arithmetic.
-    #
-    # `params_fn` is then a PROJECTION of this list rather than a second,
-    # independent declaration. Two independent declarations is how a bias could
-    # be counted in `params` and absent from storage at the same time.
-    #
-    # Empty means the single-tensor case, taken from `weight_shape`.
-    tensors: Tuple["TensorDecl", ...] = ()
-
-    # The op's OWN dim slots along which it is NOT separable: split the axis
-    # across ranks and "split then compute" stops equalling "compute then
-    # split", so the difference has to be paid in communication. A shard on
-    # any OTHER axis is orthogonal to what the op does and passes through it
-    # untouched, on any input, in any combination.
-    #
-    # Not `contract_on`: contraction is only one of the four ways an axis
-    # couples, and the narrow name would make half these declarations false
-    # under it.
-    #   * contraction    — the axis disappears, summed. `linear`'s `in`,
-    #                      `attention_score`'s `d_head`. Repair: keep the
-    #                      partial sum, all_reduce once.
-    #   * reduce-and-broadcast — the axis survives, but every output element
-    #                      depends on all of it. `softmax`'s `s_kv`,
-    #                      `rmsnorm`'s `dim`. Repair: an online merge (LSE)
-    #                      or an all_gather. `concat` sums nothing and is
-    #                      still not separable along the axis it joins.
-    #   * join           — `concat`'s `in_a` / `in_b`. Repair: all_gather.
-    #   * re-partition   — same axis, different partitioning on the way out.
-    #                      `permute`'s `s_ctx` becoming expert-local.
-    #                      Repair: all_to_all.
-    # WHICH kind it is decides the repair collective, and that is already
-    # axis_use / layout's job. This field answers only "is there an account to
-    # settle here", so it stays a flat set: two declarations of one fact is
-    # where the next silent divergence grows.
-    #
-    # A mode used to name a state per input POSITION, so an op that is
-    # transparent to an axis had to enumerate every combination its
-    # operands can arrive in: MLA packs a head-sharded nope part against a replicated
-    # decoupled RoPE key, and covering that pair alone means writing the
-    # cross product. Naming the axis instead says it once.
-    #
-    # Three states, not two. `()` is the positive claim that the op couples
-    # along nothing — every pointwise activation, `add`, `mul`. `None` is
-    # the absence of a claim, and a distributed tensor reaching an op that
-    # has not made one raises: an op author who says nothing must not be
-    # read as having said "transparent".
-    #
-    # Authoring rule: name every axis the op is not UNCONDITIONALLY
-    # separable along. `attention_score` is separable along `s_query` alone
-    # and along `s_kv` alone, and along neither once both are cut — which is
-    # ring attention, and is not free. If separability depends on which
-    # operands are cut, the axis is coupled and the catalog decides what to
-    # do about it. Over-declaring costs a recorded assumption whose eventual
-    # behaviour is still pass-through; under-declaring costs a silent zero.
-    #
-    # The entries are slot names (`dim`, `in_a`, `in_b`), not dim symbols,
-    # because an op does not know what a caller binds to them. They resolve
-    # per call site against the labels the arriving tensors bind (see
-    # `eval/flops.py::bind_labels`) and against the node's `dims_raw`, so
-    # the comparison is concrete-symbol against concrete-symbol.
-    couples_on: Optional[Tuple[str, ...]] = None
-
-    # True iff this op IS a communication primitive (its semantics
-    # are data movement across ranks, not local compute). When True,
-    # `flops_fn` returns 0 and `access_bytes` accounting follows the
-    # NCCL ring formula (factored on the runtime world size at
-    # inference time, not at spec-engine time). False for every
-    # compute op (the default).
-    is_comm_op: bool = False
     #: NO SPEC CAN WRITE THIS OP. Not "the engine grafts it" — that is true
     #: of ops specs do author — but the stronger thing: there is no legal
     #: yaml containing it, so the laws that place a spec's own nodes (the
@@ -1052,23 +711,6 @@ class OpSpec:
     #: Display name the renderer shows for this op (`RMSNorm`, `Q @ K^T`).
     #: The author's word; `rendering/_consts.OP_LABEL` is a projection of it.
     label: str = ""
-    #: The op's forward is a row gather from a stored table indexed by ids
-    #: (`Lookup`): an embedding table, or a parameter table handed in on an
-    #: edge. None for every op that gathers from no table.
-    lookup: Optional["Lookup"] = None
-    #: The input port whose records the output is an index gather of —
-    #: one of its elements per element written (`gather`'s per-token pick,
-    #: `permute`'s routed rows). A launch reads at most what it writes of
-    #: that input, and at most the input once, so the edge is billed
-    #: `min(input, output)` elements (`traffic._activation_reads`). The same
-    #: law `Lookup` states for a stored table, on an edge: which rows the
-    #: index picks no workload carries, so a picked row is counted per pick
-    #: (an upper bound) and capped at the tensor. Whether the cap binds is
-    #: the op's geometry: `gather` writes `k < in` per token, so it binds
-    #: under every deployment; `permute` writes `topk/ep` rows per token, so
-    #: only under expert parallelism. None for every op that reads its
-    #: inputs whole.
-    gather_source: Optional[int] = None
     #: How many position streams the rotation reads: 1 for a rotary position
     #: embedding over one position per token (`rope`, `rope_emb`, its
     #: inverse), 3 for multimodal RoPE (`mrope`: temporal / height / width
@@ -1086,11 +728,6 @@ class OpSpec:
     #: `XDRotaryEmbedding`). Empty for a rotation no section list
     #: describes (one position stream, or an encoder's image grid).
     rotary_sections_key: str = ""
-    #: The weight's placement under tensor parallelism follows which of its
-    #: axes a TP knob divides — a weight carrying no such axis is replicated
-    #: (`sharding.leaf_class`'s demotion). False for the vocab-parallel
-    #: table and for bare parameters, whose placement is decided elsewhere.
-    tp_axis_placement: bool = False
     #: The op attends over a sliding window (`s_window` bounds its keys) —
     #: the fused attention span that absorbs it is measured as the windowed
     #: kernel cell. Author fact, not a name prefix.
@@ -1098,34 +735,6 @@ class OpSpec:
     #: The op's softmax carries a per-head sink term in its denominator —
     #: the span that absorbs it is measured with `n_attn_sinks`.
     sink: bool = False
-    #: For a collective: what it does to the sequence-parallel axis of its
-    #: operand — `"divide"` (reduce_scatter), `"multiply"` (all_gather), or
-    #: `""` (shape-preserving). Read through `sp_axis_effect`.
-    sp_axis_effect: str = ""
-    #: For a collective: every rank of the group holds the WHOLE payload
-    #: afterwards (all_gather, all_reduce), so a rank may take its own slice
-    #: out of what arrived (`materializer.PostTransform.LOCAL_SLICE`). False
-    #: for the ones that leave each rank a different piece (reduce_scatter,
-    #: all_to_all) and for a point-to-point hand-off, which replicates
-    #: across no group. Not readable off the shapes: an all_reduce and a
-    #: send_recv both preserve them and only one of the two is group-wide.
-    output_is_replicated: bool = False
-    #: For a collective: it is a REDUCTION — its output combines the members'
-    #: values (`all_reduce`, `reduce_scatter` sum partial results) rather
-    #: than moving them (`all_gather`, `all_to_all`, `send_recv` deliver each
-    #: element some member already held). A moved tensor is still the tensor
-    #: it was, so a cached K/V carried across ranks is still read from the
-    #: cache (`eval/cache.py::context_sources`); a reduced one is new data.
-    #: Read by `eval/cache.py::_moves`. None on every op that is no
-    #: collective; a collective declares it either way (`__post_init__`), so
-    #: a new one cannot be filed as a move by omission.
-    reduction: Optional[bool] = None
-    #: For a collective: the time schedule it may run under when its group
-    #: straddles nodes — `"hierarchical"` (intra-RS · inter-AR · intra-AG,
-    #: all_reduce only), `"point_to_point"` (one hop between two members —
-    #: a pipeline send/recv) or `""` (one ring). Read through
-    #: `collective_schedule`.
-    collective_schedule: str = ""
     #: The op's math is a (batched) matmul against its stored weight — an
     #: author fact like `is_activation`, not a guess from `weight_shape`'s
     #: rank (`per_head_linear` is 3-D and is a GEMM). Read through
@@ -1257,50 +866,6 @@ class OpSpec:
     #: an expression over extents (`d_model**-0.5`, `1/n_hidden_copies`)
     #: that no consumer computes from; their nodes say it in `formula`.
     consts: Tuple[str, ...] = ()
-    #: Whether the RANK of `shape_in` is a contract or an illustration.
-    #:
-    #: `shape_in` is one field with two readings, and that is the problem it
-    #: names. For most ops it is a canonical example: `rmsnorm` declares
-    #: `(B, s_ctx, dim)` and is applied to rank-3 and rank-4 tensors alike,
-    #: `mul` to rank 1, 3 and 4, `sum_reduce` to rank 4 — eight ops in the
-    #: corpus receive a rank their own `shape_in` does not show. For the
-    #: attention family it is binding: `attention_score` reading a rank-3
-    #: query is a mis-wired edge or a missing reshape, every time.
-    #:
-    #: Only the op's author can say which, so it is said here. Asserting it
-    #: from outside — the list this replaced — meant the two readings were
-    #: distinguished nowhere the op could see, and an op registered without
-    #: being added to that list silently got the loose one.
-    input_rank_is_exact: bool = False
-    #: Whether this op's per-output-axis correspondence or extent law exceeds
-    #: what its `shape_kind` and declared `shape_in` / `shape_out` templates
-    #: can state, so `axis_propagation.dim_map` cannot derive it from the
-    #: templates alone.
-    #:
-    #: Most ops leave this False: every non-EXPLICIT kind except `slice`
-    #: derives its DimMap from its kind and templates, and template-complete
-    #: EXPLICIT ops (`embedding`, `hash_embedding`, `permute`, `combine`,
-    #: `hash_route`, `reuse_target_topk_indices`, `hc_split_sinkhorn`,
-    #: `attention_score`, `swa_attention_score`, `swa_attention_apply`,
-    #: `softmax_with_sink`, `swa_softmax_with_sink`, `swa_softmax_key0_bias`,
-    #: `gated_delta_rule`, `mamba2_scan`, `unpad`) derive theirs directly from
-    #: `shape_in` / `alt_shape_in` / `shape_out` via `signature_for`. An
-    #: EXPLICIT op whose templates are ALREADY structurally non-derivable — no
-    #: or non-identifier `shape_out`, no valid identifier `declared_forms`, or
-    #: a valid form repeating a `shape_out` label within a single input operand
-    #: (`view_split`, `broadcast`, `patchify`, `hc_mix`, ...) — leaves this
-    #: False too (enforced in `__post_init__`).
-    #:
-    #: Set True only when structurally valid templates / `shape_kind` ARE
-    #: declared yet cannot express the op's real DimMap — extent arithmetic or
-    #: constants (`conv2d`'s `ceil_div`, `stack_init`'s `const(1)`,
-    #: `stack_append`'s `extend(+1)`, `slice`'s `start:` crop), call-site axis
-    #: drops / rank-polymorphic reductions (`sum_reduce`, `max_reduce`), or an
-    #: output label whose extent diverges from a same-named input label
-    #: (`dsa_attention_score`, `indexer_logits`, where output `s_kv` is `new`
-    #: rather than copied from K).
-    #: Ask `has_derivable_dim_map()` rather than reading this field directly.
-    dim_map_exceeds_templates: bool = False
 
     # The dtype this op's OUTPUT is written in where that is not the role's
     # activation dtype — a dtype NAME (`DTYPES` spelling), whose width
@@ -1344,190 +909,163 @@ class OpSpec:
     # `None` (the default) means "use the role's activation dtype".
     input_dtype: Optional[str] = None
 
-    # Effective KV-cache positions read per query position, as a
-    # SymPy-valued function of the same `dims` dict that `flops_fn`
-    # receives. Populated on attention ops whose effective s_kv differs
-    # from the global s_kv — the full sparse-attention chain (score +
-    # softmax + apply): dense `attention_score`, `swa_attention_score`
-    # / `swa_attention_apply`, `dsa_attention_score` /
-    # `dsa_attention_apply`, …
-    #
-    # Two consumers read this:
-    #
-    # 1. The engine, when evaluating each op's `shape_in` / `flops_fn`
-    #    / `params_fn`. The fn's result substitutes the per-op local
-    #    `s_kv`, so an SWA score's K input shows shape
-    #    (B,n_heads,s_window,d_head) and an SWA apply's V input shows the
-    #    same shape — per-leaf
-    #    access_bytes / shape rendering reflect the windowed read.
-    # 2. The KV-cache traffic consumer (`_resolve_kv_positions_per_query`
-    #    in `inference/kv_topology.py`), which finds the FIRST node in
-    #    the block graph that declares this fn and uses its expression
-    #    as the canonical per-step KV-read cardinality for the whole
-    #    block. Score ops are declared before apply ops in component
-    #    YAML, so score is the de-facto canonical marker, but apply
-    #    declaring the same expression is consistent — both stages of
-    #    the same attention kernel really do read the same Min(s_kv, …)
-    #    positions per query.
-    #
-    # Dense attention reads all `s_kv` positions; SWA caps at `s_window`; DSA
-    # caps at `n_topk_keys` (top-k). The declaration sits next to `flops_fn` on
-    # the same op so the FLOPs-side coefficient (which already counts
-    # `s_kv` / `Min(s_kv,s_window)` / `Min(s_kv,n_topk_keys)`) and the KV-read side stay
-    # *structurally* in sync — adding a new sparse-attention variant
-    # means registering one op with two parallel lambdas, with no
-    # downstream consumer code change.
-    kv_positions_per_query_fn: Optional[Callable[[Dict[str, Any]], Expr]] = None
+    # --- Read-only sub-contract forwarding descriptors ---
+    # Keep direct attribute access (`op.shape_in`, `op.output_kind`, ...)
+    # compatible with existing consumers and `OpView` while keeping the five
+    # composed sub-contracts as the sole owners of these 46 fields.
+    input_kinds = _SubContractAttr("edge", "input_kinds")
+    input_usages = _SubContractAttr("edge", "input_usages")
+    input_roles = _SubContractAttr("edge", "input_roles")
+    preserving_sources = _SubContractAttr("edge", "preserving_sources")
+    output_kind = _SubContractAttr("edge", "output_kind")
+    preserves_input_kind = _SubContractAttr("edge", "preserves_input_kind")
+    secondary_outputs = _SubContractAttr("edge", "secondary_outputs")
+    secondary_output_kinds = _SubContractAttr("edge", "secondary_output_kinds")
+    gather_source = _SubContractAttr("edge", "gather_source")
 
-    # Effective KV-cache positions *stored* per query — parallel to
-    # `kv_positions_per_query_fn` but for the *storage* side. The two
-    # are NOT the same: DSA still caches every latent K position so its
-    # indexer can score them at decode time (storage = `s_kv`, read =
-    # `Min(s_kv, n_topk_keys)`), while true sliding-window attention can evict
-    # positions outside the window (storage = `Min(s_kv, s_window)`, read = same).
-    # Consumers downstream of capacity / max-batch math read this field
-    # to compute per-request effective KV footprint — used by SWA models
-    # to express that they don't need budget for the full sequence, only
-    # for the window. Dense / DSA leave this as `s_kv` (full cache).
-    kv_storage_positions_per_query_fn: Optional[Callable[[Dict[str, Any]], Expr]] = None
+    shape_in = _SubContractAttr("shape", "shape_in")
+    shape_out = _SubContractAttr("shape", "shape_out")
+    alt_shape_in = _SubContractAttr("shape", "alt_shape_in")
+    shape_kind = _SubContractAttr("shape", "shape_kind")
+    out_key = _SubContractAttr("shape", "out_key")
+    axis_locked = _SubContractAttr("shape", "axis_locked")
+    axis_required = _SubContractAttr("shape", "axis_required")
+    permute_to = _SubContractAttr("shape", "permute_to")
+    input_rank_is_exact = _SubContractAttr("shape", "input_rank_is_exact")
+    dim_map_exceeds_templates = _SubContractAttr("shape", "dim_map_exceeds_templates")
+    input_contract = _SubContractAttr("shape", "input_contract")
+    call_site_dims_contract = _SubContractAttr("shape", "call_site_dims_contract")
 
-    # Distinct KV positions ONE STEP reads — the union over the step's
-    # queries of what each attends. A decode query reads what it attends; a
-    # prefill step's queries together reach further, and the kernel loads
-    # every key of that union at least once. A sliding window of W over the
-    # last `s_query` positions reaches `Min(s_kv, s_query + W − 1)`. The
-    # walk binds it as the K / V operands' rows (`s_kv`), while the per-query
-    # count above is the score matrix's key axis (`s_attend`). Unset: the
-    # step's K / V operands hold what one query attends (dense: `s_kv`;
-    # top-k: the per-query count). A top-k's cache read is not this: its
-    # kernel gathers every query's selection, the pairs below.
-    kv_positions_per_step_fn: Optional[Callable[[Dict[str, Any]], Expr]] = None
+    weight_shape = _SubContractAttr("storage", "weight_shape")
+    weight_tensor_suffix = _SubContractAttr("storage", "weight_tensor_suffix")
+    tensors = _SubContractAttr("storage", "tensors")
+    is_buffer = _SubContractAttr("storage", "is_buffer")
+    is_side_buffer = _SubContractAttr("storage", "is_side_buffer")
+    lookup = _SubContractAttr("storage", "lookup")
 
-    # Live (query, key) pairs ONE STEP scores, per batch row and head, under
-    # the op's selection: the per-query law above summed over the step's
-    # queries, each at its own causal context (`_selected_pairs`). A decode
-    # query's pairs are its read; a prefill step's are not `s_query` times
-    # the last query's read, because the early queries see fewer keys than
-    # the cap. The walk rebinds the node's `s_pairs` to these pairs, and a
-    # stream marker hands them on with its length, so a dense attention over
-    # a stream union prices each stream's mask. Unset: the phase's dense
-    # pairs already are the op's (dense causal attention).
-    #
-    # The same pairs are the cache read of an op that selects them itself (a
-    # top-k attention) or of one reading a `kv_stream_union` of index lists:
-    # their kernels gather each query's listed rows by index (FlashMLA
-    # sparse; vLLM `_gqa_sparse_fwd_kernel`, sglang
-    # `_sparse_gqa_chunk_prefill` — a grid over queries), so a step reads
-    # one cache position per live pair, the walk records the reader in
-    # `Analysis.gathered`, and `traffic` bills it `CachedTensor.
-    # gathered_bytes`. Queries share rows only when several requests share a
-    # prompt and a shared-prefix kernel reads it once — a deployment the
-    # engine does not model; for distinct requests the per-pair read is
-    # exact. A stream marker's own pairs (a window, every pooled block) are
-    # its mask, not a list: a reader of that one stream (an indexer scoring
-    # every pooled key) streams it as a dense kernel does.
-    kv_pairs_per_step_fn: Optional[Callable[[Dict[str, Any]], Expr]] = None
+    layout_family = _SubContractAttr("layout", "layout_family")
+    axis_use = _SubContractAttr("layout", "axis_use")
+    couples_on = _SubContractAttr("layout", "couples_on")
+    carries_recurrent_state = _SubContractAttr("layout", "carries_recurrent_state")
+    tp_axis_placement = _SubContractAttr("layout", "tp_axis_placement")
+    sp_axis_effect = _SubContractAttr("layout", "sp_axis_effect")
+    output_is_replicated = _SubContractAttr("layout", "output_is_replicated")
+    is_comm_op = _SubContractAttr("layout", "is_comm_op")
+    reduction = _SubContractAttr("layout", "reduction")
+    collective_schedule = _SubContractAttr("layout", "collective_schedule")
+    is_dispatch_boundary = _SubContractAttr("layout", "is_dispatch_boundary")
 
-    # Live (query, key) pairs the op's own matrix holds, for its cost alone:
-    # a banded attention that streams its window (`swa_attention_*`, whose
-    # pairs are `_window_pairs`) rather than gathering an index list. The
-    # walk rebinds the node's `s_pairs` to them; they are no cache read and
-    # no selection, so nothing else reads them.
-    cost_pairs_fn: Optional[Callable[[Dict[str, Any]], Expr]] = None
+    kv_positions_per_query_fn = _SubContractAttr("cache", "kv_positions_per_query_fn")
+    kv_storage_positions_per_query_fn = _SubContractAttr(
+        "cache", "kv_storage_positions_per_query_fn")
+    kv_positions_per_step_fn = _SubContractAttr("cache", "kv_positions_per_step_fn")
+    kv_pairs_per_step_fn = _SubContractAttr("cache", "kv_pairs_per_step_fn")
+    cost_pairs_fn = _SubContractAttr("cache", "cost_pairs_fn")
+    kv_block_anchor = _SubContractAttr("cache", "kv_block_anchor")
+    kv_stream_union = _SubContractAttr("cache", "kv_stream_union")
+    kv_stream_marker = _SubContractAttr("cache", "kv_stream_marker")
 
-    # Whether this op may serve as the BLOCK-level KV cardinality anchor —
-    # i.e. the single (read, storage) expr that summarizes "how a query
-    # touches this layer's KV", used as the fallback for cached nodes that
-    # don't resolve their own per-node expr, and by the single-class decode
-    # read. The MAIN attention-score ops are anchors (True). Auxiliary
-    # full-scan ops that ALSO carry position fns but must NOT define the
-    # layer's headline cardinality — DSA's `indexer_logits` does a dense
-    # O(s_kv) scan of the indexer key, but the layer's main read is the
-    # top-K MLA attention — set this False so they contribute their cache's
-    # cardinality PER NODE (via consumer lookup) without hijacking the
-    # block summary. Default True keeps every existing op unchanged.
-    kv_block_anchor: bool = True
+    def __init__(
+        self,
+        name: str,
+        flops_fn: Callable[[Dict[str, Any]], Expr],
+        params_fn: Callable[[Dict[str, Any]], Expr],
+        **kwargs: Any,
+    ) -> None:
+        contract_types, field_owners, direct_fields = _opspec_schema
+        remaining = dict(kwargs)
+        object.__setattr__(self, "name", name)
+        object.__setattr__(self, "flops_fn", flops_fn)
+        object.__setattr__(self, "params_fn", params_fn)
 
-    # Whether this op JOINS several KV streams into one tensor. Two halves of
-    # the same fact, which is why they are one flag: the op's own cardinality
-    # is the SUM of its inputs' (they describe disjoint positions of the same
-    # cache, unlike a feature-axis `concat` whose operands describe the same
-    # positions), and that sum is the length every consumer downstream of it
-    # reads — not the layer's `s_kv`. DeepSeek-V4 is the case: the forward
-    # cats the sliding window and the compressed latents on the sequence axis
-    # and runs one attention over the union. The union of masked streams is
-    # their joined per-query index lists (DeepSeek `inference/model.py`
-    # `get_window_topk_idxs` + `get_compress_topk_idxs` into `sparse_attn`;
-    # vLLM `combine_topk_swa_indices`), which its reader gathers.
-    kv_stream_union: bool = False
+        sub_kwargs: Dict[str, Dict[str, Any]] = {
+            cname: {} for cname in contract_types
+        }
+        for key in list(remaining):
+            owner = field_owners.get(key)
+            if owner is not None:
+                sub_kwargs[owner][key] = remaining.pop(key)
 
-    # Whether this op's KV law counts the positions of the tensor it EMITS
-    # rather than of one it reads: a marker on a KV stream (a pooled latent,
-    # a window). The length it declares is then the length every reader of
-    # that stream reads, as a union's sum is. A reader's law — an attention
-    # score's `Min(s_kv, n_topk_keys)` — describes its own read and says
-    # nothing to its consumers. GLM-5.3's indexer is the case: it scores
-    # ⌊s_kv/m⌋ pooled keys, not `s_kv` raw ones, and only the pooled stream
-    # knows that.
-    kv_stream_marker: bool = False
+        for cname, ctype in contract_types.items():
+            has_object = cname in remaining
+            flat = sub_kwargs[cname]
+            if has_object and flat:
+                raise TypeError(
+                    f"OpSpec({name!r}): cannot pass both {cname!r} and its "
+                    f"flat field(s) {sorted(flat)}")
+            if has_object:
+                value = remaining.pop(cname)
+                if not isinstance(value, ctype):
+                    raise TypeError(
+                        f"OpSpec({name!r}): {cname!r} must be a "
+                        f"{ctype.__name__}, got {type(value).__name__}")
+            else:
+                try:
+                    value = ctype(**flat)
+                except ValueError as exc:
+                    raise ValueError(f"OpSpec({name!r}): {exc}") from exc
+            object.__setattr__(self, cname, value)
 
-    # What the arriving tensors must satisfy beyond what the template labels
-    # already say. A label bound twice is checked for equality by the walk
-    # (`bind_labels`); a relation between two DIFFERENT labels is not a label
-    # fact, and only the op's author knows it — a row scatter writes `rows`
-    # rows into a sequence of `s_ctx` positions, so `rows <= s_ctx`. Called
-    # with the arriving shapes in input order; returns the violation, or None
-    # when the tensors satisfy it. A comparison the extents cannot decide
-    # (the symbolic domain) is not a violation. `None` means the templates
-    # say everything.
-    # Called with the node's dims as well, for a relation the op's declared
-    # dims take part in (a `patchify` side must be a multiple of `align`).
-    input_contract: Optional[Callable[[Sequence[Sequence[Any]],
-                                       Mapping[str, Any]],
-                                      Optional[str]]] = None
+        for fname, decl in direct_fields.items():
+            if fname in ("name", "flops_fn", "params_fn") or fname in contract_types:
+                continue
+            if fname in remaining:
+                value = remaining.pop(fname)
+            elif decl.default is not dataclasses.MISSING:
+                value = decl.default
+            else:
+                value = decl.default_factory()
+            object.__setattr__(self, fname, value)
 
-    # What a call site's `dims:` may and may not say at this op, as a
-    # sentence saying why what is written there does not fit — None when it
-    # fits, and None as a field when the question does not arise.
-    #
-    # It arises for the ops whose `dims:` belong to their own DimMap and to
-    # nothing else: a `slice` states the width it keeps (`out`) and the
-    # offset it starts at (`start`); a `view_split` names its two factors,
-    # in authored order, so it can name neither `in` (the composite axis it
-    # cuts, which its DimMap skips) nor `out` (which its DimMap would read
-    # as the OUTER FACTOR'S NAME); a `view_merge` needs no key at all, its
-    # width being the product of the two axes it merges. Everywhere else
-    # `dims:` binds axis symbols the ordinary way — a `linear`'s `out` /
-    # `in` are its weight's two axes, read by its `tensors` — and this op
-    # has nothing to say about them.
-    #
-    # Asked at LOAD, of every graph node and every model layer
-    # (`axis_propagation.call_site_dims_error`), because the cost of asking
-    # later is a sentence about the wrong node: a `view_split` whose stray
-    # `out:` became a factor name resolves, loads, walks, and then fails on
-    # the width a GEMM three nodes downstream expected.
-    #
-    # Declared here rather than listed at the law, because a list of op
-    # names kept beside `call_site_dims_error` is a set nothing can check:
-    # it held `view_merge` and `slice` and not `view_split`, whose DimMap
-    # reads `dims_raw` just as plainly. `tests/meta/test_op_name_tables.py`
-    # now derives the set the other way — it RUNS each DimMap over a
-    # recording `dims_raw` and demands a contract from every op that reads
-    # one.
-    call_site_dims_contract: Optional[
-        Callable[[Mapping[str, Any]], Optional[str]]] = None
+        if remaining:
+            unexpected = sorted(remaining)[0]
+            raise TypeError(
+                f"OpSpec.__init__() got an unexpected keyword argument "
+                f"{unexpected!r}")
+        self.__post_init__()
+
+    def replace(self, **changes: Any) -> "OpSpec":
+        """Return a re-validated copy with top-level or sub-contract updates.
+
+        Accepts either whole sub-contract replacements (`edge=EdgeContract(...)`)
+        or flat fields belonging to a sub-contract (`preserving_sources=()`),
+        refusing contradictory updates to the same sub-contract in one call.
+        """
+        _, field_owners, direct_fields = _opspec_schema
+        direct_changes: Dict[str, Any] = {}
+        sub_changes: Dict[str, Dict[str, Any]] = {}
+        for key, value in changes.items():
+            if key in direct_fields:
+                direct_changes[key] = value
+            elif key in field_owners:
+                sub_changes.setdefault(field_owners[key], {})[key] = value
+            else:
+                raise TypeError(
+                    f"OpSpec.replace() got an unexpected keyword argument "
+                    f"{key!r}")
+        target_name = direct_changes.get("name", self.name)
+        for cname, flat in sub_changes.items():
+            if cname in direct_changes:
+                raise TypeError(
+                    f"OpSpec.replace(): cannot pass both {cname!r} and its "
+                    f"flat field(s) {sorted(flat)}")
+            try:
+                direct_changes[cname] = dataclasses.replace(
+                    getattr(self, cname), **flat)
+            except ValueError as exc:
+                raise ValueError(f"OpSpec({target_name!r}): {exc}") from exc
+        return dataclasses.replace(self, **direct_changes)
 
     def __post_init__(self) -> None:
-        self._check_layout_family()
+        self.layout.validate(
+            name=self.name,
+            weight_shape=self.storage.weight_shape,
+            out_key=self.shape.out_key,
+            operand_shapes=self.shape.operand_shapes,
+        )
         for declared in (self.output_dtype, self.input_dtype):
             if declared is not None:
                 canonical(declared)          # an unknown name fails here
-        if self.is_comm_op != (self.reduction is not None):
-            raise ValueError(
-                f"OpSpec({self.name!r}): `reduction` is declared by a "
-                f"collective (True: it combines the members' values; False: "
-                f"it moves them) and by nothing else — is_comm_op="
-                f"{self.is_comm_op}, reduction={self.reduction!r}")
         if self.processor_step is not None:
             try:
                 object.__setattr__(self, "processor_step",
@@ -1537,39 +1075,14 @@ class OpSpec:
                     f"OpSpec({self.name!r}): unknown processor_step "
                     f"{self.processor_step!r}. Valid: "
                     f"{[k.value for k in ProcessorStep]}") from e
-        # Accept either ShapeKind member or its string value during
-        # registration; canonicalize to the enum so the DimMap
-        # dispatch can use identity comparisons.
-        if isinstance(self.shape_kind, str):
-            try:
-                object.__setattr__(self, "shape_kind",
-                                   ShapeKind(self.shape_kind))
-            except ValueError as e:
-                raise ValueError(
-                    f"OpSpec({self.name!r}): unknown shape_kind "
-                    f"{self.shape_kind!r}. Valid: "
-                    f"{[k.value for k in ShapeKind]}"
-                ) from e
-        if (self.dim_map_exceeds_templates
-                and not self._templates_structurally_derivable()):
-            raise ValueError(
-                f"OpSpec({self.name!r}): this EXPLICIT op's templates already "
-                f"cannot structurally derive a DimMap (missing/non-identifier "
-                f"templates or a repeated output label within one input "
-                f"operand); leave `dim_map_exceeds_templates` False")
-        # `weight_shape` and the primary `TensorDecl` are one fact. Empty
-        # `tensors` is the single-tensor case and reads `weight_shape`; a
-        # non-empty list must lead with that same shape, or storage and
-        # params would be describing two different tensors.
-        if self.tensors and self.weight_shape \
-                and tuple(self.tensors[0].shape) != tuple(self.weight_shape):
-            raise ValueError(
-                f"OpSpec({self.name!r}): weight_shape {self.weight_shape!r} "
-                f"disagrees with tensors[0].shape {self.tensors[0].shape!r}")
         # The shared declaration contract owns roles, usages, edge kinds,
         # preserving sources, output defaults, and secondary-port kinds.
-        object.__setattr__(
-            self, "output_kind", completed_output_kind(self))
+        completed_kind = completed_output_kind(self)
+        if completed_kind != self.edge.output_kind:
+            object.__setattr__(
+                self, "edge",
+                dataclasses.replace(self.edge, output_kind=completed_kind),
+            )
         gap = declaration_contract_gap(
             self,
             where=f"OpSpec({self.name!r}): ",
@@ -1577,76 +1090,23 @@ class OpSpec:
         )
         if gap is not None:
             raise ValueError(gap)
-        if self.lookup is not None:
-            self.lookup.check(self)
-        self.__freeze_declaration_maps()
+        self.storage.validate(name=self.name, arity=self.shape.arity())
 
     @property
     def linear_labels(self) -> Optional[Tuple[str, str]]:
         """`(out, in)` for an op of the linear layout family, else None —
         the labels its `[Out, In]` weight carries."""
-        if self.layout_family != "linear":
-            return None
-        return (str(self.weight_shape[0]), str(self.weight_shape[1]))
+        return self.layout.linear_labels(self.storage.weight_shape)
 
     def layout_axis_use(self) -> Dict[str, AxisUseDecl]:
         """The op's axis tags for its layout family: the in axis contracts
         by sum for the linear family; declared for the recurrent family."""
-        labels = self.linear_labels
-        if labels is not None:
-            return {labels[1]: AxisUseDecl(category="contract", param="sum")}
-        return dict(self.axis_use)
-
-    def _check_layout_family(self) -> None:
-        """A declared layout family is one the layout can place, stated
-        completely."""
-        family = self.layout_family
-        where = f"OpSpec({self.name!r})"
-        if family is None:
-            if self.axis_use:
-                raise ValueError(
-                    f"{where}: axis_use is declared for an op of a layout "
-                    "family; declare `layout_family` too")
-            return
-        if family not in LAYOUT_FAMILIES:
-            raise ValueError(
-                f"{where}: layout_family {family!r} has no layout law; "
-                f"declare one of {list(LAYOUT_FAMILIES)}")
-        if family == "linear":
-            shape = tuple(str(x) for x in (self.weight_shape or ()))
-            if len(shape) != 2 or shape[0] != str(self.out_key):
-                raise ValueError(
-                    f"{where}: the linear family applies one `[Out, In]` "
-                    "weight; declare `weight_shape=(Out, In)` with "
-                    "`out_key=Out`")
-            if self.axis_use:
-                raise ValueError(
-                    f"{where}: a linear-family op's axis use is derived (In "
-                    "contracts by sum); leave `axis_use` undeclared")
-        else:
-            gap = recurrent_declaration_gap(
-                family, self.carries_recurrent_state, self.axis_use)
-            if gap is not None:
-                raise ValueError(f"{where}: {gap}")
-        tagged = set(self.layout_axis_use())
-        if tagged != set(self.couples_on or ()):
-            raise ValueError(
-                f"{where}: couples_on {sorted(self.couples_on or ())} must "
-                f"name exactly the axes its axis use tags {sorted(tagged)}")
-        # The same question the YAML side asks of its `signature:`
-        # (`CustomOpSpec._validate_signature`), of this side's encoding of
-        # the same fact: a family's law finds a tagged axis by name among
-        # the labels the op's own operands declare.
-        gap = unnamed_label_gap(self.operand_shapes, tagged, f"{where}: axis_use")
-        if gap is not None:
-            raise ValueError(gap)
+        return self.layout.layout_axis_use(self.storage.weight_shape)
 
     def input_role(self, position: int) -> Optional[str]:
         """The part input `position` plays in this op, or None when the op
         declares no role for it."""
-        if 0 <= position < len(self.input_roles):
-            return self.input_roles[position]
-        return None
+        return self.edge.input_role(position)
 
     def input_kind(self, position: int) -> str:
         """Kind of the edge this op expects at input `position`
@@ -1688,7 +1148,7 @@ class OpSpec:
 
     def has_weight(self) -> bool:
         """Whether this op puts a learnable tensor on disk."""
-        return bool(self.weight_shape)
+        return self.storage.has_weight()
 
     def has_forward_submodule(self) -> bool:
         """Whether a forward calls this op by the spec node's own name —
@@ -1706,63 +1166,12 @@ class OpSpec:
 
     def has_derivable_dim_map(self) -> bool:
         """Whether this op's DimMap is derived from its `shape_kind` and
-        declared templates (`axis_propagation.dim_map` / `signature_for`).
-
-        False in exactly two cases, both declared on the op:
-          * `not self._templates_structurally_derivable()` — an EXPLICIT op
-            missing valid identifier `shape_out` / `declared_forms` or
-            repeating an output label within a single input operand;
-          * `dim_map_exceeds_templates` is True — structurally valid templates
-            or a kind are declared, yet the op's axis correspondence or extent
-            arithmetic goes beyond what they can state.
-        """
-        if not self._templates_structurally_derivable():
-            return False
-        return not self.dim_map_exceeds_templates
+        declared templates (`axis_propagation.dim_map` / `signature_for`)."""
+        return self.shape.has_derivable_dim_map()
 
     def _templates_structurally_derivable(self) -> bool:
-        """Whether this op's declaration satisfies the structural preconditions
-        for `axis_propagation.dim_map` to derive a DimMap without `_EXPLICIT_DM`.
-
-        Every non-EXPLICIT `ShapeKind` has a kind-dispatch path in `dim_map`,
-        so it is structurally derivable regardless of templates. An EXPLICIT op
-        has no kind-dispatch fallback and relies solely on
-        `_signature_from_template`, so it is structurally derivable iff:
-          1. `shape_out` is non-empty and every label satisfies `isidentifier()`;
-          2. at least one form in `declared_forms` has every operand non-empty
-             and every label satisfying `isidentifier()`;
-          3. no valid form repeats any `shape_out` label within a single input
-             operand (which would conflate distinct roles — e.g. `hc_mix`'s
-             preserved vs. contracted `n_hidden_copies` — in
-             `IndexSignature.positions`).
-        """
-        if self.shape_kind is not ShapeKind.EXPLICIT:
-            return True
-        if not self.shape_out:
-            return False
-        out_labels = tuple(str(x) for x in self.shape_out)
-        if any(not lbl.isidentifier() for lbl in out_labels):
-            return False
-        valid_forms = [
-            form for form in self.declared_forms
-            if form and all(
-                operand and all(str(lbl).isidentifier() for lbl in operand)
-                for operand in form
-            )
-        ]
-        if not valid_forms:
-            return False
-        out_set = frozenset(out_labels)
-        for form in valid_forms:
-            for operand in form:
-                seen: set = set()
-                for x in operand:
-                    lbl = str(x)
-                    if lbl in out_set:
-                        if lbl in seen:
-                            return False
-                        seen.add(lbl)
-        return True
+        """Delegate to `ShapeContract.templates_structurally_derivable()`."""
+        return self.shape.templates_structurally_derivable()
 
     def price_lambdas(self) -> Tuple[Callable[[Dict[str, Any]], Any], ...]:
         """Every lambda this op prices itself with — the ones it declares,
@@ -1814,115 +1223,71 @@ class OpSpec:
                 return True
         return False
 
-
     def is_tensor_source(self) -> bool:
         """A zero-input op that stores a tensor: `is_identity_source` plus
         the precomputed buffers. What arrives from one is a stored tensor,
         never a token-domain activation — which is the question the
         dispatch-zone check asks."""
-        return self.arity() == 0 and self.has_weight()
+        return self.storage.is_tensor_source(self.shape.arity())
 
     def bias_decl(self) -> Optional["TensorDecl"]:
         """The op's `.bias` tensor declaration, if it stores one: gated on
         a per-node dim when `when` is set (`linear`), unconditional otherwise
         (`layernorm`). One fact, read by both paths that ask whether a bias
         is on disk; the name list they used to consult is gone."""
-        for decl in self.tensors:
-            if decl.suffix == ".bias":
-                return decl
-        return None
+        return self.storage.bias_decl()
 
     def is_identity_source(self) -> bool:
-        """Whether its output IS the tensor it stores, so it moves nothing.
-
-        `parameter_tensor` and `parameter_vector` answer yes, and the three
-        clauses are why rather than a list of their names. Zero inputs:
-        there is no index to gather with, so nothing is selected out of the
-        tensor — which is what excludes `embedding`, whose table is stored
-        but whose output is a slice it really does move. Owns a weight:
-        `stack_init` reads its input but owns nothing on disk. Not a buffer:
-        `rotary_inv_freq_buffer` is precomputed rather than learned, and
-        whether its read is a weight read is a separate question from this
-        one.
-
-        Two consumers ask it, and they ask the same thing. `eval.traffic`
-        bills the read to whoever consumes such a node rather than to the
-        node itself; `layout` does not take an arriving EDGE STATE from
-        one, because what arrives on that edge is a weight and a weight's
-        placement is not the activation's.
-        """
-        return (self.arity() == 0 and self.has_weight()
-                and not self.is_buffer)
+        """Whether its output IS the tensor it stores, so it moves nothing."""
+        return self.storage.is_identity_source(self.shape.arity())
 
     def is_bare_parameter(self) -> bool:
         """Whether its weight is a naked `nn.Parameter` rather than an
-        `nn.Module`'s `.weight`, so its checkpoint name carries no suffix.
-
-        `linear_param` answers yes and was missing from the hand-kept list
-        that this replaced — DSv4's `Gate` holds exactly such a parameter.
-        """
-        return self.has_weight() and self.weight_tensor_suffix == ""
+        `nn.Module`'s `.weight`, so its checkpoint name carries no suffix."""
+        return self.storage.is_bare_parameter()
 
     @property
     def operand_shapes(self) -> Tuple[Tuple[Any, ...], ...]:
-        """Each operand's declared axis labels, in call order.
-
-        `shape_in` encodes one input as a flat tuple of axis names and two or
-        more as a tuple of those, so asking what any one operand's labels are
-        requires knowing the encoding. Decoded by `decoded_operands`, once: a
-        law reading a declaration to find an axis it must place — the
-        recurrent family's — asks this and never meets the encoding. Empty
-        for an op that declares no template (a view, taking whatever
-        arrives). This is the op's PRIMARY form; `declared_forms` is every
-        form it accepts, this one first.
-        """
-        return decoded_operands(self.shape_in)
+        """Each operand's declared axis labels, in call order."""
+        return self.shape.operand_shapes
 
     @property
     def declared_forms(self) -> Tuple[Tuple[Tuple[Any, ...], ...], ...]:
-        """Every form of operands this op accepts, its primary form first.
-
-        An op applied at more than one rank declares the further forms in
-        `alt_shape_in`, each in `shape_in`'s own encoding, and the optional
-        third operand of a score lives only there. So "what may arrive at
-        this op" is the primary form AND those — which four readers each
-        used to spell out for themselves, concatenating the two fields and
-        decoding the encoding again on the way (`signature_for`, the rank
-        gate, `eval.program._port_takes`, `schema.spec._op_port_signatures`).
-        Asked here, that is one list in one shape, and a reader that chooses
-        among the forms — `signature_for`, the one answer to "which form
-        describes this node" — never meets either the concatenation or the
-        encoding.
-
-        Both declaration kinds answer it (`CustomOpSpec.declared_forms` is
-        its `signature:`, the one form a YAML op has), so the chooser asks
-        one attribute whichever kind it was handed. An op that declares no
-        form at all answers empty: `transpose`'s mapping is its call site's
-        `axes` and there is no template to restate.
-        """
-        return tuple(
-            form for form in (self.operand_shapes,
-                              *(decoded_operands(alt)
-                                for alt in (self.alt_shape_in or ())))
-            if form)
+        """Every form of operands this op accepts, its primary form first."""
+        return self.shape.declared_forms
 
     def arity(self) -> int:
-        """How many inputs it reads.
+        """How many inputs it reads."""
+        return self.shape.arity()
 
-        An empty `shape_in` is two different declarations: `shape_kind:
-        SOURCE` says nothing arrives — a parameter, a buffer, a state the op
-        produces from itself — while a view or permute op leaves it empty
-        because its one input's shape is whatever arrives.
-        """
-        operands = self.operand_shapes
-        if operands:
-            return len(operands)
-        return 0 if self.shape_kind is ShapeKind.SOURCE else 1
+
+def _build_opspec_schema() -> Tuple[
+    Dict[str, type],
+    Dict[str, str],
+    Dict[str, dataclasses.Field[Any]],
+]:
+    """Derive `OpSpec`'s composed sub-contract dispatch map from its fields."""
+    contract_types: Dict[str, type] = {
+        "edge": EdgeContract,
+        "shape": ShapeContract,
+        "storage": StorageContract,
+        "layout": LayoutContract,
+        "cache": CacheContract,
+    }
+    field_owners: Dict[str, str] = {}
+    for cname, ctype in contract_types.items():
+        for decl in dataclasses.fields(ctype):
+            field_owners[decl.name] = cname
+    direct_fields = {decl.name: decl for decl in dataclasses.fields(OpSpec)}
+    return contract_types, field_owners, direct_fields
+
+
+_opspec_schema = _build_opspec_schema()
 
 
 def _price_lambda_fields() -> Tuple[str, ...]:
-    """The `OpSpec` fields holding a lambda the engine calls with a node's
-    dim frame to price the op, read off the field ANNOTATIONS.
+    """The `OpSpec` (and sub-contract) fields holding a lambda the engine calls
+    with a node's dim frame to price the op, read off the field ANNOTATIONS.
 
     The annotation is already the declaration: a field typed
     `Callable[[Dict[str, Any]], Expr]` takes a dim frame and returns a
@@ -1934,8 +1299,13 @@ def _price_lambda_fields() -> Tuple[str, ...]:
     Matched on the type, never on the name: a `*_fn` convention would sweep
     in `input_contract`, which takes shapes and answers a sentence."""
     want = "Callable[[Dict[str,Any]],Expr]"
-    out = [decl.name for decl in dataclasses.fields(OpSpec)
-           if "".join(str(decl.type).split()) in (want, f"Optional[{want}]")]
+    contract_types = _opspec_schema[0]
+    out: List[str] = [
+        decl.name
+        for owner in (OpSpec, *contract_types.values())
+        for decl in dataclasses.fields(owner)
+        if "".join(str(decl.type).split()) in (want, f"Optional[{want}]")
+    ]
     if "flops_fn" not in out:
         # The annotations are the only route to this roster; a spelling
         # change that empties it would make every price-reading law answer

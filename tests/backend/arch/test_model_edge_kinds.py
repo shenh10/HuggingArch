@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import sys
-import dataclasses
 from pathlib import Path
 
 import pytest
@@ -120,25 +119,21 @@ def test_a_block_graph_refuses_a_preserving_view_into_the_wrong_slot():
 def test_a_preserving_view_must_declare_its_preserving_source():
     """A view cannot guess a carrier from its operand layout; the source it
     follows is a declaration, not something usage or role inference selects."""
-    import dataclasses
-
     with pytest.raises(ValueError, match="exactly one declared preserving_sources"):
-        dataclasses.replace(OP_REGISTRY["pad_rows"], preserving_sources=())
+        OP_REGISTRY["pad_rows"].replace(preserving_sources=())
 
 
 def test_a_preserving_view_selects_its_value_operand_by_declaration():
     """Operand 0 is not a license to guess. A view whose first operand is
     shape metadata follows the second only because it says so."""
-    import dataclasses
-
-    selected = dataclasses.replace(
-        OP_REGISTRY["unpad"], input_usages=("shape", "value"),
+    selected = OP_REGISTRY["unpad"].replace(
+        input_usages=("shape", "value"),
         preserving_sources=(1,))
     assert preserved_input_position(selected) == 1
 
     with pytest.raises(ValueError, match="exactly one declared preserving_sources"):
-        dataclasses.replace(
-            OP_REGISTRY["unpad"], input_usages=("value", "value"),
+        OP_REGISTRY["unpad"].replace(
+            input_usages=("value", "value"),
             preserving_sources=())
 
 
@@ -147,11 +142,10 @@ def test_a_preserving_source_must_name_a_value_operand_once():
     an edge through a selection or an accidental duplicate source."""
     gather = OP_REGISTRY["gather"]
     with pytest.raises(ValueError, match="is a selection"):
-        dataclasses.replace(gather, preserving_sources=(1,))
+        gather.replace(preserving_sources=(1,))
 
     with pytest.raises(ValueError, match=r"names position\(s\).*twice"):
-        dataclasses.replace(
-            OP_REGISTRY["identity"], preserving_sources=(0, 0))
+        OP_REGISTRY["identity"].replace(preserving_sources=(0, 0))
 
 
 def test_a_gather_declares_its_selection_role():
@@ -161,15 +155,14 @@ def test_a_gather_declares_its_selection_role():
     assert gather.input_roles == (None, "select")
     assert preserved_input_position(gather) == 0
 
-    import dataclasses
-    fallback = dataclasses.replace(
-        gather, input_kinds=("activation", "activation"),
+    fallback = gather.replace(
+        input_kinds=("activation", "activation"),
         input_roles=(None, None))
     assert preserved_input_position(fallback) == 0
 
     with pytest.raises(ValueError, match="gather_source 0 disagrees"):
-        dataclasses.replace(
-            gather, input_kinds=("activation", "activation"),
+        gather.replace(
+            input_kinds=("activation", "activation"),
             input_roles=(None, None), preserving_sources=(1,))
 
 
@@ -188,11 +181,11 @@ def test_a_gather_source_must_name_a_value_operand(kwargs, match):
     source is the tensor whose rows are gathered, never the metadata or the
     selection that chooses them."""
     gather = OP_REGISTRY["gather"]
-    source = dataclasses.replace(
-        gather, preserves_input_kind=False, preserving_sources=(),
+    source = gather.replace(
+        preserves_input_kind=False, preserving_sources=(),
         output_kind="activation")
     with pytest.raises(ValueError, match=match):
-        dataclasses.replace(source, **kwargs)
+        source.replace(**kwargs)
 
 
 def test_only_a_declared_source_accepts_live_or_cache_rows():
@@ -202,7 +195,7 @@ def test_only_a_declared_source_accepts_live_or_cache_rows():
     assert edge_kinds_compatible(score, 1, "cache", "activation") is True
     assert edge_kinds_compatible(score, 0, "cache", "activation") is False
 
-    unlabelled = dataclasses.replace(score, preserving_sources=())
+    unlabelled = score.replace(preserving_sources=())
     assert edge_kinds_compatible(unlabelled, 1, "cache", "activation") is False
 
     # A KV feature row is the one marker that legitimately mixes a live
@@ -211,7 +204,7 @@ def test_only_a_declared_source_accepts_live_or_cache_rows():
     marker = OP_REGISTRY["kv_feature_concat"]
     assert edge_kinds_compatible(marker, 0, "activation", "cache") is True
     assert edge_kinds_compatible(marker, 1, "activation", "cache") is True
-    unlabelled_marker = dataclasses.replace(marker, preserving_sources=())
+    unlabelled_marker = marker.replace(preserving_sources=())
     assert edge_kinds_compatible(unlabelled_marker, 0, "activation", "cache") is False
 
 
@@ -239,8 +232,8 @@ def test_declaration_output_kind_has_one_owner():
         split, lambda _position: None, port="post") == "activation"
 
     selected: list[int] = []
-    view = dataclasses.replace(
-        OP_REGISTRY["unpad"], input_usages=("shape", "value"),
+    view = OP_REGISTRY["unpad"].replace(
+        input_usages=("shape", "value"),
         preserving_sources=(1,))
     assert resolve_declared_output_kind(
         view,
@@ -261,8 +254,6 @@ def test_spec_ir_kind_follows_the_selected_secondary_port():
     """A preserving view follows the operand its declaration selects, and a
     secondary port is part of that operand's identity — not silently replaced
     by the producer's primary output."""
-    import dataclasses
-
     shape_source = SpecIRNode(
         name="rows", op="parameter_vector", is_component=False,
         declaration=OP_REGISTRY["parameter_vector"])
@@ -273,8 +264,8 @@ def test_spec_ir_kind_follows_the_selected_secondary_port():
         name="box", op="box", is_component=True, children=[token_child],
         secondary_outputs=(("post", "ids"),),
         secondary_output_kinds=(("post", "tokens"),))
-    view_declaration = dataclasses.replace(
-        OP_REGISTRY["unpad"], input_usages=("shape", "value"),
+    view_declaration = OP_REGISTRY["unpad"].replace(
+        input_usages=("shape", "value"),
         preserving_sources=(1,))
     view = SpecIRNode(
         name="view", op="unpad", is_component=False,
@@ -337,11 +328,9 @@ def test_block_graph_secondary_output_kinds_are_validated():
 def test_op_spec_secondary_output_kinds_are_validated():
     split = OP_REGISTRY["hc_split_sinkhorn"]
     with pytest.raises(ValueError, match="do not match"):
-        dataclasses.replace(
-            split, secondary_output_kinds={"other": "activation"})
+        split.replace(secondary_output_kinds={"other": "activation"})
     with pytest.raises(ValueError, match="unknown kind"):
-        dataclasses.replace(
-            split,
+        split.replace(
             secondary_output_kinds={"post": "sparkle", "comb": "activation"})
 
 
@@ -707,8 +696,6 @@ def test_a_primitive_template_wrapper_keeps_its_operand_kind(monkeypatch):
     unstated instead of freezing activation."""
     from backend.arch.block_synthesis import _BlockSynthesis
 
-    from dataclasses import replace
-
     synth = _BlockSynthesis({}, {}, {}, {})
     embedding = synth.synthesize("embedding", {})
     embedding_graph = synth.synthesized[embedding]
@@ -720,7 +707,7 @@ def test_a_primitive_template_wrapper_keeps_its_operand_kind(monkeypatch):
     # caller's edge kind, not a stated activation.
     assert synth.synthesized[view_merge].input_kinds is None
 
-    preserving = replace(OP_REGISTRY["identity"], input_kinds=("activation",))
+    preserving = OP_REGISTRY["identity"].replace(input_kinds=("activation",))
     monkeypatch.setitem(OP_REGISTRY, "identity", preserving)
     identity = synth.synthesize("identity", {})
     identity_graph = synth.synthesized[identity]

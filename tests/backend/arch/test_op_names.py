@@ -483,8 +483,6 @@ class TestDeclaredOpNames(unittest.TestCase):
         wrapping `linear`, `add`, `embedding`, `permute`, `transpose`, or a
         single-representative degraded copy of a multi-input op with
         `dim_map_exceeds_templates=True` must ALL be rejected by the gate."""
-        from dataclasses import replace
-
         from backend.arch.axis_propagation import DimSource, _derive_dim_map
         from backend.arch.ops import OP_REGISTRY
 
@@ -513,7 +511,7 @@ class TestDeclaredOpNames(unittest.TestCase):
             return _fn
 
         for op_name in ("linear", "add", "embedding", "permute", "transpose"):
-            mutated = replace(OP_REGISTRY[op_name], dim_map_exceeds_templates=True)
+            mutated = OP_REGISTRY[op_name].replace(dim_map_exceeds_templates=True)
             ok, detail = self._probe_exceeds_derivation(
                 mutated, _real_derived_hand(mutated),
             )
@@ -524,7 +522,7 @@ class TestDeclaredOpNames(unittest.TestCase):
             self.assertIn("dim_map_exceeds_templates", detail)
 
         for op_name in ("attention_score", "swa_attention_apply", "unpad"):
-            mutated = replace(OP_REGISTRY[op_name], dim_map_exceeds_templates=True)
+            mutated = OP_REGISTRY[op_name].replace(dim_map_exceeds_templates=True)
             ok, detail = self._probe_exceeds_derivation(
                 mutated, _single_rep_degraded_hand(mutated),
             )
@@ -536,7 +534,7 @@ class TestDeclaredOpNames(unittest.TestCase):
 
         # Also reject a non-first single-representative copy (e.g. old
         # `_dm_copy_input(2)` on `gated_delta_rule`) and a wrong-length map.
-        gdr = replace(OP_REGISTRY["gated_delta_rule"], dim_map_exceeds_templates=True)
+        gdr = OP_REGISTRY["gated_delta_rule"].replace(dim_map_exceeds_templates=True)
         ok_gdr, _ = self._probe_exceeds_derivation(
             gdr,
             lambda node, r_in0, ro: [DimSource("from", ((2, j),)) for j in range(ro)],
@@ -546,7 +544,7 @@ class TestDeclaredOpNames(unittest.TestCase):
             "falsification gate failed to reject single-input copy of gated_delta_rule",
         )
 
-        bad_len = replace(OP_REGISTRY["embedding"], dim_map_exceeds_templates=True)
+        bad_len = OP_REGISTRY["embedding"].replace(dim_map_exceeds_templates=True)
         ok_len, detail_len = self._probe_exceeds_derivation(
             bad_len,
             lambda node, r_in0, ro: [DimSource("new")] * (ro + 1),

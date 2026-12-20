@@ -345,14 +345,21 @@ def _moves_with_the_mask(spec) -> bool:
     count of the four `swa_*` ops while `reads_mask` asked `flops_fn`, and
     every check gated on it skipped them.
     """
+    import dataclasses
     from backend.arch.ops_base import _CANONICAL_DIMS
+
+    def iter_callables(obj, prefix: str = ""):
+        for name, value in sorted(vars(obj).items()):
+            key = f"{prefix}{name}"
+            if callable(value):
+                yield key, value
+            elif dataclasses.is_dataclass(value) and not isinstance(value, type):
+                yield from iter_callables(value, prefix=f"{key}.")
 
     def answers(causal: int):
         frame = {**_CANONICAL_DIMS, "is_causal": causal}
         out = []
-        for name, value in sorted(vars(spec).items()):
-            if not callable(value):
-                continue
+        for name, value in iter_callables(spec):
             try:
                 out.append((name, repr(value(frame))))
             except Exception as e:  # a lambda this frame cannot satisfy

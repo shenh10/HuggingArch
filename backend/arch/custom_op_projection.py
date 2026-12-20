@@ -7,10 +7,16 @@ primitive declaration already carries. Declaration rules are owned by
 """
 from __future__ import annotations
 
+import dataclasses
 from typing import Any, Mapping, Optional
 
 from backend.arch.eval import dim as _dim
 
+from .op_contract import (
+    LayoutContract,
+    ShapeContract,
+    StorageContract,
+)
 from .ops_base import OpSpec
 
 
@@ -116,23 +122,22 @@ def build_custom_op_spec(name: str, cop) -> Any:
         name=name,
         flops_fn=_expr_fn(cop.flops, zero=True),
         params_fn=_expr_fn(cop.params, zero=True),
-        shape_in=shape_in,
-        shape_kind=cop.shape_kind,
-        out_key=cop.out_key,
-        axis_locked=cop.axis_locked,
+        edge=dataclasses.replace(cop.edge, secondary_outputs=sec),
+        shape=ShapeContract(
+            shape_in=shape_in,
+            shape_kind=cop.shape_kind,
+            out_key=cop.out_key,
+            axis_locked=cop.axis_locked,
+            input_rank_is_exact=cop.input_rank_is_exact,
+        ),
+        storage=StorageContract(
+            weight_shape=tuple(cop.weight_shape or ()),
+            weight_tensor_suffix=cop.weight_tensor_suffix,
+        ),
+        layout=LayoutContract(
+            carries_recurrent_state=cop.carries_recurrent_state,
+            couples_on=tuple(cop.couples_on),
+        ),
         formula=cop.formula,
         description=cop.description,
-        weight_shape=tuple(cop.weight_shape or ()),
-        weight_tensor_suffix=cop.weight_tensor_suffix,
-        secondary_outputs=sec,
-        secondary_output_kinds=dict(cop.secondary_output_kinds or {}),
-        carries_recurrent_state=cop.carries_recurrent_state,
-        couples_on=tuple(cop.couples_on),
-        input_roles=tuple(cop.input_roles or ()),
-        input_usages=tuple(cop.input_usages or ()),
-        input_kinds=tuple(cop.input_kinds or ()),
-        preserving_sources=tuple(cop.preserving_sources or ()),
-        output_kind=cop.output_kind,
-        preserves_input_kind=cop.preserves_input_kind,
-        input_rank_is_exact=cop.input_rank_is_exact,
     )

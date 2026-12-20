@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import sys
 import unittest
-import dataclasses
 from pathlib import Path
 
 
@@ -91,11 +90,10 @@ class TestNewPrimitivesRegistered(unittest.TestCase):
     def test_op_spec_secondary_output_kinds_must_match_ports(self):
         op = OP_REGISTRY["hc_split_sinkhorn"]
         with self.assertRaisesRegex(ValueError, "do not match"):
-            dataclasses.replace(op, secondary_output_kinds={"post": "activation"})
+            op.replace(secondary_output_kinds={"post": "activation"})
 
         with self.assertRaisesRegex(ValueError, "unknown kind"):
-            dataclasses.replace(
-                op,
+            op.replace(
                 secondary_output_kinds={
                     "post": "sparkle", "comb": "activation"})
 

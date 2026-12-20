@@ -18,6 +18,7 @@ from backend.arch.op_contract import (
 )
 from backend.arch.op_contract import (
     AxisUseDecl as AxisUseDecl,
+    EdgeContract as EdgeContract,
     declaration_contract_gap,
     frozen_mapping,
     declared_input_kind,
@@ -237,6 +238,32 @@ class CustomOpSpec(BaseModel):
     # (`extra="forbid"` rejects the keys) and they never enter `model_dump`
     # (keeping the calibration spec-hash stable). Each mirrors what OpRef's own
     # `if self._custom:` methods already returned.
+    @property
+    def edge(self) -> EdgeContract:
+        """The shared edge-contract view of this custom op's edge fields.
+
+        Exposed as a read-only `@property` (not a Pydantic field) so the YAML
+        authoring schema and `model_dump()` stay unchanged while `op_contract`
+        reads both primitive `OpSpec` and `CustomOpSpec` through one explicit
+        value object instead of `getattr(...)`.
+        """
+        return EdgeContract(
+            input_kinds=(
+                () if self.input_kinds is None else tuple(self.input_kinds)),
+            input_usages=(
+                () if self.input_usages is None else tuple(self.input_usages)),
+            input_roles=(
+                () if self.input_roles is None else tuple(self.input_roles)),
+            preserving_sources=(
+                () if self.preserving_sources is None
+                else self.preserving_sources),
+            output_kind=self.output_kind,
+            preserves_input_kind=self.preserves_input_kind,
+            secondary_outputs=self.secondary_outputs,
+            secondary_output_kinds=self.secondary_output_kinds,
+            gather_source=None,
+        )
+
     @property
     def is_view_op(self) -> bool:
         return False  # a custom op is never a view op (op_ref documents this)

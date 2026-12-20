@@ -11,7 +11,8 @@ from backend.arch.axis_propagation import call_site_dims_error
 from backend.arch.law_text import literal_int
 from backend.arch.op_names import may_only_cover, op_names
 from backend.arch.ops_base import (
-    DISPATCH_OP, EDGE_KIND_VOCABULARY, declared_secondary_output_kind,
+    DISPATCH_OP, EDGE_KIND_VOCABULARY, EdgeContract,
+    declared_secondary_output_kind,
     edge_kinds_compatible, is_preserving_view_source,
     resolve_declared_output_kind,
     secondary_output_kinds_declaration_gap,
@@ -983,6 +984,21 @@ class BlockGraph(BaseModel):
                     seen.add(id(callee))
                     pending.append(callee)
         return False
+
+    @property
+    def edge(self) -> EdgeContract:
+        """The edge-contract view of this block/component boundary.
+
+        Exposed as a read-only `@property` (not a Pydantic field) so the YAML
+        schema and `model_dump()` stay unchanged while `op_contract` reads
+        `OpSpec`, `CustomOpSpec`, and `BlockGraph` through one explicit value
+        object instead of `getattr(...)`.
+        """
+        return EdgeContract(
+            input_kinds=tuple(self.input_kinds or ()),
+            secondary_outputs=self.secondary_outputs,
+            secondary_output_kinds=self.secondary_output_kinds,
+        )
 
     def input_kind(self, position: int) -> Optional[str]:
         """The edge kind formal `position` receives, or None unstated."""

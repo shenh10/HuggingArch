@@ -3,13 +3,13 @@ from __future__ import annotations
 
 import sys
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.arch.op_contract import EdgeContract
 from backend.arch.ops import OP_REGISTRY
 from backend.arch.spec_tree.nodes import InputRef, SpecIRNode
 
@@ -50,7 +50,7 @@ def test_an_ir_secondary_port_without_a_kind_is_unstated():
         name="split",
         op="property_split",
         is_component=False,
-        declaration=SimpleNamespace(secondary_outputs={"post": ("B", "S")}),
+        declaration=EdgeContract(secondary_outputs={"post": ("B", "S")}),
         secondary_outputs=(("post", "child"),),
     )
 

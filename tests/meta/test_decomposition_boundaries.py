@@ -45,16 +45,7 @@ EXPECTED_PROTOCOLS = set(['backend/arch/eval/activation_surface.py:ActivationPro
  'backend/arch/shape_node.py:ShapeNode',
  'backend/arch/shape_node.py:ShapeRef'])
 
-EXPECTED_STRUCTURAL_ACCESS = {'getattr:alt_shape_in': 1,
- 'getattr:gather_source': 2,
- 'getattr:input_kinds': 2,
- 'getattr:input_roles': 2,
- 'getattr:input_usages': 2,
- 'getattr:output_kind': 5,
- 'getattr:preserves_input_kind': 6,
- 'getattr:preserving_sources': 3,
- 'getattr:secondary_output_kinds': 2,
- 'getattr:secondary_outputs': 2}
+EXPECTED_STRUCTURAL_ACCESS: dict[str, int] = {}
 
 
 def _relative(path: Path, root: Path) -> str:
