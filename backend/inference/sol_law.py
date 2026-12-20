@@ -49,9 +49,9 @@ from backend.measure.measure_matrix import (MeasureMatrix, stored_context,
                                            stored_key)
 from .row_roofline import (FloorForm, FloorTerm, StepSum, candidate_symbols,
                            floor_of, law_symbol)
-from .overlap import (OverlapStage, overlap_features,
-                        is_cp_ulysses_comm, overlap_time,
-                        row_stage)
+from .overlap import (OverlapPolicy, OverlapStage,
+                        is_cp_ulysses_comm, row_stage)
+from .pricing_policy import PricingPolicy, RooflineFloors
 from .sol_data import walkRecordSchema as servingLawSchema
 from .calibration_overlay import point_keys
 from .speculative_draft import SpeculativeDraft
@@ -1533,6 +1533,38 @@ def _capacityRecord(record: Mapping[str, Any],
         cards["capacity"], cards.get("draft_capacity"), countDraft)}}
 
 
+def _resolveServingPricing(
+    pricing: Optional[PricingPolicy],
+    *,
+    comm_latency_us: Optional[float],
+    launch_floor_us: Optional[float],
+    overlapMode: Optional[str],
+    overlapFeatures: Any,
+) -> PricingPolicy:
+    has_flat = (
+        comm_latency_us is not None
+        or launch_floor_us is not None
+        or overlapMode is not None
+        or overlapFeatures is not None
+    )
+    if pricing is not None:
+        if has_flat:
+            raise TypeError(
+                "pass pricing=PricingPolicy(...) or flat floor/overlap "
+                "arguments, not both")
+        return pricing
+    if comm_latency_us is None or launch_floor_us is None:
+        raise TypeError(
+            "pass pricing=PricingPolicy(...) or both comm_latency_us and "
+            "launch_floor_us")
+    return PricingPolicy.of(
+        comm_latency_us=comm_latency_us,
+        launch_floor_us=launch_floor_us,
+        overlap_mode="none" if overlapMode is None else overlapMode,
+        overlap_features=overlapFeatures,
+    )
+
+
 def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                      cardValues: Mapping[str, float],
                      floorCard: "FloorCard",
@@ -1546,8 +1578,8 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                                                dict[str, float],
                                                dict[str, float]]],
                      floorForms: bool = False,
-                     overlapMode: str = "none",
-                     overlapFeatures: Any = None) -> dict:
+                     overlap: Optional[OverlapPolicy] = None) -> dict:
+    overlap_policy = OverlapPolicy.default() if overlap is None else overlap
     # The `max` sentinel resolves through the rung like every other max
     # shape (`max_batch_rung`): the point the panels draw is the rung,
     # the exact ceiling stays a capacity fact.
@@ -1611,12 +1643,11 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
             serial, stageTimes, stageCommTimes, cpCommTimes = prefillTimes[key]
             routed = (stageTimes.get("routed_dispatch", 0.0)
                       + stageTimes.get("routed_combine", 0.0))
-            overlap = overlap_time(
-                serial, routed, overlapMode, stages=stageTimes,
+            overlap_result = overlap_policy.apply(
+                serial, routed, stages=stageTimes,
                 stage_comm=stageCommTimes,
-                cp_comm=cpCommTimes.get(OverlapStage.ATTENTION.value, 0.0),
-                features=overlap_features(overlapFeatures))
-            t = overlap["t_sol_s"]
+                cp_comm=cpCommTimes.get(OverlapStage.ATTENTION.value, 0.0))
+            t = overlap_result["t_sol_s"]
         else:
             # The decode step is its floor form at the request's floors:
             # one road to the time, whichever floors a reader substitutes.
@@ -1651,17 +1682,16 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                 *floorCard.floors_s, record["phases"][name].get(
                     "cpCommTerms", {}).get(
                         OverlapStage.ATTENTION.value, ()))
-            overlap = overlap_time(
-                serial, routed, overlapMode, combine=combine,
+            overlap_result = overlap_policy.apply(
+                serial, routed, combine=combine,
                 stages=stageTimes, stage_comm=stageCommTimes,
-                cp_comm=cpCommTime,
-                features=overlap_features(overlapFeatures))
-            t = overlap["t_sol_s"]
+                cp_comm=cpCommTime)
+            t = overlap_result["t_sol_s"]
         phases[name] = servingLawPhaseView(
             record, name, batch=batch, time=t, context=context,
             outputTokens=outputTokens, prefixCached=int(prefixCached),
             speculation=speculation,
-            groups=groups, num_gpus=num_gpus, overlap=overlap)
+            groups=groups, num_gpus=num_gpus, overlap=overlap_result)
         if name == "decode" and floorForms:
             phases[name]["floors"] = form.to_json()
             phases[name]["routedFloors"] = routedForm.to_json()
@@ -1699,8 +1729,10 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
                     draftTokens: int | None = None,
                     countDraft: bool = False,
                     acceptanceRate: float = 1.0,
-                    comm_latency_us: float, launch_floor_us: float,
-                    overlapMode: str = "none",
+                    pricing: Optional[PricingPolicy] = None,
+                    comm_latency_us: Optional[float] = None,
+                    launch_floor_us: Optional[float] = None,
+                    overlapMode: Optional[str] = None,
                     overlapFeatures: Any = None) -> dict:
     """One served point on `card`, derived from the law and the card's
     capacity facts. `card` must walk as the record's walk card does
@@ -1709,6 +1741,13 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
     target's verify alone. `verifyWidth` and `draftTokens` resolve to a single
     `Speculation` (omitting either derives it from the other; passing
     contradictory values raises `ValueError`)."""
+    policy = _resolveServingPricing(
+        pricing,
+        comm_latency_us=comm_latency_us,
+        launch_floor_us=launch_floor_us,
+        overlapMode=overlapMode,
+        overlapFeatures=overlapFeatures,
+    )
     speculation = _resolveSpeculation(
         verifyWidth=verifyWidth, draftTokens=draftTokens,
         acceptanceRate=acceptanceRate, countDraft=countDraft)
@@ -1716,18 +1755,13 @@ def servingLawPoint(record: Mapping[str, Any], *, card: Card,
         _capacityRecord(record, speculation.count_draft), card, context)
     return _servingLawPoint(
         record, facts=facts,
-        cardValues=cardBinding(
-            record, card, comm_latency_us=comm_latency_us,
-            launch_floor_us=launch_floor_us),
-        floorCard=FloorCard.of(
-            record, card, comm_latency_us=comm_latency_us,
-            launch_floor_us=launch_floor_us),
+        cardValues=cardBinding(record, card, floors=policy.floors),
+        floorCard=FloorCard.of(record, card, floors=policy.floors),
         graphs={name: LawGraph.from_json(record["phases"][name]["law"])
                 for name in ("prefill", "decode")},
         context=context, outputTokens=outputTokens, decodeBatch=decodeBatch,
         prefillBatch=prefillBatch, prefixCached=prefixCached,
-        speculation=speculation, prefillTimes={}, overlapMode=overlapMode,
-        overlapFeatures=overlapFeatures)
+        speculation=speculation, prefillTimes={}, overlap=policy.overlap)
 
 
 def servingLawCapacityFacts(record: Mapping[str, Any], *, card: Card,
@@ -1752,10 +1786,12 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                      draftTokens: int | Sequence[int] | None = None,
                      countDraft: bool = False,
                      acceptanceRate: float = 1.0,
-                     comm_latency_us: float, launch_floor_us: float,
+                     pricing: Optional[PricingPolicy] = None,
+                     comm_latency_us: Optional[float] = None,
+                     launch_floor_us: Optional[float] = None,
                      servedOnly: bool = False,
                      floorForms: bool = False,
-                     overlapMode: str = "none",
+                     overlapMode: Optional[str] = None,
                      overlapFeatures: Any = None
                      ) -> list[list[dict | None]]:
     """A context-by-batch projection of one serving-law record.
@@ -1772,11 +1808,15 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
     decode phase also publishes its step as a function of the two floors
     (`floors`, `FloorForm.to_json`), the form its `t_sol_s` is read off.
     """
-    cardValues = cardBinding(
-        record, card, comm_latency_us=comm_latency_us,
-        launch_floor_us=launch_floor_us)
-    floorCard = FloorCard.of(record, card, comm_latency_us=comm_latency_us,
-                             launch_floor_us=launch_floor_us)
+    policy = _resolveServingPricing(
+        pricing,
+        comm_latency_us=comm_latency_us,
+        launch_floor_us=launch_floor_us,
+        overlapMode=overlapMode,
+        overlapFeatures=overlapFeatures,
+    )
+    cardValues = cardBinding(record, card, floors=policy.floors)
+    floorCard = FloorCard.of(record, card, floors=policy.floors)
     if (not isinstance(prefillBatches, int)
             and len(prefillBatches) != len(decodeBatches)):
         raise ValueError("prefillBatches must name one batch per decode batch")
@@ -1869,8 +1909,7 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                     prefixCached=prefixCached, speculation=spec,
                     prefillTimes=prefillTimes,
                     floorForms=floorForms,
-                    overlapMode=overlapMode,
-                    overlapFeatures=overlapFeatures,
+                    overlap=policy.overlap,
                     precomputedForm=decodeForms[(context_index, i)])
             except AnotherWalk:
                 # Not this law's point: absent here, another walk's to
@@ -1896,14 +1935,18 @@ class FloorCard:
 
     @classmethod
     def of(cls, record: Mapping[str, Any], card: Card, *,
-           comm_latency_us: float, launch_floor_us: float) -> "FloorCard":
+           floors: Optional[RooflineFloors] = None,
+           comm_latency_us: Optional[float] = None,
+           launch_floor_us: Optional[float] = None) -> "FloorCard":
+        resolved = _resolveFloors(
+            floors, comm_latency_us=comm_latency_us,
+            launch_floor_us=launch_floor_us)
         oneSecondUs = 1e6
         return cls(
-            cardBinding(record, card, comm_latency_us=0.0,
-                        launch_floor_us=0.0),
-            cardBinding(record, card, comm_latency_us=oneSecondUs,
-                        launch_floor_us=oneSecondUs),
-            (comm_latency_us * 1e-6, launch_floor_us * 1e-6))
+            cardBinding(record, card, floors=RooflineFloors.zero()),
+            cardBinding(record, card, floors=RooflineFloors(
+                comm_latency_us=oneSecondUs, launch_floor_us=oneSecondUs)),
+            resolved.as_seconds)
 
 
 def recordOn(record: Mapping[str, Any], card: Card) -> Mapping[str, Any]:
@@ -1961,8 +2004,32 @@ def _lawOn(record: Mapping[str, Any], card: Card) -> dict[str, Any]:
     return {k: v for k, v in record.items() if k != "cards"}
 
 
+def _resolveFloors(
+    floors: Optional[RooflineFloors],
+    *,
+    comm_latency_us: Optional[float],
+    launch_floor_us: Optional[float],
+) -> RooflineFloors:
+    if floors is not None:
+        if comm_latency_us is not None or launch_floor_us is not None:
+            raise TypeError(
+                "pass floors=RooflineFloors(...) or comm_latency_us/"
+                "launch_floor_us, not both")
+        return floors
+    if comm_latency_us is None or launch_floor_us is None:
+        raise TypeError(
+            "pass floors=RooflineFloors(...) or both comm_latency_us and "
+            "launch_floor_us")
+    return RooflineFloors(
+        comm_latency_us=comm_latency_us,
+        launch_floor_us=launch_floor_us,
+    )
+
+
 def cardBinding(record: Mapping[str, Any], card: Card, *,
-                comm_latency_us: float, launch_floor_us: float,
+                floors: Optional[RooflineFloors] = None,
+                comm_latency_us: Optional[float] = None,
+                launch_floor_us: Optional[float] = None,
                 dtypes: Sequence[str] = ()) -> dict[str, float]:
     """The card half of a law graph's inputs — `card`'s peaks, bandwidth and
     fabric — for a card the record is right on (`recordOn`), refused for any
@@ -1970,14 +2037,17 @@ def cardBinding(record: Mapping[str, Any], card: Card, *,
     its decisions otherwise runs other rows (another kernel, another
     activation format). Its symbols would bind and the number would look
     right."""
+    resolved = _resolveFloors(
+        floors, comm_latency_us=comm_latency_us,
+        launch_floor_us=launch_floor_us)
     recordOn(record, card)
     gpu = card.spec
-    fabric = card.fabric(comm_latency_us * 1e-6)
+    fabric = card.fabric(resolved.comm_latency_s)
     out: dict[str, float] = {
         "PEAK_BW": float(peak_hbm_bw(gpu) or math.inf),
         "COMM_S_PER_BYTE": 0.0,
         "COMM_LATENCY_S": 0.0,
-        "LAUNCH_S": launch_floor_us * 1e-6,
+        "LAUNCH_S": resolved.launch_floor_s,
     }
     wanted = set(dtypes)
     for phase in record["phases"].values():

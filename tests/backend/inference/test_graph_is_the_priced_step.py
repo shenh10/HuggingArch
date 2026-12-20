@@ -347,6 +347,8 @@ def test_the_graph_draws_the_fused_launches_the_table_prices(model_id, parallel)
 #: is listed: the measurement knobs are declared on the fields themselves
 #: (`measurement_only`, and `exclude` for the scope) and are read off that
 #: declaration below, not named here.
+from backend.inference.pricing_policy import PricingPolicy
+
 PRICES_ONLY = {
     "a budget or an accounting choice: it moves the numbers a step costs. "
     "Each reaches the KV headroom and so the batch a step is ADMITTED at, "
@@ -359,14 +361,13 @@ PRICES_ONLY = {
         "acceptance_rate",
     ),
     "a roofline floor: it sets what a launch's time is compared against, "
-    "not that the launch is there": (
-        "comm_latency_us", "launch_floor_us",
-    ),
+    "not that the launch is there (owned by RooflineFloors)":
+        PricingPolicy.floor_field_names(),
     "communication-overlap scheduling over already-built launches: changes "
     "how compute and collective times hide behind one another on the "
-    "critical path, not which launches exist or their shapes": (
-        "overlap_mode", "overlap_features",
-    ),
+    "critical path, not which launches exist or their shapes (owned by "
+    "OverlapPolicy)":
+        PricingPolicy.overlap_field_names(),
     "a deployment choice that reaches only the kernel IDENTITY a row is "
     "looked up by (`kernel_dispatches`' `when: kv_block_size`), which is a "
     "measured fact; the launches and their shapes are the same": (

@@ -12,7 +12,7 @@ from backend.measure.cache import (
     private_copy,
 )
 from backend.inference.card import Card
-from backend.inference.overlap import overlap_features, overlap_mode
+from backend.inference.pricing_policy import PricingPolicy
 from backend.inference.phases import Speculation
 from backend.inference.sol_data import (
     ServingWalkFacts,
@@ -200,6 +200,14 @@ class PublicServingLawRequest:
             prefill_batches=_PUBLIC_PREFILL_BATCHES,
         )
 
+    def pricing_policy(self) -> PricingPolicy:
+        """The step-pricing policy (floors + overlap) read off `environment`."""
+        return PricingPolicy.from_mapping(
+            self.environment,
+            default_comm_latency_us=0.0,
+            default_launch_floor_us=0.0,
+        )
+
     def projection_identity(self, *, recordDigest: str) -> ResultIdentity:
         """The identity of this request's projected rows.
 
@@ -231,14 +239,7 @@ class PublicServingLawRequest:
                 "output_tokens": int(self.environment["avg_output_tokens"]),
                 "acceptance_rate": float(
                     self.environment.get("acceptance_rate") or 1.0),
-                "comm_latency_us": float(
-                    self.environment.get("comm_latency_us") or 0.0),
-                "launch_floor_us": float(
-                    self.environment.get("launch_floor_us") or 0.0),
-                "overlap_mode": overlap_mode(
-                    self.environment.get("overlap_mode")),
-                "overlap_features": overlap_features(
-                    self.environment.get("overlap_features")),
+                **self.pricing_policy().to_identity_fields(),
             },
             scope=NONE,
             reads=False,
@@ -300,16 +301,9 @@ def projectServingLawPoints(
             countDraft=canonical.count_draft,
             acceptanceRate=float(
                 canonical.environment.get("acceptance_rate") or 1.0),
-            comm_latency_us=float(
-                canonical.environment.get("comm_latency_us") or 0.0),
-            launch_floor_us=float(
-                canonical.environment.get("launch_floor_us") or 0.0),
+            pricing=canonical.pricing_policy(),
             servedOnly=False,
-            floorForms=True,
-            overlapMode=overlap_mode(
-                canonical.environment.get("overlap_mode")),
-            overlapFeatures=overlap_features(
-                canonical.environment.get("overlap_features")))
+            floorForms=True)
 
     rows = SERVING_PROJECTION.get_or_compute(
         target.projection_identity(recordDigest=recordDigest).key, project)

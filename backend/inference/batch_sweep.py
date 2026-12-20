@@ -65,8 +65,7 @@ from .phase_formulas import (FormulaDefs, _access_bytes_formula_for_row, _flops_
 from .row_roofline import (LawBook, RowCard, RowRoofline,
                            RowTimes, StepSum, _exact_number, bare_row,
                            point_columns)
-from .overlap import (is_routed_down_gemm, overlap_features, overlap_time,
-                      stage_totals)
+from .overlap import OverlapPolicy, is_routed_down_gemm, stage_totals
 from .speculative_draft import SpeculativeDraft
 from .chunk_terms import ChunkLaunchTerm, merge_chunk_launch_terms
 
@@ -608,9 +607,9 @@ def phase_at(phase: Dict[str, Any], point_rows: List[Dict[str, Any]],
     total_op = column("t_op_s")
     by_bound = step.by_bound(lambda t: RowTimes.of_row(t.row))
     # A point's rows are re-read at its own batch and card, so its overlap
-    # correction is re-read with them: the mode is the phase's, the routed
+    # correction is re-read with them: the policy is the phase's, the routed
     # split the point's.
-    mode = (phase.get("overlap") or {}).get("mode", "none")
+    overlap_policy = OverlapPolicy.from_phase(phase)
     stage_times = ({} if pipeline is not None else
                    stage_totals(step.terms, parallel))
     stage_comm_times = ({} if pipeline is not None else
@@ -622,13 +621,11 @@ def phase_at(phase: Dict[str, Any], point_rows: List[Dict[str, Any]],
     routed_op = sum(stage_times.get(stage, 0.0)
                     for stage in ("routed_dispatch", "routed_combine"))
     combine_op = stage_times.get("routed_combine", 0.0)
-    overlap = overlap_time(
-        None if withheld else total_op, routed_op, mode,
+    overlap = overlap_policy.apply(
+        None if withheld else total_op, routed_op,
         combine=combine_op, stages=stage_times,
         stage_comm=stage_comm_times,
-        cp_comm=cp_comm_times.get("attention", 0.0),
-        features=overlap_features(
-            (phase.get("overlap") or {}).get("features")))
+        cp_comm=cp_comm_times.get("attention", 0.0))
     if pipeline is None and not withheld:
         total_op = overlap["t_sol_s"]
         if by_bound is not None:

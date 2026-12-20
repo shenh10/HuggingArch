@@ -23,6 +23,7 @@ from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
 from backend.inference.overlap import (
     OverlapFeature, OverlapMode, PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE,
 )
+from backend.inference.pricing_policy import PricingPolicy
 from backend.inference.sweep_grid import (SPEC_ACCEPTANCE_DEFAULT,
                                           SPEC_DRAFT_TOKENS, GALLERY_GPUS,
                                           GALLERY_LANDING_GPU, GALLERY_SEQ_LENS)
@@ -108,11 +109,21 @@ async def gallery_frontier(
     if speculative_draft and not draft_tokens:
         raise HTTPException(
             400, "speculative_draft counts a draft: name its draft_tokens")
-    view = FrontierView(gpu_sku, float(gpu_memory_fraction),
-                        float(comm_latency_us), float(launch_floor_us),
-                        int(draft_tokens), float(acceptance_rate),
-                        speculative_draft is not None, overlap_mode,
-                        tuple(overlap_features or PUBLIC_OVERLAP_FEATURES))
+    view = FrontierView(
+        gpu_sku,
+        float(gpu_memory_fraction),
+        pricing=PricingPolicy.of(
+            comm_latency_us=float(comm_latency_us),
+            launch_floor_us=float(launch_floor_us),
+            overlap_mode=overlap_mode,
+            overlap_features=(PUBLIC_OVERLAP_FEATURES
+                              if overlap_features is None
+                              else tuple(overlap_features)),
+        ),
+        draft_tokens=int(draft_tokens),
+        acceptance_rate=float(acceptance_rate),
+        count_draft=speculative_draft is not None,
+    )
     # The lake's answer is read per request and is part of the response's
     # identity: a response drawn under one track is never served under
     # another (`frontier_request_key`).

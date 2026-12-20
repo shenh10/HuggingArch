@@ -48,11 +48,8 @@ from .assumptions import deployment_assumptions
 from .gpu_specs import (
     get_gpu, peak_hbm_bw,
 )
-from .defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
-from .overlap import (
-    DEFAULT_OVERLAP_FEATURES, OverlapAdditiveFields,
-    OverlapPlanAdditiveFields,
-)
+from .overlap import OverlapAdditiveFields, OverlapPlanAdditiveFields
+from .pricing_policy import PricingPolicy
 from .card import Card, CardPrice
 from .framework_bindings import ServingDeployment, get_binding
 from .frontier import POINT_DIMS
@@ -357,10 +354,8 @@ class _CapacityPreparation:
     intra_bw_label_s: str
     inter_bw_label_s: str
     peak_source_s: str
-    #: The request's link latency and launch floor, in
-    #: seconds (`CapacityKnobs.comm_latency_us` / `launch_floor_us`).
-    comm_latency_s: float
-    launch_floor_s: float
+    #: The request's step-pricing policy (time floors + communication overlap).
+    pricing: PricingPolicy
     # Other invariant outputs surfaced in the response
     roles_present: List[str]
     shape_warnings: List[Dict[str, Any]]
@@ -390,12 +385,6 @@ class _CapacityPreparation:
     #: The batch's routing skew, max/mean expert load (`Workload.
     #: ep_load_factor`).
     ep_load_factor: Any
-    #: The routed-MoE overlap mode this deployment prices
-    #: (`CapacityKnobs.overlap_mode`).
-    overlap_mode: str
-    #: Non-routed overlap mechanisms this deployment prices
-    #: (`CapacityKnobs.overlap_features`).
-    overlap_features: tuple[str, ...]
     # The speculative draft this decode step counts, or None for the verify
     # forward alone (`speculative_draft.SpeculativeDraft`).
     draft: Optional[SpeculativeDraft] = None
@@ -412,6 +401,22 @@ class _CapacityPreparation:
     pinned: FrozenSet[str] = frozenset()
     #: Re-account the shared walk family after a producer has lazily grown it.
     account_cells: Any = None
+
+    @property
+    def comm_latency_s(self) -> float:
+        return self.pricing.comm_latency_s
+
+    @property
+    def launch_floor_s(self) -> float:
+        return self.pricing.launch_floor_s
+
+    @property
+    def overlap_mode(self) -> str:
+        return self.pricing.overlap_mode
+
+    @property
+    def overlap_features(self) -> tuple[str, ...]:
+        return self.pricing.overlap_features
 
     def fabric(self) -> Fabric:
         """This card's interconnect at this deployment's link latency
@@ -492,10 +497,9 @@ class CapacityKnobs:
     #: rather than on the GPU. Residency only: the rows a step gathers are
     #: still the step's reads.
     host_offload: bool = True
-    #: One link traversal's latency and the shortest one kernel
-    #: launch takes, in µs (`defaults`): the floors a small step pays.
-    comm_latency_us: float = COMM_LATENCY_US_DEFAULT
-    launch_floor_us: float = LAUNCH_FLOOR_US_DEFAULT
+    #: Step-pricing policy (link latency, launch floor, routed/non-routed
+    #: overlap). One cohesive value object instead of four loose fields.
+    pricing: PricingPolicy = field(default_factory=PricingPolicy)
     model_id: str = ""
     #: A pre-resolved spec. When set, capacity uses it directly — matching
     #: happens once, at the caller's single entry point, never re-run here.
@@ -520,13 +524,6 @@ class CapacityKnobs:
     #: framework's default. String choices such as vLLM's
     #: `linear_backend=auto` are first-class values.
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
-    #: Routed-MoE communication/compute overlap the deployment asks for
-    #: (`overlap.OVERLAP_MODES`): `none` keeps the serial roofline, `sbo`
-    #: and `tbo` apply the critical-path models in `overlap.overlap_time`.
-    overlap_mode: str = "none"
-    #: Non-routed communication/compute overlap mechanisms
-    #: (`overlap.OVERLAP_FEATURES`). The default selects both.
-    overlap_features: tuple[str, ...] = DEFAULT_OVERLAP_FEATURES
     #: The media each request carries (`Workload.media`), asking for the
     #: encode phase: the response then carries `encode`, each encoder over
     #: `encode_batch_size` requests (the prefill batch when None), None for
@@ -536,25 +533,50 @@ class CapacityKnobs:
     media: Optional[Dict[str, Any]] = None
     encode_batch_size: Optional[int] = None
 
+    @property
+    def comm_latency_us(self) -> float:
+        return self.pricing.comm_latency_us
+
+    @property
+    def launch_floor_us(self) -> float:
+        return self.pricing.launch_floor_us
+
+    @property
+    def overlap_mode(self) -> str:
+        return self.pricing.overlap_mode
+
+    @property
+    def overlap_features(self) -> tuple[str, ...]:
+        return self.pricing.overlap_features
+
     @classmethod
     def from_kwargs(cls, ns: Mapping[str, Any], *,
                     envelope: FrozenSet[str] = frozenset()) -> "CapacityKnobs":
         """Pack a forwarding dict into knobs. `envelope` names the non-knob
         keys the caller knows it carries alongside (the request's own axes:
-        `config`, `avg_input_tokens`, a sweep's `gpu_skus`). Anything else
-        is refused: a misspelled knob that silently fell back to its
-        default was an estimate nobody asked for."""
+        `config`, `avg_input_tokens`, a sweep's `gpu_skus`). Accepts either
+        `pricing=PricingPolicy(...)` or the flat pricing keys, never both.
+        Anything else is refused: a misspelled knob that silently fell back
+        to its default was an estimate nobody asked for."""
         names = {f.name for f in fields(cls)}
-        unknown = sorted(set(ns) - names - set(envelope))
+        pricing_flat = set(PricingPolicy.flat_field_names())
+        unknown = sorted(set(ns) - names - pricing_flat - set(envelope))
         if unknown:
             raise TypeError(
                 "unexpected capacity argument(s): " + ", ".join(unknown)
                 + f" (knobs are {sorted(names)}; envelope keys {sorted(envelope)})")
-        return cls(**{k: v for k, v in ns.items() if k in names})
+        pricing, rest = PricingPolicy.resolve_from_kwargs(ns)
+        return cls(pricing=pricing, **{k: v for k, v in rest.items() if k in names})
 
     def as_flat(self) -> Dict[str, Any]:
         """Knob fields as a dict, without recursing into ParallelConfig."""
-        return {f.name: getattr(self, f.name) for f in fields(self)}
+        out: Dict[str, Any] = {}
+        for f in fields(self):
+            if f.name == "pricing":
+                out.update(self.pricing.to_identity_fields())
+            else:
+                out[f.name] = getattr(self, f.name)
+        return out
 
 
 def _require_knobs(
@@ -562,7 +584,8 @@ def _require_knobs(
     kwargs: Mapping[str, Any],
 ) -> CapacityKnobs:
     """One CapacityKnobs from either the object or the flat kwargs, not both."""
-    names = {f.name for f in fields(CapacityKnobs)}
+    names = {f.name for f in fields(CapacityKnobs)} | set(
+        PricingPolicy.flat_field_names())
     if knobs is not None:
         if kwargs:
             raise TypeError("pass CapacityKnobs or the flat fields, not both")
@@ -2247,8 +2270,7 @@ def _capacity_preparation(
         pp_bound=pp_bound,
         unique_tokens_multiplier=unique_tokens_multiplier,
         kv_replication_factor=kv_replication_factor,
-        comm_latency_s=knobs.comm_latency_us * 1e-6,
-        launch_floor_s=knobs.launch_floor_us * 1e-6,
+        pricing=knobs.pricing,
         roles_present=roles_present,
         shape_warnings=shape_warnings,
         max_context=max_context,
@@ -2266,8 +2288,6 @@ def _capacity_preparation(
         s_verify=knobs.s_verify,
         acceptance_rate=knobs.acceptance_rate,
         ep_load_factor=knobs.ep_load_factor,
-        overlap_mode=knobs.overlap_mode,
-        overlap_features=knobs.overlap_features,
         draft=draft,
         cells=cells,
         account_cells=account_cells,
@@ -3589,8 +3609,7 @@ def _phase_inputs(p: _CapacityPreparation, _c: "CapacityCeilings", *,
         kv_reader=verify_reader,
         infeasibility_reason=_c.infeasibility_reason,
         stage=_c.pp_stage,
-        overlap_mode=p.overlap_mode,
-        overlap_features=p.overlap_features,
+        overlap=p.pricing.overlap,
     )
 
 
@@ -4060,8 +4079,7 @@ def _capacity_pending(
                 "assumptions": [],
                 "roles_present": p.roles_present,
                 "moe_enabled": Program.of(p.resolved).has_dispatch_zone,
-                "overlap_mode": p.overlap_mode,
-                "overlap_features": p.overlap_features,
+                **p.pricing.to_response_fields(),
                 "shape_warnings": p.shape_warnings,
                 "max_context_tokens": p.max_context,
             }, ())
@@ -4322,8 +4340,7 @@ def _capacity_pending(
             "gpu_memory_fraction": p.gpu_memory_fraction,
             "weight_bytes_total": weight_bytes_total,
             "avg_output_tokens": avg_output_tokens,
-            "overlap_mode": p.overlap_mode,
-            "overlap_features": p.overlap_features,
+            **p.pricing.to_response_fields(),
             **_capacity_fields(p, _c, wb, avg_input_tokens=avg_input_tokens),
             "peak_flops_per_sec": peak_flops,
             "peak_source": p.peak_source_s,
@@ -4347,12 +4364,11 @@ def _capacity_pending(
                 joined_streams=(
                     sorted(prefill_step_eval.analysis.program.joined_streams)
                     if prefill_step_eval is not None else ()),
-                overlap_mode=p.overlap_mode,
+                overlap=p.pricing.overlap,
                 overlap_bites=any(
                     float((phase.get("overlap") or {}).get(
                         "hidden_by_mode_s") or 0.0) > 0.0
                     for phase in phases.values()),
-                overlap_features=p.overlap_features,
                 overlap_feature_bites=any(
                     float((phase.get("overlap") or {}).get(
                         "hidden_by_features_s") or 0.0) > 0.0

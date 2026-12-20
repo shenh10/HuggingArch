@@ -236,10 +236,7 @@ def _sharedWalkResults(sweep: _CachedSweep, plan: Any) -> dict[int, Any]:
             "kv_block_size": knobs.kv_block_size,
             "prefill_chunk_size": plan.prefill_chunk_size,
             "ep_load_factor": knobs.ep_load_factor,
-            "overlap_mode": knobs.overlap_mode,
-            "overlap_features": knobs.overlap_features,
-            "comm_latency_us": knobs.comm_latency_us,
-            "launch_floor_us": knobs.launch_floor_us,
+            "pricing": knobs.pricing,
         }
         contexts = tuple(int(context) for context in plan.seq_lens)
         decode_batches = tuple(

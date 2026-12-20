@@ -23,9 +23,10 @@ from backend.inference.framework_bindings import (DEFAULT_FRAMEWORK,
 from backend.inference.gpu_specs import get_gpu
 from backend.inference.defaults import COMM_LATENCY_US_DEFAULT, LAUNCH_FLOOR_US_DEFAULT
 from backend.inference.overlap import (
-    DEFAULT_OVERLAP_FEATURES, OverlapFeature, OverlapMode,
+    DEFAULT_OVERLAP_FEATURES, OverlapFeature, OverlapMode, OverlapPolicy,
     PUBLIC_OVERLAP_MODE, overlap_features,
 )
+from backend.inference.pricing_policy import PricingPolicy, RooflineFloors
 from backend.measure.scope import NONE as NO_MEASUREMENTS, MeasurementScope
 from backend.inference.frontier import CloudPhase, LineAxis, ViewForm
 from backend.inference.sweep_grid import ROUTINE_SEQ_LENS
@@ -690,6 +691,27 @@ class InferenceEstimateRequest(PrecisionRequest):
     def _canonical_overlap_features(cls, v):
         """One spelling and one order, so a cache key never sees duplicates."""
         return list(overlap_features(v))
+
+    def roofline_floors(self) -> RooflineFloors:
+        """This request's microsecond latency/launch floors as one value object."""
+        return RooflineFloors(
+            comm_latency_us=self.comm_latency_us,
+            launch_floor_us=self.launch_floor_us,
+        )
+
+    def overlap_policy(self) -> OverlapPolicy:
+        """This request's communication/compute overlap policy."""
+        return OverlapPolicy(
+            mode=self.overlap_mode,
+            features=self.overlap_features,
+        )
+
+    def pricing_policy(self) -> PricingPolicy:
+        """This request's complete step-pricing policy (floors + overlap)."""
+        return PricingPolicy(
+            floors=self.roofline_floors(),
+            overlap=self.overlap_policy(),
+        )
 
 class ProcessedMediaRequest(BaseModel):
     """Raw images to the estimate's processed `media`: per image input, its

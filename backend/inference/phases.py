@@ -55,8 +55,7 @@ from .comm_cost import Fabric, comm_display_shape, topology
 from .gpu_specs import NoPeakForDtype
 from .intensity import arithmetic_intensity
 from .module_rows import instance_count
-from .overlap import (DEFAULT_OVERLAP_FEATURES, overlap_features,
-                       overlap_time, stage_totals)
+from .overlap import OverlapPolicy, stage_totals
 from .row_roofline import (LawBook, RowCard, RowRoofline, RowTimes, StepSum,
                            WeightDemand, build_row_exprs, row_algorithms,
                            bare_row, law_columns, point_columns, weight_demand)
@@ -664,12 +663,16 @@ class PhaseInputs:
     #: The pipeline stage this rank runs (`stages.StagePlacement.view` of
     #: the step's program); None at pp=1.
     stage: Optional[int] = None
-    #: Deployment overlap of routed MoE communication with compute
-    #: (`overlap.overlap_time`); `none` is the serial roofline.
-    overlap_mode: str = "none"
-    #: Non-routed overlap mechanisms selected by the plan
-    #: (`overlap.OVERLAP_FEATURES`); the default is both of them.
-    overlap_features: tuple[str, ...] = DEFAULT_OVERLAP_FEATURES
+    #: Communication/compute overlap policy (`overlap.OverlapPolicy`).
+    overlap: OverlapPolicy = field(default_factory=OverlapPolicy)
+
+    @property
+    def overlap_mode(self) -> str:
+        return self.overlap.mode
+
+    @property
+    def overlap_features(self) -> tuple[str, ...]:
+        return self.overlap.features
 
 
 
@@ -1009,11 +1012,10 @@ def estimate_phase(
         stage_times.get(stage, 0.0)
         for stage in ("routed_dispatch", "routed_combine"))
     combine_comm = stage_times.get("routed_combine", 0.0)
-    overlap = overlap_time(
-        t_sol, routed_comm, inputs.overlap_mode, combine=combine_comm,
+    overlap = inputs.overlap.apply(
+        t_sol, routed_comm, combine=combine_comm,
         stages=stage_times, stage_comm=stage_comm_times,
-        cp_comm=cp_comm_times.get("attention", 0.0),
-        features=overlap_features(inputs.overlap_features))
+        cp_comm=cp_comm_times.get("attention", 0.0))
     if stage is None and t_sol is not None:
         t_sol = overlap["t_sol_s"]
         if t_sol_by_bound is not None:
@@ -1021,7 +1023,7 @@ def estimate_phase(
             t_sol_by_bound = dict(t_sol_by_bound)
             t_sol_by_bound["comm"] = max(
                 0.0, float(t_sol_by_bound.get("comm") or 0.0) - hidden)
-    if stage is not None and inputs.overlap_mode != "none":
+    if stage is not None and inputs.overlap.has_routed_overlap:
         overlap = {**overlap, "applied": False,
                    "reason": "pp>1 sums stages without a routed stage split"}
 

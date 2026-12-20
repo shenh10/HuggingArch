@@ -104,16 +104,11 @@ from backend.inference.batch_sweep import measure_points
 from backend.inference.capacity import max_batch_rung, point_served
 from backend.inference.card import Card
 from backend.inference.framework_bindings import DEFAULT_SWEEP_FRAMEWORK
-from backend.inference.overlap import (
-    PUBLIC_OVERLAP_FEATURES, PUBLIC_OVERLAP_MODE, overlap_features,
-    overlap_time,
-)
+from backend.inference.pricing_policy import PricingPolicy
 from backend.measure import lookup as _measure_lookup
 from backend.measure.measured import DECLINED, STATES, blend
 from backend.measure.lookup import MeasurementsUnavailable
-from backend.inference.defaults import (COMM_LATENCY_US_DEFAULT,
-                                        GPU_MEMORY_FRACTION_DEFAULT,
-                                        LAUNCH_FLOOR_US_DEFAULT)
+from backend.inference.defaults import GPU_MEMORY_FRACTION_DEFAULT
 from backend.inference.gpu_specs import NoPeakForDtype
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.phases import Speculation, phase_throughput, step_tokens
@@ -198,16 +193,17 @@ _GALLERY_PRECISION = AS_SHIPPED
 COVERAGE_KEYS_LISTED = 10
 
 
-class FrontierView(NamedTuple):
+@dataclass(frozen=True, init=False)
+class FrontierView:
     """What one frontier is priced under besides the models: the GPU, the
-    HBM fraction a deployment budgets, and the two time floors (one link
-    traversal's latency and the shortest one kernel launch takes, µs;
-    `defaults`). One GPU view at the defaults is what the page
-    opens on and the warm fills."""
+    HBM fraction a deployment budgets, the step-pricing policy (time floors
+    and communication/compute overlap), and any speculative decoding view.
+    One GPU view at the defaults is what the page opens on and the warm fills."""
     gpu_sku: str
     gpu_memory_fraction: float = GPU_MEMORY_FRACTION_DEFAULT
-    comm_latency_us: float = COMM_LATENCY_US_DEFAULT
-    launch_floor_us: float = LAUNCH_FLOOR_US_DEFAULT
+    #: Projection-only pricing policy (floors + overlap). The producer walk is
+    #: policy-independent; this keys drawings and requests, not walk content.
+    pricing: PricingPolicy = dataclasses.field(default_factory=PricingPolicy.public)
     #: Speculative decoding: K drafted tokens per step (0 is plain decode;
     #: one of `SPEC_DRAFT_TOKENS`) kept at `acceptance_rate`, the step the
     #: target's verify alone or, with `count_draft`, the model's MTP draft's
@@ -215,13 +211,72 @@ class FrontierView(NamedTuple):
     draft_tokens: int = 0
     acceptance_rate: float = SPEC_ACCEPTANCE_DEFAULT
     count_draft: bool = False
-    #: The routed-MoE overlap every public frontier is drawn under. The
-    #: producer walk is mode-independent; this is a projection fact, so it
-    #: keys drawings and requests, not the walk's content.
-    overlap_mode: str = PUBLIC_OVERLAP_MODE
-    #: Non-routed overlap features every public frontier is drawn under.
-    #: Like the mode, this is a projection fact rather than a walk fact.
-    overlap_features: tuple[str, ...] = PUBLIC_OVERLAP_FEATURES
+
+    def __init__(
+        self,
+        gpu_sku: str,
+        gpu_memory_fraction: float = GPU_MEMORY_FRACTION_DEFAULT,
+        *,
+        pricing: Optional[PricingPolicy] = None,
+        draft_tokens: int = 0,
+        acceptance_rate: float = SPEC_ACCEPTANCE_DEFAULT,
+        count_draft: bool = False,
+        **flat_pricing: Any,
+    ) -> None:
+        allowed_flat = set(PricingPolicy.flat_field_names())
+        unknown = sorted(set(flat_pricing) - allowed_flat)
+        if unknown:
+            raise TypeError(
+                f"FrontierView() got unexpected keyword argument(s): "
+                f"{', '.join(unknown)}")
+        ns: Dict[str, Any] = dict(flat_pricing)
+        if pricing is not None:
+            ns["pricing"] = pricing
+        resolved_pricing, _ = PricingPolicy.resolve_from_kwargs(
+            ns, base=PricingPolicy.public())
+        object.__setattr__(self, "gpu_sku", gpu_sku)
+        object.__setattr__(self, "gpu_memory_fraction", gpu_memory_fraction)
+        object.__setattr__(self, "pricing", resolved_pricing)
+        object.__setattr__(self, "draft_tokens", draft_tokens)
+        object.__setattr__(self, "acceptance_rate", acceptance_rate)
+        object.__setattr__(self, "count_draft", count_draft)
+
+    @property
+    def comm_latency_us(self) -> float:
+        return self.pricing.comm_latency_us
+
+    @property
+    def launch_floor_us(self) -> float:
+        return self.pricing.launch_floor_us
+
+    @property
+    def overlap_mode(self) -> str:
+        return self.pricing.overlap_mode
+
+    @property
+    def overlap_features(self) -> tuple[str, ...]:
+        return self.pricing.overlap_features
+
+    def _replace(self, **changes: Any) -> "FrontierView":
+        pricing_keys = set(PricingPolicy.flat_field_names()) | {"pricing"}
+        pricing_changes = {k: v for k, v in changes.items() if k in pricing_keys}
+        other_changes = {k: v for k, v in changes.items() if k not in pricing_keys}
+        if pricing_changes:
+            next_pricing, _ = PricingPolicy.resolve_from_kwargs(
+                pricing_changes, base=self.pricing)
+        else:
+            next_pricing = self.pricing
+        return FrontierView(
+            gpu_sku=other_changes.pop("gpu_sku", self.gpu_sku),
+            gpu_memory_fraction=other_changes.pop(
+                "gpu_memory_fraction", self.gpu_memory_fraction),
+            pricing=next_pricing,
+            draft_tokens=other_changes.pop("draft_tokens", self.draft_tokens),
+            acceptance_rate=other_changes.pop(
+                "acceptance_rate", self.acceptance_rate),
+            count_draft=other_changes.pop("count_draft", self.count_draft),
+            **other_changes,
+        )
 
     def walk_parts(self) -> List[Any]:
         """What a model's cached entry is priced under: not the floors —
@@ -249,10 +304,7 @@ class FrontierView(NamedTuple):
         return {
             **ServingWalkFacts.producer().to_environment(),
             "gpu_memory_fraction": self.gpu_memory_fraction,
-            "comm_latency_us": self.comm_latency_us,
-            "launch_floor_us": self.launch_floor_us,
-            "overlap_mode": self.overlap_mode,
-            "overlap_features": list(self.overlap_features),
+            **self.pricing.to_environment(),
         }
 
     def _servingLawAxes(self, *, draft_tokens: int = 0) -> dict[str, Any]:
@@ -310,14 +362,13 @@ class FrontierView(NamedTuple):
                 if self.keeps_walk() else [self.gpu_sku])
 
     def key_parts(self) -> List[Any]:
-        return [*self.walk_parts(), float(self.comm_latency_us),
-                float(self.launch_floor_us), str(self.overlap_mode),
-                tuple(self.overlap_features), *self.step(),
+        return [*self.walk_parts(), *self.pricing.cache_key_parts(),
+                *self.step(),
                 float(self.acceptance_rate) if self.draft_tokens else None]
 
     def floors_s(self) -> Tuple[float, float]:
         """The two floors in seconds: link latency, launch floor."""
-        return self.comm_latency_us * 1e-6, self.launch_floor_us * 1e-6
+        return self.pricing.floors_s
 
 
 def _batch_key(batch: Any) -> str:
@@ -374,14 +425,11 @@ def _layout_request(model_id: str, gpu_sku: str, fraction: float,
         parallel=parallel,
         precision={"canonical": precision},
         gpu_memory_fraction=fraction,
-        comm_latency_us=defaults.comm_latency_us,
-        launch_floor_us=defaults.launch_floor_us,
+        **defaults.pricing.to_environment(),
         avg_output_tokens=GALLERY_OUTPUT_TOKENS,
         seq_lens=list(GALLERY_SEQ_LENS),
         batch_grid=[BatchPoint(**bp) for bp in FRONTIER_BATCH_GRID],
         framework=DEFAULT_SWEEP_FRAMEWORK,
-        overlap_mode=PUBLIC_OVERLAP_MODE,
-        overlap_features=PUBLIC_OVERLAP_FEATURES,
         # Keys on each point so Kernel Bench rows can fold later; the walk
         # itself reads no measurements (`measurement_scope` stays none).
         selection_mode=_GALLERY_SELECTION,
@@ -580,11 +628,8 @@ def _restamp_layout(walked: dict, gpu_sku: str, cfg: ParallelConfig,
                     prefixCached=0,
                     draftTokens=draft_tokens, countDraft=count_draft,
                     acceptanceRate=SPEC_ACCEPTANCE_DEFAULT,
-                    comm_latency_us=view.comm_latency_us,
-                    launch_floor_us=view.launch_floor_us,
-                    servedOnly=True, floorForms=True,
-                    overlapMode=view.overlap_mode,
-                    overlapFeatures=view.overlap_features)
+                    pricing=view.pricing,
+                    servedOnly=True, floorForms=True)
             request = view.servingLawRequest(
                 walk_key, record["parallel"], draft_tokens=draft_tokens,
                 count_draft=count_draft)
@@ -867,11 +912,10 @@ def _at_view(item: dict, view: FrontierView,
         routed = (stageTimes.get("routed_dispatch", 0.0)
                   + stageTimes.get("routed_combine", 0.0))
         combine = stageTimes.get("routed_combine", 0.0)
-        overlap = overlap_time(
-            serial, routed, view.overlap_mode, combine=combine,
+        overlap = view.pricing.overlap.apply(
+            serial, routed, combine=combine,
             stages=stageTimes, stage_comm=stageCommTimes,
-            cp_comm=cpCommTime,
-            features=overlap_features(view.overlap_features))
+            cp_comm=cpCommTime)
     else:
         routedForm = _stepRoutedForm(item, k, countDraft)
         routed = (0.0 if routedForm is None
@@ -879,9 +923,8 @@ def _at_view(item: dict, view: FrontierView,
         combineForm = _stepCombineForm(item, k, countDraft)
         combine = (0.0 if combineForm is None
                    else combineForm.at(*view.floors_s()))
-        overlap = overlap_time(
-            serial, routed, view.overlap_mode, combine=combine,
-            features=overlap_features(view.overlap_features))
+        overlap = view.pricing.overlap.apply(
+            serial, routed, combine=combine)
     dec["t_sol_s"] = overlap["t_sol_s"]
     dec["overlap"] = overlap
     if fold is not None:
@@ -2606,14 +2649,11 @@ def _frontier_head(view: FrontierView) -> dict:
     return {
         "config": {
             "gpu_sku": view.gpu_sku,
-            "comm_latency_us": view.comm_latency_us,
-            "launch_floor_us": view.launch_floor_us,
+            **view.pricing.to_environment(),
             "draft_tokens": view.draft_tokens,
             "acceptance_rate": (view.acceptance_rate if view.draft_tokens
                                 else None),
             "count_draft": view.step()[1],
-            "overlap_mode": view.overlap_mode,
-            "overlap_features": list(view.overlap_features),
             "max_gpus": FRONTIER_MAX_GPUS,
             "output_tokens": GALLERY_OUTPUT_TOKENS,
             "precision": _GALLERY_PRECISION.to_json(),

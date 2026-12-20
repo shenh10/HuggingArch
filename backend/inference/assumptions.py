@@ -29,9 +29,10 @@ list.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Sequence, TYPE_CHECKING
+from typing import Any, Dict, List, Optional, Sequence, TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from .overlap import OverlapPolicy
     from .parallel_config import ParallelConfig
 
 
@@ -42,6 +43,7 @@ def deployment_assumptions(
     ep_load_factor: float = 1.0,
     has_dispatch_zone: bool = False,
     joined_streams: Sequence[str] = (),
+    overlap: Optional[OverlapPolicy] = None,
     overlap_mode: str = "none",
     overlap_bites: bool = False,
     overlap_features: Sequence[str] = (),
@@ -95,8 +97,13 @@ def deployment_assumptions(
             ),
         })
 
-    if overlap_mode != "none" and overlap_bites:
-        mode = str(overlap_mode)
+    effective_mode = overlap.mode if overlap is not None else overlap_mode
+    effective_features = (
+        overlap.features if overlap is not None else overlap_features
+    )
+
+    if effective_mode != "none" and overlap_bites:
+        mode = str(effective_mode)
         out.append({
             "id": "routed_moe_overlap",
             "knob": "overlap_mode",
@@ -113,8 +120,8 @@ def deployment_assumptions(
             ),
         })
 
-    if overlap_features and overlap_feature_bites:
-        selected = [str(item) for item in overlap_features]
+    if effective_features and overlap_feature_bites:
+        selected = [str(item) for item in effective_features]
         out.append({
             "id": "communication_overlap_features",
             "knob": "overlap_features",

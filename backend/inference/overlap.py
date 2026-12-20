@@ -9,6 +9,7 @@ or wire volume.
 """
 from __future__ import annotations
 
+from dataclasses import dataclass, fields as dataclass_fields
 from enum import Enum
 from typing import (Any, Iterable, Literal, Mapping, Optional, Sequence,
                     TypedDict, get_args)
@@ -155,6 +156,153 @@ def overlap_features(value: Any = None) -> tuple[str, ...]:
         if feature not in out:
             out.append(feature)
     return tuple(feature for feature in OVERLAP_FEATURES if feature in out)
+
+
+@dataclass(frozen=True)
+class OverlapPolicy:
+    """Validated communication/compute overlap policy.
+
+    One cohesive value object for the routed-MoE schedule (`mode`) and the
+    non-routed concurrency toggles (`features`). Owns canonicalization,
+    critical-path application (`apply`), environment/identity projections,
+    and phase-dict hydration so intermediate layers pass one object instead
+    of unpacking mode and features everywhere.
+    """
+
+    mode: OverlapMode = DEFAULT_OVERLAP_MODE
+    features: tuple[str, ...] = DEFAULT_OVERLAP_FEATURES
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "mode", overlap_mode(self.mode))
+        object.__setattr__(self, "features", overlap_features(self.features))
+
+    @classmethod
+    def serial(cls) -> "OverlapPolicy":
+        """Pure serial roofline: neither routed nor non-routed overlap."""
+        return cls(mode="none", features=())
+
+    @classmethod
+    def default(cls) -> "OverlapPolicy":
+        """Estimator default: serial routed schedule, non-routed features on."""
+        return cls(mode=DEFAULT_OVERLAP_MODE,
+                   features=DEFAULT_OVERLAP_FEATURES)
+
+    @classmethod
+    def public(cls) -> "OverlapPolicy":
+        """Public frontier default: SBO routed overlap, non-routed features on."""
+        return cls(mode=PUBLIC_OVERLAP_MODE,
+                   features=PUBLIC_OVERLAP_FEATURES)
+
+    @classmethod
+    def flat_field_names(cls) -> tuple[str, ...]:
+        """Request/environment field names owned by this policy."""
+        return tuple(f"overlap_{f.name}" for f in dataclass_fields(cls))
+
+    @classmethod
+    def from_mapping(
+        cls,
+        mapping: Mapping[str, Any],
+        *,
+        default_mode: OverlapMode = DEFAULT_OVERLAP_MODE,
+        default_features: Optional[Sequence[str]] = None,
+    ) -> "OverlapPolicy":
+        """Hydrate from an environment/request mapping carrying either an
+        ``overlap`` policy object or flat ``overlap_mode`` /
+        ``overlap_features`` entries."""
+        explicit = mapping.get("overlap")
+        has_mode = "overlap_mode" in mapping and mapping["overlap_mode"] is not None
+        has_features = "overlap_features" in mapping and mapping["overlap_features"] is not None
+        if isinstance(explicit, cls):
+            if has_mode or has_features:
+                raise TypeError(
+                    "pass overlap policy or overlap_mode/overlap_features, "
+                    "not both")
+            return explicit
+        mode_val = mapping.get("overlap_mode")
+        feat_val = mapping.get("overlap_features")
+        return cls(
+            mode=default_mode if mode_val is None else mode_val,
+            features=(DEFAULT_OVERLAP_FEATURES if default_features is None
+                      else default_features) if feat_val is None else feat_val,
+        )
+
+    @classmethod
+    def from_phase(cls, phase: Mapping[str, Any]) -> "OverlapPolicy":
+        """Hydrate from a serialized phase dictionary's ``overlap`` block."""
+        block = phase.get("overlap")
+        if isinstance(block, cls):
+            return block
+        if not isinstance(block, Mapping):
+            return cls(mode="none", features=())
+        return cls(
+            mode=block.get("mode", "none"),
+            features=block.get("features"),
+        )
+
+    @property
+    def is_serial(self) -> bool:
+        return self.mode == "none" and not self.features
+
+    @property
+    def has_routed_overlap(self) -> bool:
+        return self.mode != "none"
+
+    def has_feature(self, name: str) -> bool:
+        return name in self.features
+
+    def apply(
+        self,
+        serial_t_sol_s: Optional[float],
+        routed_comm_s: float,
+        *,
+        combine: Optional[float] = None,
+        stages: Optional[Mapping[str, float]] = None,
+        stage_comm: Optional[Mapping[str, float]] = None,
+        cp_comm: float = 0.0,
+    ) -> dict[str, Any]:
+        """Apply this policy's critical-path correction to serial step times."""
+        return overlap_time(
+            serial_t_sol_s,
+            routed_comm_s,
+            self.mode,
+            combine=combine,
+            stages=stages,
+            stage_comm=stage_comm,
+            cp_comm=cp_comm,
+            features=self.features,
+        )
+
+    def to_environment(self) -> dict[str, Any]:
+        return {
+            "overlap_mode": self.mode,
+            "overlap_features": list(self.features),
+        }
+
+    def to_identity_fields(self) -> dict[str, Any]:
+        return {
+            "overlap_mode": self.mode,
+            "overlap_features": self.features,
+        }
+
+    def to_response_fields(self) -> dict[str, Any]:
+        return {
+            "overlap_mode": self.mode,
+            "overlap_features": self.features,
+        }
+
+    def cache_key_parts(self) -> tuple[str, tuple[str, ...]]:
+        return (self.mode, self.features)
+
+    def replace(
+        self,
+        *,
+        mode: Any = None,
+        features: Any = None,
+    ) -> "OverlapPolicy":
+        return OverlapPolicy(
+            mode=self.mode if mode is None else mode,
+            features=self.features if features is None else features,
+        )
 
 
 def _role_lineage(role: Any) -> tuple[str, ...]:
