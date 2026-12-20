@@ -145,19 +145,21 @@ def copy_factors_of(program: Any, node: Any) -> Tuple[CopyFactor, ...]:
     and a count whose declarations do not multiply to it is a count with no
     declaration this layer can cite.
     """
-    total = int(node.multiplicity or 1)
-    repeats: List[CopyFactor] = []
-    walking = node
-    while walking is not None:
-        own = walking.repeat
-        if own is not None and int(own) > 1:
-            repeats.append(_factor(walking.repeat_raw, int(own)))
-        walking = walking.parent
-    factors = [*_block_factors(program, node), *reversed(repeats)]
-    product = 1
-    for factor in factors:
-        product *= factor.count
-    if product != total:
-        return () if total == 1 else (
-            CopyFactor(None, total, "whole", None),)
-    return tuple(factors)
+    spec = program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        total = int(node.multiplicity or 1)
+        repeats: List[CopyFactor] = []
+        walking = node
+        while walking is not None:
+            own = walking.repeat
+            if own is not None and int(own) > 1:
+                repeats.append(_factor(walking.repeat_raw, int(own)))
+            walking = walking.parent
+        factors = [*_block_factors(program, node), *reversed(repeats)]
+        product = 1
+        for factor in factors:
+            product *= factor.count
+        if product != total:
+            return () if total == 1 else (
+                CopyFactor(None, total, "whole", None),)
+        return tuple(factors)

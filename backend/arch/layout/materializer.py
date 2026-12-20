@@ -7,6 +7,7 @@ from itertools import pairwise
 from math import prod
 from typing import Any, Dict, FrozenSet, List, Optional, Sequence, Tuple
 
+from backend.arch import dims as dim_registry
 from backend.arch.eval.refusal import SpecRefusal, node_context
 from backend.arch.eval.dim import expr_of, value_of, whole_count
 from backend.arch.eval.layer import Rewrite
@@ -846,9 +847,11 @@ def collect_events(
     stage: Any = None,
     timing_scope: Optional[FrozenSet[str]] = None,
 ) -> List[PhysicalCollective]:
-    return _Session(
-        analysis, stage=stage, timing_scope=timing_scope,
-    ).events()
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        return _Session(
+            analysis, stage=stage, timing_scope=timing_scope,
+        ).events()
 
 
 def materialize_comm_events(

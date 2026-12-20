@@ -149,7 +149,9 @@ def _mismatches(
     return out
 
 
-def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
+def run_rotary_position_check(
+    resolved: Any, config: Any, *, ctx=None,
+) -> List[Finding]:
     """One finding per text-path rotation that is not the sectioned
     rotation the config's rope parameters declare, naming the fix. A config
     without a section list asks nothing of the text path.
@@ -161,7 +163,8 @@ def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
     want = config_rotation(language_config(resolved.spec.dims, config)[1])
     out: List[Finding] = []
     seen = set()
-    for where, op, got, encoder in _mismatches(Program.of(resolved), want):
+    base_program = ctx.program if ctx is not None else Program.of(resolved)
+    for where, op, got, encoder in _mismatches(base_program, want):
         seen.add((where, op))
         out.append(Finding(
             kind="rotary_position_mismatch",
@@ -169,10 +172,16 @@ def run_rotary_position_check(resolved: Any, config: Any) -> List[Finding]:
             node=where, op=op))
     rebound_hits: dict[Tuple[str, str], Tuple[Tuple[str, int], bool, List[str]]] = {}
     for phase in ("prefill", "decode"):
-        rebound = rebind_decode_variants(resolved, phase)
-        if rebound is None:
-            continue
-        for where, op, got, encoder in _mismatches(Program.of(rebound), want):
+        if ctx is not None:
+            rebound_prog = ctx.rebound_program(phase)
+            if rebound_prog is None:
+                continue
+        else:
+            rebound = rebind_decode_variants(resolved, phase)
+            if rebound is None:
+                continue
+            rebound_prog = Program.of(rebound)
+        for where, op, got, encoder in _mismatches(rebound_prog, want):
             key = (where, op)
             if key in seen:
                 continue

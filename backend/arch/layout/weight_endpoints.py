@@ -326,6 +326,15 @@ def instantiate_analysis(
     This constructor consumes an existing ``Analysis`` and therefore cannot
     trigger another evaluator walk.
     """
+    spec = analysis.program.spec
+    with dims.spec_scope(spec.dim_symbols, spec.name):
+        return _instantiate_analysis_in_scope(analysis, context)
+
+
+def _instantiate_analysis_in_scope(
+    analysis: Any,
+    context: "PlacementContext",
+) -> Tuple[WeightEndpoint, ...]:
     out = []
 
     for uid in sorted(analysis.storage.values):

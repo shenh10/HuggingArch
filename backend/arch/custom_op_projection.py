@@ -8,7 +8,7 @@ primitive declaration already carries. Declaration rules are owned by
 from __future__ import annotations
 
 import dataclasses
-from typing import Any, Mapping, Optional
+from typing import Any, Dict, Mapping, Optional
 
 from backend.arch.eval import dim as _dim
 
@@ -17,7 +17,7 @@ from .op_contract import (
     ShapeContract,
     StorageContract,
 )
-from .ops_base import OpSpec
+from .ops_base import OpSpec, resolve_shape_template, weight_leading_axes
 
 
 def reject_divisible_parameter_names(name: str, cop,
@@ -141,3 +141,43 @@ def build_custom_op_spec(name: str, cop) -> Any:
         formula=cop.formula,
         description=cop.description,
     )
+
+
+def weight_shape_of(op: str, declaration: Any,
+                    dims: Optional[Dict[str, Any]]) -> Optional[tuple]:
+    """The on-disk weight shape of a node carrying `declaration` with `dims`,
+    or None.
+
+    The join of two facts each owned elsewhere: the declaration carries the
+    template (`OpSpec.weight_shape`, or a custom op's `weight_shape:`), the
+    node supplies the resolved slot dims. Neither is the harness's, which is
+    why input construction should read this rather than rebuild a weight out
+    of the measurement scalars.
+
+    `declaration` is what the leaf carries (`SpecIRNode.declaration`): a
+    registered primitive, the spec's own custom op, or None for a node with
+    no declaration (a fused span). Asking by name used to answer "no weight"
+    for a spec-scoped op, which kept gpt-oss's four packed expert banks — the
+    largest tensors in the model — out of every per-rank weight geometry.
+
+    None for an op with no weight, and for a node whose dims resolve the
+    template to a non-positive width. A custom op whose declaration does not
+    build, or a template naming a dim the node does not bind, raises: the
+    old `except Exception: return None` here read as "no weight" and dropped
+    the tensor from every per-rank geometry.
+    """
+    if declaration is None or not dims:
+        return None
+    if isinstance(declaration, OpSpec):
+        spec = declaration
+    else:
+        if not declaration.weight_shape:
+            return None
+        spec = build_custom_op_spec(op, declaration)
+    template = spec.weight_shape
+    if not template:
+        return None
+    shape = resolve_shape_template(template, dict(dims))
+    if shape is None:
+        return None
+    return (*weight_leading_axes(spec, dims), *shape)

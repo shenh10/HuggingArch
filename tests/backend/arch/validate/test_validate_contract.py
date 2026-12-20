@@ -491,7 +491,7 @@ blocks:
                                              "tensors": {}, "patterns": {}}), \
              mock.patch.object(O, "_fetch_config", return_value={"model_type": "x"}), \
              mock.patch.object(O, "_resolve_spec", return_value=mock.Mock()), \
-             mock.patch("backend.arch.eval.projection.project_model", _boom):
+             mock.patch.object(O.EvalContext, "model_report", _boom):
             result = validate("fake/broadcast")
 
         self.assertFalse(result["valid"])
@@ -519,7 +519,7 @@ blocks:
                                              "tensors": {}, "patterns": {}}), \
              mock.patch.object(O, "_fetch_config", return_value={"model_type": "x"}), \
              mock.patch.object(O, "_resolve_spec", return_value=resolved), \
-             mock.patch("backend.arch.eval.projection.project_model", _boom):
+             mock.patch.object(O.EvalContext, "model_report", _boom):
             result = validate("fake/keyerror")
 
         self.assertFalse(result["valid"])

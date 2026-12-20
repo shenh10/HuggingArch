@@ -12,6 +12,7 @@ from typing import (Any, Dict, FrozenSet, Mapping, Optional, Protocol, Sequence,
 
 import sympy as sp
 
+from .. import dims as dim_registry
 from .binding import Binding
 from .cache import cached_node_uids
 from .precision import AS_SHIPPED, PrecisionProfile, ResolvedPrecision
@@ -117,38 +118,40 @@ class Deployment:
         (`ParallelConfig.layout_binds`). An explicit `with_dims`
         still wins.
         """
-        out = self.program.base_binding
-        out = self.workload.bind(out)
-        bindings = dict(self.bindings)
-        if self.phase.kind == ENCODE:
-            program = self.program.encoding(self.phase.stack)
-            for entry in program.walked_inputs.values():
-                # An encoder that runs another's weights walks beside it
-                # (`Stack.reruns`) at no item of that one's: this step is
-                # its own media's.
-                own = entry.stack == self.phase.stack or (
-                    entry.per_item_of is not None
-                    and program.model_inputs[entry.per_item_of].stack
-                    == self.phase.stack)
-                out = out.child_map(
-                    entry.media_values(self.media if own else {}))
-            # A run-scoped binding of the language model's step is no
-            # encoder's: the encode phase binds none of it.
-            for name in Phase.step_symbols():
-                bindings.pop(name, None)
-        else:
-            out = self.phase.bind(out, self.workload)
-        if bindings:
-            out = out.child_map(bindings)
-        if self.config is not None:
-            extras = {
-                name: value
-                for name, value in self.config.layout_binds().items()
-                if name not in (self.bindings or {})
-            }
-            if extras:
-                out = out.child_map(extras)
-        return _declared(out)
+        spec = self.program.spec
+        with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+            out = self.program.base_binding
+            out = self.workload.bind(out)
+            bindings = dict(self.bindings)
+            if self.phase.kind == ENCODE:
+                program = self.program.encoding(self.phase.stack)
+                for entry in program.walked_inputs.values():
+                    # An encoder that runs another's weights walks beside it
+                    # (`Stack.reruns`) at no item of that one's: this step is
+                    # its own media's.
+                    own = entry.stack == self.phase.stack or (
+                        entry.per_item_of is not None
+                        and program.model_inputs[entry.per_item_of].stack
+                        == self.phase.stack)
+                    out = out.child_map(
+                        entry.media_values(self.media if own else {}))
+                # A run-scoped binding of the language model's step is no
+                # encoder's: the encode phase binds none of it.
+                for name in Phase.step_symbols():
+                    bindings.pop(name, None)
+            else:
+                out = self.phase.bind(out, self.workload)
+            if bindings:
+                out = out.child_map(bindings)
+            if self.config is not None:
+                extras = {
+                    name: value
+                    for name, value in self.config.layout_binds().items()
+                    if name not in (self.bindings or {})
+                }
+                if extras:
+                    out = out.child_map(extras)
+            return _declared(out)
 
     def analyze(self) -> Analysis:
         """Bindings, then the walk, then the graph rewrites, then annotations.
@@ -320,6 +323,12 @@ class Deployment:
                 if point else analysis)
 
     def _walk(self, binding: Binding, *, checkpoint: bool = False) -> Analysis:
+        spec = self.program.spec
+        with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+            return self._walk_in_scope(binding, checkpoint=checkpoint)
+
+    def _walk_in_scope(self, binding: Binding, *,
+                       checkpoint: bool = False) -> Analysis:
         # A walk is over the workload's counts as symbols: a count given as
         # a number is read at its point after the walk (`analyze`), never
         # walked as one.

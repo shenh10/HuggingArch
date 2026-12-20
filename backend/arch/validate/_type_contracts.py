@@ -324,7 +324,7 @@ def _decode_variant_drift_finding(
     )
 
 
-def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
+def check_field_contracts(resolved, *, analysis=None, ctx=None) -> List[dict]:
     """The robust, FP-free declaration-consistency contracts.
 
     When every decode-path attention component (and its `decode_variant`)
@@ -338,7 +338,7 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
     # Components the language model runs (`Program.walked_components`). A
     # component only an encoder reaches runs in the encode phase and keeps
     # no cache to declare.
-    program = Program.of(resolved)
+    program = ctx.program if ctx is not None else Program.of(resolved)
     decode_path = program.walked_components
     reachable = list(iter_reachable_components(resolved))
 
@@ -357,16 +357,24 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
             view = None
         if view is None:
             try:
-                dep = Deployment(program).at(
-                    batch=1, input_tokens=_DECODE_CHECK_CACHE_LEN,
-                )
-                if phase == "decode":
-                    dep = dep.during(
-                        "decode", cache_len=_DECODE_CHECK_CACHE_LEN,
+                if ctx is not None:
+                    walked = ctx.analysis(
+                        phase,
+                        batch=1,
+                        input_tokens=_DECODE_CHECK_CACHE_LEN,
                     )
                 else:
-                    dep = dep.during("prefill")
-                view = _LineageView(dep.analyze())
+                    dep = Deployment(program).at(
+                        batch=1, input_tokens=_DECODE_CHECK_CACHE_LEN,
+                    )
+                    if phase == "decode":
+                        dep = dep.during(
+                            "decode", cache_len=_DECODE_CHECK_CACHE_LEN,
+                        )
+                    else:
+                        dep = dep.during("prefill")
+                    walked = dep.analyze()
+                view = _LineageView(walked)
             except _INFRASTRUCTURE:
                 raise
             except Exception:
@@ -375,7 +383,8 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
         return view
 
     rebound = (
-        rebind_decode_variants(resolved, "decode")
+        (ctx.rebound_spec("decode") if ctx is not None
+         else rebind_decode_variants(resolved, "decode"))
         if any(bg.decode_variant for _, bg in reachable)
         else None
     )
@@ -505,10 +514,10 @@ def check_field_contracts(resolved, *, analysis=None) -> List[dict]:
 
 
 def run_type_contract_checks(
-    model_id: str, resolved, *, analysis=None,
+    model_id: str, resolved, *, analysis=None, ctx=None,
 ) -> List[dict]:
     """Declaration-consistency contracts on spec KV/attention fields.
     Best-effort collection; the orchestrator gates every emitted contract.
     (`model_id` accepted for signature parity
     with the other check entry points; not needed here.)"""
-    return check_field_contracts(resolved, analysis=analysis)
+    return check_field_contracts(resolved, analysis=analysis, ctx=ctx)

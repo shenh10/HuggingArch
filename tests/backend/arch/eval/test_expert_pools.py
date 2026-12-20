@@ -158,10 +158,17 @@ def test_a_degree_is_a_deployment_only_when_it_divides_every_pool(resolved):
     assert degrees == [2, 4]
 
 
-def test_a_resolution_keeps_its_spec_symbols_registered():
-    """A spec's own `dim_symbols` live as long as the loader that installed
-    them; a resolution outlives the loader that made it, and holds it."""
+def test_a_resolution_carries_its_spec_symbols_without_global_mutation():
+    """A spec's own `dim_symbols` live on the spec itself and are scoped via
+    `dim_registry.spec_scope`, never leaked globally — and remain usable even
+    after the loader that created the resolution is garbage-collected."""
     resolved = _resolve()
     gc.collect()
     assert resolved.declared_by is not None
-    assert dim_registry.get("n_draft_experts") is not None
+    assert dim_registry.get("n_draft_experts") is None
+    with dim_registry.spec_scope(resolved.spec.dim_symbols, resolved.spec.name):
+        assert dim_registry.get("n_draft_experts") is not None
+    analysis = Deployment(Program.of(resolved)).at(
+        batch=1, input_tokens=4).on(ep=2).analyze()
+    assert [pool.n_expert_copies for pool in analysis.moe_pools] == [12, 4]
+    assert dim_registry.get("n_draft_experts") is None

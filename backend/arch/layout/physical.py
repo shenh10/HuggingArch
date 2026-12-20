@@ -59,42 +59,44 @@ def physical_axis_partition_audit(
     sharding = analysis.rule
     if sharding.is_trivial:
         return ()
-    out = []
-    for symbol in sorted(analysis.binding.symbols()):
-        world = dim_registry.world_of(symbol)
-        if world is None or world.bound_per_rank:
-            continue
-        family = sharding.families.get(world.label)
-        if family is None:
-            continue
-        extent = value_of(analysis.binding.raw(symbol))
-        if same_law(extent, 0):
-            # An axis the model leaves empty partitions nothing.
-            continue
-        layout = layout_for_symbol(
-            symbol,
-            extent,
-            sharding.parallel,
-            sharding.phase,
-            dict(sharding.families),
-        )
-        if isinstance(layout, Block):
-            applied = layout.num_shards
-        elif layout is None or isinstance(layout, Replicated):
-            applied = 1
-        else:
-            raise ValueError(
-                f"axis {symbol!r} resolved unsupported declaration layout "
-                f"{layout!r}"
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        out = []
+        for symbol in sorted(analysis.binding.symbols()):
+            world = dim_registry.world_of(symbol)
+            if world is None or world.bound_per_rank:
+                continue
+            family = sharding.families.get(world.label)
+            if family is None:
+                continue
+            extent = value_of(analysis.binding.raw(symbol))
+            if same_law(extent, 0):
+                # An axis the model leaves empty partitions nothing.
+                continue
+            layout = layout_for_symbol(
+                symbol,
+                extent,
+                sharding.parallel,
+                sharding.phase,
+                dict(sharding.families),
             )
-        out.append(AxisPartitionAudit(
-            symbol=symbol,
-            extent=extent,
-            requested=family.group_size,
-            applied=applied,
-            degree=world.label,
-        ))
-    return tuple(out)
+            if isinstance(layout, Block):
+                applied = layout.num_shards
+            elif layout is None or isinstance(layout, Replicated):
+                applied = 1
+            else:
+                raise ValueError(
+                    f"axis {symbol!r} resolved unsupported declaration layout "
+                    f"{layout!r}"
+                )
+            out.append(AxisPartitionAudit(
+                symbol=symbol,
+                extent=extent,
+                requested=family.group_size,
+                applied=applied,
+                degree=world.label,
+            ))
+        return tuple(out)
 
 
 def physical_axis_partitions(analysis: Analysis) -> Mapping[str, int]:
@@ -234,8 +236,10 @@ def physical_shapes(analysis: Analysis) -> Layer[Shape]:
     """
     if analysis.rule.is_trivial:
         return analysis.shapes
-    return _projected_shapes(
-        analysis, persistent_head_repartition_kv=True)
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        return _projected_shapes(
+            analysis, persistent_head_repartition_kv=True)
 
 
 def _validate_kernel_shape(

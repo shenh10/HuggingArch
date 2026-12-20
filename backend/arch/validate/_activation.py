@@ -119,7 +119,7 @@ def _op_for_config_act(name: str | None) -> str | None:
 # model false-warns just for having a silu somewhere in its attention.
 
 
-def _spec_activation_ops(resolved) -> tuple[set, set]:
+def _spec_activation_ops(resolved, *, ctx=None) -> tuple[set, set]:
     """Activation ops in the spec's EXPANDED block templates (component-internal
     acts only surface after expansion). Returns `(all_ops, ffn_gate_ops)`:
 
@@ -128,9 +128,12 @@ def _spec_activation_ops(resolved) -> tuple[set, set]:
       • `ffn_gate_ops` — only acts whose ENCLOSING component role is an FFN role
         (`_FFN_GATE_ROLES`), i.e. the actual SwiGLU/GeGLU/SituAndMul gate. This
     is what `config.hidden_act` speaks to."""
-    from backend.arch.eval.projection import project_blocks
     from ._module_exec import _S0, _top_templates
-    blocks = project_blocks(resolved, input_tokens=_S0)
+    if ctx is not None:
+        blocks = ctx.project_blocks(input_tokens=_S0)
+    else:
+        from backend.arch.eval.projection import project_blocks
+        blocks = project_blocks(resolved, input_tokens=_S0)
 
     all_ops: set = set()
     ffn_ops: set = set()
@@ -157,14 +160,14 @@ def _spec_activation_ops(resolved) -> tuple[set, set]:
     return all_ops, ffn_ops
 
 
-def run_activation_check(resolved, config) -> List[Dict[str, Any]]:
+def run_activation_check(resolved, config, *, ctx=None) -> List[Dict[str, Any]]:
     """Warn when a declared activation disagrees with what the spec models:
     (a) the FFN gate vs `config.hidden_act` (the op whose declared
     `config_names` contain it), and (b) the MoE
     router scoring nonlinearity vs `config.scoring_func` /
     `moe_router_activation` (sigmoid / softmax / sqrtsoftplus). Both are
     param-free and cost-negligible → invisible to every numeric anchor."""
-    all_ops, ffn_gate_ops = _spec_activation_ops(resolved)
+    all_ops, ffn_gate_ops = _spec_activation_ops(resolved, ctx=ctx)
     fields = language_config(resolved.spec.dims, config)[1]
     out: List[Dict[str, Any]] = []
 
@@ -270,7 +273,7 @@ def _slot_specs(graph) -> List[tuple]:
     return out
 
 
-def run_param_config_check(resolved, config) -> List[Finding]:
+def run_param_config_check(resolved, config, *, ctx=None) -> List[Finding]:
     """A component param slot that declares the config fields naming its
     value (`ParamSpec.config`) is bound to the op the config names.
 
@@ -282,7 +285,7 @@ def run_param_config_check(resolved, config) -> List[Finding]:
     slot's bound op is read off the expanded graph — the children the
     component writes as `op: <slot>` — so a binding passed through an
     enclosing component's own param is read as resolved."""
-    program = Program.of(resolved)
+    program = ctx.program if ctx is not None else Program.of(resolved)
     scope, fields = language_config(resolved.spec.dims, config)
     where = f"config.{scope}." if scope else "config."
     out: List[Finding] = []

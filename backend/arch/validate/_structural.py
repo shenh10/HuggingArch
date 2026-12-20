@@ -143,7 +143,7 @@ def _role_coverage_warnings(resolved, templates) -> list:
     return out
 
 
-def _low_role_coverage_warnings(resolved, templates) -> list:
+def _low_role_coverage_warnings(resolved, templates, *, ctx=None) -> list:
     """Blocks where attention+FFN+memory+residual cover noticeably less
     than the total."""
     out: list = []
@@ -154,7 +154,7 @@ def _low_role_coverage_warnings(resolved, templates) -> list:
     # attention/FFN axes that the spec author should explicitly account
     # for. 80% threshold leaves headroom for norms / residuals / quant
     # metadata which legitimately fall outside both buckets.
-    blocks = project_blocks(resolved)
+    blocks = ctx.project_blocks() if ctx is not None else project_blocks(resolved)
     for tmpl in templates:
         br = blocks.get(tmpl)
         if br is None:
@@ -269,7 +269,7 @@ def _dedupe_branch_warnings(warnings_out: list, templates) -> list:
     return warnings_out
 
 
-def _run_structural_checks(model_id: str, resolved) -> list:
+def _run_structural_checks(model_id: str, resolved, *, ctx=None) -> list:
     """Compare every spec block template against its forward() source,
     returning structural-check warnings. Best-effort — a forward() that
     can't be located is one `forward_block_unlocated` warning.
@@ -308,7 +308,7 @@ def _run_structural_checks(model_id: str, resolved) -> list:
         warnings_out = _structural_diff_warnings(
             check, layer_forward, resolved, templates)
     warnings_out += _role_coverage_warnings(resolved, templates)
-    warnings_out += _low_role_coverage_warnings(resolved, templates)
+    warnings_out += _low_role_coverage_warnings(resolved, templates, ctx=ctx)
     warnings_out += _dead_end_warnings(resolved, templates)
     return _dedupe_branch_warnings(warnings_out, templates)
 

@@ -13,6 +13,7 @@ from typing import Any, Mapping, Optional, Tuple
 
 import sympy as sp
 
+from backend.arch import dims as dim_registry
 from backend.arch.eval.refusal import SpecRefusal
 from backend.arch.eval import formats as formats_mod
 from backend.arch.eval import storage as storage_mod
@@ -122,13 +123,15 @@ class PhysicalWeightLeaf:
 
 def physical_artifacts(analysis: Any) -> Tuple[PhysicalArtifact, ...]:
     """Join all persistent placement facts for one analysis."""
-    context = weight_endpoints.placement_context(analysis)
-    weights = weight_endpoints.instantiate_analysis(analysis, context)
-    _require_unique(
-        ((row.node_uid, row.tensor_index) for row in weights),
-        "weight endpoint",
-    )
-    return _PhysicalJoin(analysis, weights).run()
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        context = weight_endpoints.placement_context(analysis)
+        weights = weight_endpoints.instantiate_analysis(analysis, context)
+        _require_unique(
+            ((row.node_uid, row.tensor_index) for row in weights),
+            "weight endpoint",
+        )
+        return _PhysicalJoin(analysis, weights).run()
 
 
 

@@ -1446,48 +1446,6 @@ def declaration_is_gemm(declaration: Any) -> bool:
     return bool(declaration.is_linear_map)
 
 
-def weight_shape_of(op: str, declaration: Any,
-                    dims: Optional[Dict[str, Any]]) -> Optional[tuple]:
-    """The on-disk weight shape of a node carrying `declaration` with `dims`,
-    or None.
-
-    The join of two facts each owned elsewhere: the declaration carries the
-    template (`OpSpec.weight_shape`, or a custom op's `weight_shape:`), the
-    node supplies the resolved slot dims. Neither is the harness's, which is
-    why input construction should read this rather than rebuild a weight out
-    of the measurement scalars.
-
-    `declaration` is what the leaf carries (`SpecIRNode.declaration`): a
-    registered primitive, the spec's own custom op, or None for a node with
-    no declaration (a fused span). Asking by name used to answer "no weight"
-    for a spec-scoped op, which kept gpt-oss's four packed expert banks — the
-    largest tensors in the model — out of every per-rank weight geometry.
-
-    None for an op with no weight, and for a node whose dims resolve the
-    template to a non-positive width. A custom op whose declaration does not
-    build, or a template naming a dim the node does not bind, raises: the
-    old `except Exception: return None` here read as "no weight" and dropped
-    the tensor from every per-rank geometry.
-    """
-    if declaration is None or not dims:
-        return None
-    if isinstance(declaration, OpSpec):
-        spec = declaration
-    else:
-        if not declaration.weight_shape:
-            return None
-        from .custom_op_projection import build_custom_op_spec
-
-        spec = build_custom_op_spec(op, declaration)
-    template = spec.weight_shape
-    if not template:
-        return None
-    shape = resolve_shape_template(template, dict(dims))
-    if shape is None:
-        return None
-    return (*weight_leading_axes(spec, dims), *shape)
-
-
 #: Compatibility exports for callers predating the projection split.
 #: New imports should name `custom_op_projection` or `registry_projection`.
 _COMPAT_PROJECTION_EXPORTS = {

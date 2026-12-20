@@ -684,12 +684,15 @@ class Parallelism:
         `cp`'s axes in decode would leave the decode walk unable to name the
         world a prefill-sharded tensor arrives on.
         """
-        return {
-            symbol: world
-            for symbol, world in dims.world_labels().items()
-            if any(self.degree_of_symbol(symbol, phase=p) > 1
-                   for p in ("prefill", "decode"))
-        }
+        ctx = (dims.spec_scope(program.spec.dim_symbols, program.spec.name)
+               if program is not None else dims.spec_scope(None))
+        with ctx:
+            return {
+                symbol: world
+                for symbol, world in dims.world_labels().items()
+                if any(self.degree_of_symbol(symbol, phase=p) > 1
+                       for p in ("prefill", "decode"))
+            }
 
     def as_parallel_config(self):
         """This shorthand, as the `ParallelConfig` the layout rule uses.
@@ -753,13 +756,16 @@ class Parallelism:
         is nothing left to divide. `dims.World.bound_per_rank` carries which,
         and today it is `attn_data` alone.
         """
-        by_rank = {label for label, world in dims.world_by_label().items()
-                   if world.bound_per_rank}
-        return {
-            symbol: self.degree_of_symbol(symbol, phase=phase)
-            for symbol, world in self.worlds(program).items()
-            if world not in by_rank
-        }
+        ctx = (dims.spec_scope(program.spec.dim_symbols, program.spec.name)
+               if program is not None else dims.spec_scope(None))
+        with ctx:
+            by_rank = {label for label, world in dims.world_by_label().items()
+                       if world.bound_per_rank}
+            return {
+                symbol: self.degree_of_symbol(symbol, phase=phase)
+                for symbol, world in self.worlds(program).items()
+                if world not in by_rank
+            }
 
 
 def _decode_form(resolved, name: str) -> Any:

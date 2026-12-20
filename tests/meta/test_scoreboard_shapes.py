@@ -54,3 +54,47 @@ def test_the_counter_itself_reads_a_renamed_dims_read():
     sites = [s for s in sb.downstream_derivation_sites() if reason in s]
     assert sites, "the counter must read the wrapper set it derives"
     assert any("compose.py" in s for s in sites), sites
+
+
+def test_cycles_uses_linear_tarjan_scc_for_any_cycle_length():
+    # Dense 30-node DAG: path enumeration explodes combinatorially, SCC is O(V+E).
+    dag = {f"m{i}": {f"m{j}" for j in range(i + 1, 30)} for i in range(30)}
+    assert sb.cycles(dag) == set()
+
+    # Self-loops are not multi-module import cycles; sink-only targets outside `edges` are safe.
+    self_only = {"a": {"a", "external"}, "b": {"a"}}
+    assert sb.cycles(self_only) == set()
+
+    # Cycle longer than the retired length-12 cap is still caught.
+    long_ring = {f"n{i:02d}": {f"n{(i + 1) % 20:02d}"} for i in range(20)}
+    assert sb.cycles(long_ring) == {tuple(f"n{i:02d}" for i in range(20))}
+
+    # Overlapping cycles collapse to one maximal SCC; disconnected cycles stay separate.
+    mixed = {
+        "a": {"b"},
+        "b": {"a", "c"},
+        "c": {"b", "d"},
+        "d": set(),
+        "x": {"y"},
+        "y": {"x"},
+    }
+    assert sb.cycles(mixed) == {("a", "b", "c"), ("x", "y")}
+
+
+def test_live_arch_import_graph_resolves_packages_and_is_acyclic():
+    edges, _ = sb.import_graph()
+    # Package __init__.py relative imports resolve inside the package itself.
+    pi_edges = edges["backend.arch.eval.program_index"]
+    assert "backend.arch.eval.program_index.walk" in pi_edges
+    assert "backend.arch.eval.walk" not in pi_edges
+    # `from backend.arch import cache_families` targets the submodule, not __init__.
+    assert "backend.arch.cache_families" in edges["backend.arch.schema.cache"]
+    assert "backend.arch" not in edges["backend.arch.schema.cache"]
+    # Every edge inside backend/arch forms an acyclic graph.
+    arch_edges = {
+        mod: {t for t in targets if t.startswith("backend.arch")}
+        for mod, targets in edges.items()
+        if mod.startswith("backend.arch")
+    }
+    assert sb.cycles(arch_edges) == set()
+

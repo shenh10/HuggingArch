@@ -43,8 +43,8 @@ def _mask(node: Any) -> Tuple[int, int]:
         {k: raw[k] for k in ("is_causal", "is_chunked") if k in raw}))
 
 
-def run_attention_mask_check(resolved: Any) -> List[Finding]:
-    program = Program.of(resolved)
+def run_attention_mask_check(resolved: Any, *, ctx=None) -> List[Finding]:
+    program = ctx.program if ctx is not None else Program.of(resolved)
     encoders = program.encoder_uids
     out: List[Finding] = []
     seen = set()

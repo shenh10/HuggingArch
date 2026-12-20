@@ -18,6 +18,7 @@ from dataclasses import asdict, dataclass, field
 from typing import Any, Callable, Dict, List, Sequence, Tuple
 
 
+from ._eval_context import EvalContext
 from ._finding import Finding
 from ._matching import (
     CheckpointJoin,
@@ -53,7 +54,6 @@ from ._ablation import AblationLever, lever_disabled, parse_disabled
 from backend.arch.eval.checkpoint import Reconciliation
 from backend.arch.eval.dim import value_of
 from backend.arch.eval.program import Program
-from backend.arch.eval.transforms import Deployment
 from backend.custom_id import is_custom_id
 
 
@@ -185,18 +185,19 @@ def _spec_block_breakdown(model_result):
     return spec_blocks
 
 
-def _stream_pairings(resolved) -> list:
+def _stream_pairings(resolved, *, program: Program | None = None) -> list:
     """`Program.stream_pairings`, one dict per element and reader."""
-    return [asdict(row) for row in Program.of(resolved).stream_pairings]
+    prog = program if program is not None else Program.of(resolved)
+    return [asdict(row) for row in prog.stream_pairings]
 
 
-def _whole_stream_pairings(resolved) -> list:
+def _whole_stream_pairings(resolved, *, program: Program | None = None) -> list:
     """`Program.whole_stream_pairings`, one dict per reader of a whole
     stream or its prefix: each derived group of a `read: all` stack, each
     node that joins a stream (`read: concat`), and a model-level op
     reading a whole stream, as a history or joined."""
-    return [asdict(row)
-            for row in Program.of(resolved).whole_stream_pairings]
+    prog = program if program is not None else Program.of(resolved)
+    return [asdict(row) for row in prog.whole_stream_pairings]
 
 
 def _storage_coverage(model_result, hf_data):
@@ -273,8 +274,10 @@ def _merged(first: Any, more: Any) -> Any:
 class _Checks:
     """Every check module's findings for one validate() run, in run order."""
 
-    def __init__(self, model_id, resolved, config, model_result, hf_data):
+    def __init__(self, model_id, resolved, config, model_result, hf_data,
+                 *, ctx: EvalContext | None = None):
         self.model_result = model_result
+        self._ctx = ctx if ctx is not None else EvalContext(resolved)
         #: Every check this run ran, and the ones it had nothing to read for
         #: (a model stored without a checkpoint), by label — the verdict's
         #: own account of what it judged (`checks` in the result).
@@ -288,13 +291,15 @@ class _Checks:
         # (missing residual adds, reordered norms, etc.). Purely best-effort
         # — quiet when forward source isn't available.
         self.structural_warnings = self._run(
-            "structural check", _run_structural_checks, model_id, resolved)
+            "structural check", _run_structural_checks, model_id, resolved,
+            ctx=self._ctx)
         # Cache-write quantisation: a cache has no checkpoint bytes to diff,
         # so the forward's own writes are the witness — a write it quantises
         # first wants a cache slot stored at that format. Hints, never a
         # gate. See _cache_writes.py.
         self.structural_warnings += self._run(
-            "cache write check", run_cache_write_check, model_id, resolved)
+            "cache write check", run_cache_write_check, model_id, resolved,
+            ctx=self._ctx)
 
         # Shape consistency: for every primitive op in every used block
         # template, the analysis-derived input shape (from its incoming edge)
@@ -342,7 +347,7 @@ class _Checks:
         # attributes the bytes diff is blind to.
         self.type_contract_warnings = self._run(
             "type-contract checks", run_type_contract_checks, model_id,
-            resolved, analysis=model_result.analysis)
+            resolved, analysis=model_result.analysis, ctx=self._ctx)
 
         # A score that reads through a selection (`select` operand) reads a
         # bounded number of positions; every cached tensor its keys come
@@ -402,7 +407,8 @@ class _Checks:
         # a broken module (crash / non-finite / non-batch-linear) before
         # publish, especially newly-authored ones the static checks can't vet.
         self.module_exec_warnings = self._run(
-            "module-exec checks", run_module_exec_checks, resolved)
+            "module-exec checks", run_module_exec_checks, resolved,
+            ctx=self._ctx)
 
         # Soft-fidelity facts the numeric anchors are blind to (both WARN,
         # never gate): the FFN activation vs the config's declared
@@ -410,7 +416,7 @@ class _Checks:
         # model the block topology from. See _activation.py.
         def _activation():
             from ._activation import run_activation_check
-            return run_activation_check(resolved, config)
+            return run_activation_check(resolved, config, ctx=self._ctx)
 
         def _forward_source():
             from ._activation import run_forward_source_completeness_check
@@ -432,7 +438,7 @@ class _Checks:
         # the check module.
         def _param_config():
             from ._activation import run_param_config_check
-            return run_param_config_check(resolved, config)
+            return run_param_config_check(resolved, config, ctx=self._ctx)
 
         param_config = self._run("param-config check", _param_config)
         self.param_config_errors = [
@@ -451,7 +457,7 @@ class _Checks:
         # arithmetic either way, so no numeric anchor sees it. See
         # _rotary_positions.py.
         def _rotary():
-            return run_rotary_position_check(resolved, config)
+            return run_rotary_position_check(resolved, config, ctx=self._ctx)
 
         self.rotary_position_errors = self._run(
             "rotary-position check", _rotary)
@@ -459,7 +465,8 @@ class _Checks:
         # stated inside an encoder stack, one mask per attention, a
         # bidirectional band symmetric. See _attention_masks.py.
         self.attention_mask_errors = self._run(
-            "attention-mask check", run_attention_mask_check, resolved)
+            "attention-mask check", run_attention_mask_check, resolved,
+            ctx=self._ctx)
         # Stream anchors no recorded source could check are reported here,
         # not gated: the spec cannot supply the missing source.
         self.forward_source_warnings = self._run(
@@ -472,7 +479,8 @@ class _Checks:
         # engine's computed values in this model's dim context. A violation
         # means the spec drifted from the locked source fact.
         self.axiom_warnings = self._run(
-            "axiom checks", run_axiom_checks, model_id, resolved)
+            "axiom checks", run_axiom_checks, model_id, resolved,
+            ctx=self._ctx)
 
         # Per-layer schedule exhaustiveness: when a spec drives a per-layer
         # template from a `config_list`, every value that list actually takes
@@ -492,7 +500,8 @@ class _Checks:
         # recorded source to check are noted with the forward-source warnings
         # above. See _cross_layer_channels.py.
         self.cross_layer_warnings = self._run(
-            "cross-layer stream check", run_cross_layer_checks, model_id, resolved)
+            "cross-layer stream check", run_cross_layer_checks, model_id,
+            resolved, ctx=self._ctx)
 
         # Packing / quant-scheme consistency: decompose the byte product back
         # into (stored element count, stored dtype) and anchor each
@@ -547,7 +556,7 @@ class _Checks:
         self.analysable_errors = self._run(
             "analysability check", run_analysable_check,
             resolved, model_result.analysis,
-            ledger_built=not self.weight_ledger_errors)
+            ledger_built=not self.weight_ledger_errors, ctx=self._ctx)
 
         # A tie against the checkpoint's names: `tied_weight.checkpoint_copy`
         # is declared exactly when the file still ships the tied layer's own
@@ -586,8 +595,8 @@ class _Checks:
         every component in the form that phase runs. Built once per validate
         and shared with the packing checks, so covering the decode graph with
         the graph-internal gates costs no second walk."""
-        return Deployment(Program.of(self._resolved)).at(
-            batch=1, input_tokens=1).during("decode").checkpoint()
+        return self._ctx.analysis(
+            "decode", checkpoint=True, batch=1, input_tokens=1)
 
     def _over_both_graphs(self, gate):
         """`gate(analysis)` over the prefill walk and the decode walk, merged
@@ -995,22 +1004,23 @@ def _evaluate_spec(model_id, spec_name, config, overlay_dir, hf_data, _off,
 
         # Unstated dims (Qb, Ob, …) are filled once in `resolve_dimensions`.
 
-        # Compute spec params through the eval data model. The compatibility
-        # projection is the temporary boundary for validator response fields; the
-        # accounting itself comes from Analysis layers.
-        from backend.arch.eval.projection import project_model
-
-        model_result = _run_stage("projection", spec, lambda: project_model(resolved, checkpoint=True))
+        # Compute spec params through the shared EvalContext so every check
+        # reads the same Program and reuses symbolic prefill/decode walks.
+        ctx = EvalContext(resolved)
+        model_result = _run_stage("projection", spec, ctx.model_report)
 
         spec_blocks = _spec_block_breakdown(model_result)
         stream_pairings = _run_stage(
-            "projection", spec, lambda: _stream_pairings(resolved))
+            "projection", spec,
+            lambda: _stream_pairings(resolved, program=ctx.program))
         whole_stream_pairings = _run_stage(
-            "projection", spec, lambda: _whole_stream_pairings(resolved))
+            "projection", spec,
+            lambda: _whole_stream_pairings(resolved, program=ctx.program))
 
         checks = _run_stage(
             "checks", spec,
-            lambda: _Checks(model_id, resolved, config, model_result, hf_data),
+            lambda: _Checks(model_id, resolved, config, model_result, hf_data,
+                            ctx=ctx),
         )
 
         if hf_data is not None:

@@ -81,9 +81,10 @@ class _StreamShapeCheck:
     not walk is one finding carrying the walk's refusal.
     """
 
-    def __init__(self, resolved, program: Program):
+    def __init__(self, resolved, program: Program, *, ctx=None):
         self.resolved = resolved
         self.program = program
+        self._ctx = ctx
         spec = resolved.spec
         #: `(stack position, stream) -> declaration`, for authored shapes.
         self.shaped = {
@@ -95,8 +96,12 @@ class _StreamShapeCheck:
         if not self.shaped:
             return []
         try:
-            analysis = Deployment(self.program).at(
-                batch=1, input_tokens=4096).analyze()
+            analysis = (
+                self._ctx.analysis("prefill", batch=1, input_tokens=4096)
+                if self._ctx is not None
+                else Deployment(self.program).at(
+                    batch=1, input_tokens=4096).analyze()
+            )
         except Exception as exc:
             return [Finding(
                 kind="stream_shape_unjudged", template="<model>",
@@ -218,7 +223,7 @@ def _read_across_stacks(spec, owner, stream: str) -> bool:
         for stack in stacks(value))
 
 
-def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
+def run_cross_layer_checks(model_id: str, resolved, *, ctx=None) -> List[dict]:
     """Return a list of cross-layer stream warnings."""
     warnings: List[dict] = []
     source = _recorded_source(model_id)
@@ -240,7 +245,7 @@ def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
     # declaration of that stack binds is not its writer or reader; an
     # assignment this config selects no layer of still declares one (a
     # shared spec's reader layers may be absent from one model).
-    program = Program.of(resolved)
+    program = ctx.program if ctx is not None else Program.of(resolved)
     names = spec.stream_names()
     appended = {name for name in program.ir.streams if name in names.produced}
     layers = dict(spec.layer_paths())
@@ -298,7 +303,7 @@ def run_cross_layer_checks(model_id: str, resolved) -> List[dict]:
     )
 
     # 3. declared shape vs the walked shape of each writing node.
-    warnings.extend(_StreamShapeCheck(resolved, program).run())
+    warnings.extend(_StreamShapeCheck(resolved, program, ctx=ctx).run())
     return warnings
 
 

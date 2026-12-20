@@ -133,7 +133,9 @@ class Evaluator:
         which the walk keeps for its readers (`Analysis.domain`)."""
         domain = Domain(value for frame in (binding, *encoder_bindings.values())
                         for value in frame.flat().values())
-        with assuming(domain=domain) as assumed:
+        spec = self.program.spec
+        with dim_registry.spec_scope(spec.dim_symbols, spec.name), \
+                assuming(domain=domain) as assumed:
             analysis = self._run(binding, encoder_bindings)
         analysis.assumptions = tuple(assumed.held)
         analysis.domain = domain

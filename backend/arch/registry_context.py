@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from types import MappingProxyType
 from typing import Iterator, Mapping
 
-from .dims import LOCAL, LocalSymbolLayer, pending_overlay_entries
+from .dims import pending_overlay_entries
 from .ops_base import OP_REGISTRY, _CANONICAL_DIMS
 from .registry_projection import CONFIG_NAME_TO_OP
 from .registry_lock import REGISTRY_LOCK
@@ -27,7 +27,6 @@ class RegistrySnapshot:
     config_names: Mapping[str, str]
     canonical_dims: Mapping[str, object]
     pending_dims: Mapping[str, Mapping[str, object]]
-    local_dims: Mapping[int, LocalSymbolLayer]
 
     def install(self) -> None:
         """Replace process-global state with this explicit snapshot."""
@@ -38,7 +37,6 @@ class RegistrySnapshot:
             CONFIG_NAME_TO_OP.update(self.config_names)
             _CANONICAL_DIMS.clear()
             _CANONICAL_DIMS.update(self.canonical_dims)
-            LOCAL.restore(self.local_dims)
             _install_pending_overlay(self.pending_dims)
 
 
@@ -51,7 +49,7 @@ class RegistryConfiguration:
 
 
 def registry_snapshot() -> RegistrySnapshot:
-    """Copy the op, config, canonical, pending, and local-dim registries."""
+    """Copy the op, config, canonical, and pending-dim registries."""
     with REGISTRY_LOCK:
         return RegistrySnapshot(
             ops=MappingProxyType(dict(OP_REGISTRY)),
@@ -60,7 +58,6 @@ def registry_snapshot() -> RegistrySnapshot:
             pending_dims=MappingProxyType(
                 {name: MappingProxyType(dict(entry))
                  for name, entry in pending_overlay_entries().items()}),
-            local_dims=LOCAL.layers_snapshot(),
         )
 
 

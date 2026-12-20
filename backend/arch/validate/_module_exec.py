@@ -50,7 +50,9 @@ def _top_templates(resolved) -> List[str]:
         meta.template_name for meta in iter_blocks(resolved)))
 
 
-def run_module_exec_checks(resolved, new_components: Optional[Set[str]] = None) -> List[dict]:
+def run_module_exec_checks(
+    resolved, new_components: Optional[Set[str]] = None, *, ctx=None,
+) -> List[dict]:
     """Run each block template the model uses through eval at basic
     configs and assert it computes sanely. Best-effort; never raises."""
     out: List[dict] = []
@@ -70,8 +72,10 @@ def run_module_exec_checks(resolved, new_components: Optional[Set[str]] = None) 
     def _project(batch: int) -> None:
         nonlocal analysis_error
         try:
-            analyses[batch] = project_blocks(
-                resolved, batch=batch, input_tokens=_S0,
+            analyses[batch] = (
+                ctx.project_blocks(batch=batch, input_tokens=_S0)
+                if ctx is not None
+                else project_blocks(resolved, batch=batch, input_tokens=_S0)
             )
         except Exception as exc:
             analysis_error = analysis_error or exc
@@ -133,22 +137,25 @@ def run_module_exec_checks(resolved, new_components: Optional[Set[str]] = None) 
                 extra={"new": is_new},
             ))
 
-    out.extend(_kv_sanity(resolved))
+    out.extend(_kv_sanity(resolved, ctx=ctx))
     return out
 
 
-def _kv_sanity(resolved) -> List[dict]:
+def _kv_sanity(resolved, *, ctx=None) -> List[dict]:
     """Run the per-token KV cache at a basic inference config (bf16) and
     assert the result is finite & non-negative. Catches KV topologies that
     blow up or go nonsensical — the 128TB family at the inference layer."""
     try:
         from backend.arch.eval.cache_view import cache_view_from_analysis
-        from backend.arch.eval.program import Program
-        from backend.arch.eval.transforms import Deployment
-        from backend.arch.layout.parallel_config import ParallelConfig
-        analysis = Deployment(
-            Program.of(resolved), config=ParallelConfig(),
-        ).at(batch=1, input_tokens=128, logit_positions=1).analyze()
+        if ctx is not None:
+            analysis = ctx.analysis("prefill", batch=1, input_tokens=_S0)
+        else:
+            from backend.arch.eval.program import Program
+            from backend.arch.eval.transforms import Deployment
+            from backend.arch.layout.parallel_config import ParallelConfig
+            analysis = Deployment(
+                Program.of(resolved), config=ParallelConfig(),
+            ).at(batch=1, input_tokens=_S0, logit_positions=1).analyze()
         reader = cache_view_from_analysis(analysis)
     except Exception as exc:
         return [Finding(

@@ -25,14 +25,15 @@ no meaning anyone could look up.
 the registry rather than literals, which is the whole point: adding a symbol
 is one edit, and forgetting one is a load error rather than a tensor that
 silently never shards. They are read when asked, never copied at import,
-because the registry a running process answers from is dims.yaml plus the
-symbols the specs it has loaded declare for themselves (`LocalSymbols`).
+because the registry answers from dims.yaml plus the current execution
+context's spec-local `dim_symbols:` (`local_symbols_context` / `spec_scope`)
+with no process-global local-symbol mutation.
 """
 from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
-from contextlib import contextmanager
-import itertools
+from contextlib import contextmanager, nullcontext
+from contextvars import ContextVar
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -632,182 +633,14 @@ def _names_in(expr: str) -> FrozenSet[str]:
 
 
 
-class LocalSymbols:
-    """The symbols specs declare for themselves (`dim_symbols:`), installed
-    for as long as the loader that loaded each spec holds it.
-
-    Gates never read this: whether a spec may bind a name is asked of
-    dims.yaml and that spec's own declarations (`registered_for`). The
-    runtime projections (`world_of`, `capabilities_of`, the shard policy)
-    read dims.yaml plus every live layer, because they are asked by name with
-    no spec in hand; the gate guarantees a spec only asks about names it
-    declared. One lock covers checks, installs and the merged table."""
-
-    def __init__(self) -> None:
-        # The process registry lock, not a private second lock: a snapshot or
-        # isolation context must be atomic with the op registry and pending
-        # overlay it can be restored beside.
-        self._layers: Dict[int, Tuple[str, Dict[str, DimSymbol]]] = {}
-        self._tokens = itertools.count(1)
-        self._merged: Optional[Dict[str, DimSymbol]] = None
-
-    def parse(self, owner: str,
-              entries: Mapping[str, Any]) -> Dict[str, DimSymbol]:
-        """Each row through the constructor dims.yaml is loaded with, plus
-        the rules for a row a spec writes. Raises with the fix."""
-        if not isinstance(entries, Mapping):
-            raise ValueError(
-                f"dim_symbols must map a symbol to its row (kind, "
-                f"shardable_by, group, meaning), got {type(entries).__name__}")
-        base, groups, worlds = _load_base()
-        slugs = {g.slug for g in groups}
-        out: Dict[str, DimSymbol] = {}
-        for name, entry in entries.items():
-            name = str(name)
-            if name in base:
-                sym = base[name]
-                raise ValueError(
-                    f"dim_symbols.{name}: {name!r} is registered in "
-                    f"backend/arch/dims.yaml (kind {sym.kind}, meaning: "
-                    f"{sym.meaning.strip()}). Delete this declaration and bind "
-                    f"the registered symbol if it is the same quantity; "
-                    f"otherwise declare the new quantity under another name.")
-            if not _IDENT.fullmatch(name) or not _is_plain_name(name):
-                raise ValueError(
-                    f"dim_symbols.{name}: {name!r} is not usable as an axis "
-                    f"name (an identifier that is neither a law operator nor "
-                    f"a name SymPy reads as a builtin, such as `beta`, `E`, "
-                    f"`I`). Choose a descriptive name like the dims.yaml "
-                    f"ones: `n_` for a count, `d_` for a width, `s_` for "
-                    f"positions.")
-            # `used_by` is stamped at promotion; only the engine supplies;
-            # `aliases` belongs only to global symbols in dims.yaml.
-            authored = [f for f in ("used_by", "engine_supplied", "aliases")
-                        if isinstance(entry, Mapping) and f in entry]
-            if authored:
-                raise ValueError(
-                    f"dim_symbols.{name}: remove {authored}. `used_by` is "
-                    f"written when the symbol is promoted into dims.yaml, a "
-                    f"spec's symbols are bound by the spec (not supplied by "
-                    f"the engine), and `aliases` is reserved for global "
-                    f"symbols in dims.yaml — if a local symbol represents the "
-                    f"same physical quantity, reuse the globally registered "
-                    f"symbol directly.")
-            try:
-                sym = _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
-            except ValueError as e:
-                raise ValueError(
-                    f"dim_symbols.{name}: "
-                    f"{str(e).removeprefix('dims.yaml: ')}") from None
-            out[name] = sym
-        for name, sym in out.items():
-            unknown = sorted(
-                ident for ident in sym.reads | sym.bound_reads
-                if ident not in base and ident not in out)
-            if unknown:
-                field = ("derived" if sym.derived else "default"
-                         if sym.default else "at_most")
-                raise ValueError(
-                    f"dim_symbols.{name}: `{field}:` names "
-                    f"{unknown}, which neither dims.yaml nor this spec's "
-                    f"dim_symbols declares.")
-        return out
-
-    def declare(self, owner: str, entries: Mapping[str, Any]) -> Optional[int]:
-        """Install `owner`'s declarations; returns the token that withdraws
-        them, or None when there are none."""
-        if not entries:
-            return None
-        with REGISTRY_LOCK:
-            parsed = self.parse(owner, entries)
-            for name, sym in parsed.items():
-                # Another record's layer is neither named nor quoted.
-                for _owner, layer in self._layers.values():
-                    held = layer.get(name)
-                    if held is None or _numeric(held) == _numeric(sym):
-                        continue
-                    raise ValueError(
-                        f"dim_symbols.{name}: another spec loaded in this "
-                        f"server classifies {name!r} differently on kind / "
-                        f"shardable_by / derived / default; this spec says "
-                        f"kind {sym.kind}, shardable_by "
-                        f"{list(sym.shardable_by)}"
-                        f"{f', derived {sym.derived}' if sym.derived else ''}"
-                        f"{f', default {sym.default}' if sym.default else ''}. "
-                        f"Rename the symbol.")
-            token = next(self._tokens)
-            self._layers[token] = (owner, parsed)
-            self._merged = None
-            return token
-
-    def withdraw(self, token: Optional[int]) -> None:
-        if token is None:
-            return
-        with REGISTRY_LOCK:
-            if self._layers.pop(token, None) is not None:
-                self._merged = None
-
-    def layers_snapshot(self) -> Mapping[int, "LocalSymbolLayer"]:
-        """An immutable copy of the live layers, keyed by their tokens."""
-        with REGISTRY_LOCK:
-            return MappingProxyType({
-                token: LocalSymbolLayer(
-                    owner=owner,
-                    symbols=MappingProxyType(dict(layer)),
-                )
-                for token, (owner, layer) in self._layers.items()
-            })
-
-    def restore(self, layers: Mapping[int, "LocalSymbolLayer"]) -> None:
-        """Replace the live layers with an explicit snapshot."""
-        with REGISTRY_LOCK:
-            self._layers = {
-                token: (layer.owner, dict(layer.symbols))
-                for token, layer in layers.items()
-            }
-            self._merged = None
-
-    def install_only(self, owner: str,
-                     entries: Mapping[str, Any]) -> None:
-        """Parse and install `owner` as the sole local layer.
-
-        Parsing happens before replacement, so an invalid row leaves the
-        current layers untouched. Callers that need the old layers back must
-        hold a snapshot.
-        """
-        parsed = self.parse(owner, entries or {})
-        with REGISTRY_LOCK:
-            self._layers.clear()
-            if parsed:
-                token = next(self._tokens)
-                self._layers[token] = (owner, parsed)
-            self._merged = None
-
-    def merged(self) -> Dict[str, DimSymbol]:
-        """dims.yaml ∪ every live layer. A dict merge, not a re-parse.
-
-        The fast path reads `_merged` without the lock. A reader racing an
-        `add` / `withdraw` may get the table built before that change: a
-        whole table, never a half-merged one, because a table is only ever
-        published complete and never mutated after."""
-        merged = self._merged
-        if merged is not None:
-            return merged
-        with REGISTRY_LOCK:
-            if self._merged is None:
-                table = dict(_load_base()[0])
-                for _owner, layer in self._layers.values():
-                    for name, sym in layer.items():
-                        table.setdefault(name, sym)
-                self._merged = table
-            return self._merged
-
-    def reset(self) -> None:
-        """Forget the merged table (the base changed)."""
-        with REGISTRY_LOCK:
-            self._merged = None
-
-
+#: Thread- and async-task-local spec `dim_symbols:` active for the current
+#: operation (`local_symbols_context` / `spec_scope`). None outside a spec
+#: scope, so process-global `dims.*` reads stay pure `dims.yaml` (+ pending
+#: overlay) with zero cross-spec mutation or global lock contention.
+_ACTIVE_LOCAL_SYMBOLS: ContextVar[Optional[Mapping[str, DimSymbol]]] = ContextVar(
+    "huggingarch_active_local_dim_symbols",
+    default=None,
+)
 
 
 def _is_plain_name(name: str) -> bool:
@@ -816,74 +649,116 @@ def _is_plain_name(name: str) -> bool:
     return name not in LAW_OPERATORS and name not in vars(sp)
 
 
-def _numeric(sym: DimSymbol) -> Tuple[Any, ...]:
-    """The fields of a symbol that change a number: what it counts, who may
-    split it, and its value when unbound. Two live spec-local declarations of
-    one name must agree on these; `meaning` / `config` / `group` are
-    documentation and may differ. Promotion compares every field but
-    `used_by`."""
-    return (sym.kind, frozenset(sym.shardable_by), sym.derived, sym.default)
-
-
-@dataclass(frozen=True)
-class LocalSymbolLayer:
-    """One spec-local dim layer in a snapshot."""
-
-    owner: str
-    symbols: Mapping[str, DimSymbol]
-
-
-@dataclass(frozen=True)
-class LocalSymbolSnapshot:
-    """A point-in-time copy of every live spec-local dim layer."""
-
-    layers: Mapping[int, LocalSymbolLayer]
-
-    def install(self) -> None:
-        """Restore exactly these layers."""
-        LOCAL.restore(self.layers)
-
-
-LOCAL = LocalSymbols()
-
-
-def declare_local(owner: str, entries: Mapping[str, Any]) -> Optional[int]:
-    """Install a spec's `dim_symbols:` (see `LocalSymbols`)."""
-    return LOCAL.declare(owner, entries)
-
-
-def withdraw_local(token: Optional[int]) -> None:
-    LOCAL.withdraw(token)
-
-
-def local_layers_snapshot() -> LocalSymbolSnapshot:
-    """Copy the live spec-local layers for explicit restore."""
-    return LocalSymbolSnapshot(layers=LOCAL.layers_snapshot())
+def _parse_local_symbols(
+    owner: str, entries: Mapping[str, Any],
+) -> Mapping[str, DimSymbol]:
+    """Validate and parse a spec's `dim_symbols:` rows through the same
+    constructor dims.yaml uses. Pure: mutates no global state."""
+    if not isinstance(entries, Mapping):
+        raise ValueError(
+            f"dim_symbols must map a symbol to its row (kind, "
+            f"shardable_by, group, meaning), got {type(entries).__name__}")
+    if not entries:
+        return MappingProxyType({})
+    base, groups, worlds = _load_base()
+    slugs = {g.slug for g in groups}
+    out: Dict[str, DimSymbol] = {}
+    for name, entry in entries.items():
+        name = str(name)
+        if name in base:
+            sym = base[name]
+            raise ValueError(
+                f"dim_symbols.{name}: {name!r} is registered in "
+                f"backend/arch/dims.yaml (kind {sym.kind}, meaning: "
+                f"{sym.meaning.strip()}). Delete this declaration and bind "
+                f"the registered symbol if it is the same quantity; "
+                f"otherwise declare the new quantity under another name.")
+        if not _IDENT.fullmatch(name) or not _is_plain_name(name):
+            raise ValueError(
+                f"dim_symbols.{name}: {name!r} is not usable as an axis "
+                f"name (an identifier that is neither a law operator nor "
+                f"a name SymPy reads as a builtin, such as `beta`, `E`, "
+                f"`I`). Choose a descriptive name like the dims.yaml "
+                f"ones: `n_` for a count, `d_` for a width, `s_` for "
+                f"positions.")
+        # `used_by` is stamped at promotion; only the engine supplies;
+        # `aliases` belongs only to global symbols in dims.yaml.
+        authored = [f for f in ("used_by", "engine_supplied", "aliases")
+                    if isinstance(entry, Mapping) and f in entry]
+        if authored:
+            raise ValueError(
+                f"dim_symbols.{name}: remove {authored}. `used_by` is "
+                f"written when the symbol is promoted into dims.yaml, a "
+                f"spec's symbols are bound by the spec (not supplied by "
+                f"the engine), and `aliases` is reserved for global "
+                f"symbols in dims.yaml — if a local symbol represents the "
+                f"same physical quantity, reuse the globally registered "
+                f"symbol directly.")
+        try:
+            sym = _parse_symbol(name, entry, slugs=slugs, worlds=worlds)
+        except ValueError as e:
+            raise ValueError(
+                f"dim_symbols.{name}: "
+                f"{str(e).removeprefix('dims.yaml: ')}") from None
+        out[name] = sym
+    for name, sym in out.items():
+        unknown = sorted(
+            ident for ident in sym.reads | sym.bound_reads
+            if ident not in base and ident not in out)
+        if unknown:
+            field = ("derived" if sym.derived else "default"
+                     if sym.default else "at_most")
+            raise ValueError(
+                f"dim_symbols.{name}: `{field}:` names "
+                f"{unknown}, which neither dims.yaml nor this spec's "
+                f"dim_symbols declares.")
+    return MappingProxyType(out)
 
 
 @contextmanager
 def local_symbols_context(
-    entries: Mapping[str, Any], owner: str = "",
+    entries: Optional[Mapping[str, Any]], owner: str = "",
 ) -> Iterator[Mapping[str, DimSymbol]]:
-    """See the base registry plus only `entries`, then restore all layers.
+    """See the base registry plus only `entries` in the current thread/task.
 
-    The lock is held for the body. Code inside the context may use global
-    projections (`dims.get`, the shard policy) without inheriting another
-    loaded spec's local vocabulary; code outside it still sees the loader's
-    complete live layers.
+    No process-global state is mutated and no global lock is held: concurrent
+    specs declaring local symbols with the same name never block or collide
+    with each other, and nested empty entries isolate the inner call from any
+    outer spec's local vocabulary.
     """
-    with REGISTRY_LOCK:
-        before = LOCAL.layers_snapshot()
-        LOCAL.install_only(owner, entries)
+    if not entries:
+        token = _ACTIVE_LOCAL_SYMBOLS.set(None)
         try:
-            yield LOCAL.merged()
+            yield _load_base()[0]
         finally:
-            LOCAL.restore(before)
+            _ACTIVE_LOCAL_SYMBOLS.reset(token)
+        return
+    if all(isinstance(v, DimSymbol) for v in entries.values()):
+        parsed: Mapping[str, DimSymbol] = MappingProxyType(dict(entries))
+    else:
+        parsed = _parse_local_symbols(owner, entries)
+    token = _ACTIVE_LOCAL_SYMBOLS.set(parsed)
+    try:
+        yield _load()[0]
+    finally:
+        _ACTIVE_LOCAL_SYMBOLS.reset(token)
+
+
+def spec_scope(entries: Optional[Mapping[str, Any]], owner: str = ""):
+    """Context manager scoping `dims.*` reads to a spec's `dim_symbols:`.
+
+    Fast-path `nullcontext()` when `entries` is empty and no outer local
+    scope is active (every shipped library model); otherwise isolates via
+    `local_symbols_context`.
+    """
+    if not entries and _ACTIVE_LOCAL_SYMBOLS.get() is None:
+        return nullcontext()
+    return local_symbols_context(entries, owner)
 
 
 def local_symbols(entries: Mapping[str, Any], owner: str = "") -> Dict[str, DimSymbol]:
     """A spec's `dim_symbols:` rows as symbols, checked, not installed."""
-    return LOCAL.parse(owner, entries or {})
+    return dict(_parse_local_symbols(owner, entries or {}))
 
 
 def base_symbols() -> Mapping[str, DimSymbol]:
@@ -900,10 +775,13 @@ def registered_for(local: Optional[Mapping[str, Any]] = None) -> FrozenSet[str]:
 
 def _load() -> Tuple[Dict[str, DimSymbol], Tuple[DimGroup, ...],
                      Dict[str, World]]:
-    """The runtime table: dims.yaml ∪ live spec-local layers, with the
-    base's groups and worlds (a spec cannot declare a world)."""
-    _, groups, worlds = _load_base()
-    return LOCAL.merged(), groups, worlds
+    """The runtime table: dims.yaml (+ pending overlay) plus the current
+    execution context's spec-local symbols, if any."""
+    base, groups, worlds = _load_base()
+    active = _ACTIVE_LOCAL_SYMBOLS.get()
+    if not active:
+        return base, groups, worlds
+    return {**base, **active}, groups, worlds
 
 
 def parse_row(name: str, entry: Any, registry: Mapping[str, Any]) -> DimSymbol:
@@ -984,8 +862,6 @@ def pending_overlay_entries() -> Mapping[str, Mapping[str, Any]]:
 def _reload_base() -> None:
     _load_base.cache_clear()
     world_by_label.cache_clear()
-    # Only the cached merged table is dropped; live spec-local layers stay.
-    LOCAL.reset()
 
 
 def symbols() -> Mapping[str, DimSymbol]:

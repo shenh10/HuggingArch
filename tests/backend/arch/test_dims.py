@@ -79,9 +79,9 @@ def test_dims_validate_aliases_rejects_unknown_kind_mismatch_and_cycles():
         dims._validate_aliases({"a": cyc_a, "b": cyc_b})
 
 
-def test_local_symbols_and_declare_local_reject_aliases_without_poisoning(monkeypatch):
+def test_local_symbols_reject_aliases_without_poisoning(monkeypatch):
     """Spec-local `dim_symbols:` cannot declare `aliases`, bad entries never
-    install or poison `dims.get()`, and `_load()` stays O(1) via `LOCAL.merged()`."""
+    install or poison `dims.get()`, and `_load()` stays O(1) on the base table."""
     base_row = {
         "kind": "whole",
         "group": "per_arch_one_offs",
@@ -91,11 +91,14 @@ def test_local_symbols_and_declare_local_reject_aliases_without_poisoning(monkey
         with pytest.raises(ValueError, match=r"remove \['aliases'\].*reuse the globally registered symbol"):
             dims.local_symbols({"d_probe_local": {**base_row, "aliases": aliases_val}})
 
-    with pytest.raises(ValueError, match=r"remove \['aliases'\]"):
-        dims.declare_local(
-            "probe_owner",
+    with (
+        pytest.raises(ValueError, match=r"remove \['aliases'\]"),
+        dims.local_symbols_context(
             {"d_probe_local": {**base_row, "aliases": ["does_not_exist"]}},
-        )
+            owner="probe_owner",
+        ),
+    ):
+        pass
     assert "d_probe_local" not in dims.symbols()
     assert dims.get("d_model") is not None
     assert dims.get("d_model").name == "d_model"

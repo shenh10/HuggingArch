@@ -1247,10 +1247,12 @@ class Analysis:
         bindings.  Repeated physical/serving/liveness readers of one cell
         share this reading rather than re-deriving equal symbolic shapes.
         """
-        return self.rule.rank_definitions(
-            self, definitions, global_shape, local_shape, node,
-            query_shapes=query_shapes, query_node=query_node,
-            cache=self._rank_definition_readings)
+        spec = self.program.spec
+        with dims_mod.spec_scope(spec.dim_symbols, spec.name):
+            return self.rule.rank_definitions(
+                self, definitions, global_shape, local_shape, node,
+                query_shapes=query_shapes, query_node=query_node,
+                cache=self._rank_definition_readings)
 
     def physical_shapes(self) -> Any:
         """This analysis's per-rank semantic shapes, derived once.
@@ -1262,7 +1264,9 @@ class Analysis:
         downstream identity caches. The rule answers it (`Rule.rank_shapes`:
         the walk's own shapes under the identity rule)."""
         if self._physical_shape_reading is None:
-            self._physical_shape_reading = self.rule.rank_shapes(self)
+            spec = self.program.spec
+            with dims_mod.spec_scope(spec.dim_symbols, spec.name):
+                self._physical_shape_reading = self.rule.rank_shapes(self)
         return self._physical_shape_reading
 
     def recount(

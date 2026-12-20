@@ -197,11 +197,14 @@ def quantised_writes(files: List[Dict[str, str]]) -> List[QuantisedWrite]:
     return out
 
 
-def _stored_formats(resolved) -> Iterator[Tuple[CacheFormat, bool, str]]:
+def _stored_formats(resolved, *, ctx=None) -> Iterator[Tuple[CacheFormat, bool, str]]:
     """`(format, quantised, name)` of every per-token cached tensor as
     shipped; quantised is scaled, or narrower than the model's dtype."""
-    analysis = Deployment(Program.of(resolved)).at(
-        batch=1, input_tokens=1).analyze()
+    analysis = (
+        ctx.analysis("prefill", batch=1, input_tokens=1)
+        if ctx is not None
+        else Deployment(Program.of(resolved)).at(batch=1, input_tokens=1).analyze()
+    )
     model_width = float(dtype_bytes(analysis.resolved_precision.model_dtype))
     for entry in cache_mod.derive(analysis).values.values():
         for tensor in entry.tensors:
@@ -211,11 +214,12 @@ def _stored_formats(resolved) -> Iterator[Tuple[CacheFormat, bool, str]]:
                             or fmt.element_bytes < model_width), tensor.name
 
 
-def run_cache_write_check(model_id: str, resolved) -> List[Finding]:
+def run_cache_write_check(model_id: str, resolved, *, ctx=None) -> List[Finding]:
     writes = quantised_writes(recorded_forward_files(model_id))
     if not writes:
         return []
-    formats = list(_stored_formats(resolved))
+    formats = list(_stored_formats(resolved) if ctx is None
+                   else _stored_formats(resolved, ctx=ctx))
     widths = {fmt.element_bytes for fmt, _q, _n in formats}
     tailed = any(fmt.tail is not None for fmt, _q, _n in formats)
     quantised = {name for _f, q, name in formats if q}

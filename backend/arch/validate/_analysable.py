@@ -247,7 +247,7 @@ def _dispatch_gaps(analysis: Any, phase: str) -> List[Refusal]:
 
 
 def run_analysable_check(resolved: Any, prefill_analysis: Any, *,
-                         ledger_built: bool = True) -> List[Finding]:
+                         ledger_built: bool = True, ctx=None) -> List[Finding]:
     """The layout dispatch of every reached op in both phases, and the
     weight identity join at one GPU. The join reads the per-rank weight
     ledger, so it runs only when the ledger built — a ledger that did not
@@ -258,7 +258,11 @@ def run_analysable_check(resolved: Any, prefill_analysis: Any, *,
     except SpecRefusal as exc:
         refusals.append(Refusal.of(exc, deployment="single",
                                    stage="model headline"))
-    decode = Deployment(Program.of(resolved)).during("decode").analyze()
+    decode = (
+        ctx.analysis("decode", batch=1, input_tokens=1)
+        if ctx is not None
+        else Deployment(Program.of(resolved)).during("decode").analyze()
+    )
     refusals += _dispatch_gaps(decode, "decode")
     if ledger_built:
         try:

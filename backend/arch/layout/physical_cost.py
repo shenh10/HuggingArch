@@ -138,12 +138,14 @@ def _physical_flops_and_bindings(
             for uid, record in analysis.flops_bindings.values.items()
         }
         return values, bindings
-    shapes = (
-        kernel_shapes
-        if kernel_shapes is not None
-        else physical_kernel_shapes(analysis)
-    )
-    return _project_flops(analysis, shapes)
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        shapes = (
+            kernel_shapes
+            if kernel_shapes is not None
+            else physical_kernel_shapes(analysis)
+        )
+        return _project_flops(analysis, shapes)
 
 
 def physical_traffic_geometry(
@@ -153,6 +155,18 @@ def physical_traffic_geometry(
     projection: Optional[PhysicalProjection] = None,
 ) -> traffic_mod.TrafficGeometry:
     """Physical shapes, storage formats and cache geometry for HBM traffic."""
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        return _physical_traffic_geometry(
+            analysis, artifacts=artifacts, projection=projection)
+
+
+def _physical_traffic_geometry(
+    analysis: Analysis,
+    *,
+    artifacts: Optional[Tuple[PhysicalArtifact, ...]] = None,
+    projection: Optional[PhysicalProjection] = None,
+) -> traffic_mod.TrafficGeometry:
     proj = _projection(analysis, artifacts, projection)
     rows = proj.artifacts
     stored = {

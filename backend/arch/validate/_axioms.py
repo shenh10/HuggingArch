@@ -527,10 +527,14 @@ def _check_unbound_consts(analysis) -> List[Finding]:
     return out
 
 
-def _analyze(resolved, phase: str = "prefill", *, checkpoint: bool = False):
+def _analyze(resolved, phase: str = "prefill", *, checkpoint: bool = False,
+             ctx=None):
     """Run one analysis of the whole model at one token (stored lengths stay
     symbolic in the cache length). `checkpoint=True` includes encoder stacks
     so scoped tower ops (such as vision clamps) are inspected too."""
+    if ctx is not None:
+        return ctx.analysis(
+            phase, checkpoint=checkpoint, batch=1, input_tokens=1)
     dep = Deployment(Program.of(resolved)).during(phase).at(
         batch=1, input_tokens=1)
     return dep.checkpoint() if checkpoint else dep.analyze()
@@ -553,7 +557,7 @@ def _calls(resolved, phase: str = "prefill",
     return _calls_from(resolved, analysis, phase=phase, only_forms=only_forms)
 
 
-def _check_decode_forms(resolved) -> List[dict]:
+def _check_decode_forms(resolved, *, ctx=None) -> List[dict]:
     """The same judgement over the components a DECODE phase runs instead.
 
     A dense component's `decode_variant:` form is not called by the prefill
@@ -569,7 +573,7 @@ def _check_decode_forms(resolved) -> List[dict]:
     if not any(bg.decode_variant
                for _, bg in iter_reachable_components(resolved)):
         return []
-    analysis = _analyze(resolved, "decode")
+    analysis = _analyze(resolved, "decode", ctx=ctx)
     out: List[dict] = _check_unbound_consts(analysis)
     for call in _calls_from(resolved, analysis, phase="decode", only_forms=True):
         out.extend(call.judge())
@@ -590,7 +594,7 @@ def _distinct(findings: List[Finding]) -> List[Finding]:
     return out
 
 
-def run_axiom_checks(model_id: str, resolved) -> List[dict]:
+def run_axiom_checks(model_id: str, resolved, *, ctx=None) -> List[dict]:
     """Judge every component call's claims and window contract in this
     model's analysis — plus the decode forms it swaps in, plus the
     model-level config-vs-spec window contract and the attention label.
@@ -599,7 +603,7 @@ def run_axiom_checks(model_id: str, resolved) -> List[dict]:
     out: List[Finding] = []
     analysis = None
     try:
-        analysis = _analyze(resolved, "prefill", checkpoint=True)
+        analysis = _analyze(resolved, "prefill", checkpoint=True, ctx=ctx)
         calls = _calls_from(resolved, analysis, phase="prefill")
     except Exception as exc:
         calls = None
@@ -614,7 +618,7 @@ def run_axiom_checks(model_id: str, resolved) -> List[dict]:
         out.extend(_check_config_windowing(resolved, calls))
         out.extend(_check_unbound_consts(analysis))
     try:
-        out.extend(_check_decode_forms(resolved))
+        out.extend(_check_decode_forms(resolved, ctx=ctx))
     except Exception as exc:
         out.append(Finding(kind="axiom_unjudged", template="<decode>",
                            detail=f"the decode forms' analysis raised "

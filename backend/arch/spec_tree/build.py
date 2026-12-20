@@ -927,7 +927,9 @@ def enumerate_blocks(resolved) -> List[BlockMeta]:
     The two paths must stay in lock-step on what counts as a block
     invocation — when this disagrees, downstream consumers silently
     skip leaves or double-count them."""
-    return _BlockEnumerator(resolved).run()
+    spec = resolved.spec
+    with dims_registry.spec_scope(spec.dim_symbols, spec.name):
+        return _BlockEnumerator(resolved).run()
 
 def compute_dispatch_zone(graph) -> set:
     """Set of node names downstream of any `permute` op and upstream
@@ -1012,8 +1014,10 @@ def iter_tree(resolved) -> PublishedSpecIRTree:
                 "IR with RawSpecIRTree.finalize()"
             )
         return cached
-    walker = SpecTreeWalker(resolved)
-    out = walker.build_ir_tree().finalize()
+    spec = resolved.spec
+    with dims_registry.spec_scope(spec.dim_symbols, spec.name):
+        walker = SpecTreeWalker(resolved)
+        out = walker.build_ir_tree().finalize()
     resolved._spec_tree_ir_cache = out
     return out
 

@@ -140,6 +140,8 @@ def test_physical_shapes_use_original_port_index_after_a_missing_input():
                            declaration=None)
 
     class Program:
+        spec = SimpleNamespace(dim_symbols={}, name="probe")
+
         @staticmethod
         def by_uid(uid):
             return node if uid == node.uid else None
@@ -178,6 +180,8 @@ def test_missing_same_rank_input_follows_the_live_output_layout():
                            declaration=None)
 
     class Program:
+        spec = SimpleNamespace(dim_symbols={}, name="probe")
+
         @staticmethod
         def by_uid(uid):
             return node if uid == node.uid else None
@@ -215,6 +219,8 @@ def test_physical_shapes_project_secondary_ports_and_empty_extents():
                            declaration=None)
 
     class Program:
+        spec = SimpleNamespace(dim_symbols={}, name="probe")
+
         @staticmethod
         def by_uid(uid):
             return node if uid == node.uid else None

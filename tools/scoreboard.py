@@ -476,6 +476,7 @@ def import_graph():
     Imports under a module-level `if TYPE_CHECKING:` are not edges. They do
     not run, and counting them made three layout cycles out of
     annotation-only names."""
+    all_modules = {_module_name(p) for p in _py_files(BACKEND)}
     edges: dict = {}
     lazy: dict = {}
     for path in _py_files(BACKEND):
@@ -491,6 +492,7 @@ def import_graph():
         for node in tree.body:
             if isinstance(node, ast.If) and _is_type_checking(node.test):
                 typing_only.update(range(node.lineno, (node.end_lineno or node.lineno) + 1))
+        package_parts = list(path.parent.relative_to(REPO).parts)
         for node in ast.walk(tree):
             if getattr(node, "lineno", None) in typing_only:
                 continue
@@ -499,10 +501,17 @@ def import_graph():
                 targets = [al.name for al in node.names if al.name.startswith("backend")]
             elif isinstance(node, ast.ImportFrom):
                 if node.level:
-                    base = module.split(".")[: -node.level]
-                    targets = [".".join(base + ([node.module] if node.module else []))]
+                    keep = len(package_parts) - (node.level - 1)
+                    base = package_parts[:keep] if keep > 0 else []
+                    prefix = ".".join(base + ([node.module] if node.module else []))
                 elif node.module and node.module.startswith("backend"):
-                    targets = [node.module]
+                    prefix = node.module
+                else:
+                    prefix = ""
+                if prefix:
+                    for al in node.names:
+                        cand = f"{prefix}.{al.name}"
+                        targets.append(cand if cand in all_modules else prefix)
             for target in targets:
                 if not target.startswith("backend"):
                     continue
@@ -512,20 +521,61 @@ def import_graph():
     return edges, lazy
 
 
-def cycles(edges: dict, limit: int = 12) -> set:
+def cycles(edges: dict) -> set:
+    """Non-trivial strongly connected components (size >= 2) of `edges`,
+    computed in O(V + E) by iterative Tarjan SCC.
+
+    Every directed import cycle of any length (>= 2) lies inside a
+    non-trivial SCC — no depth cap (the length-12 path DFS missed longer
+    cycles and exploded combinatorially even on acyclic graphs) and no
+    self-loop false positives (`pkg/__init__.py` importing `pkg`).
+    """
+    index: Dict[str, int] = {}
+    lowlink: Dict[str, int] = {}
+    on_stack: set = set()
+    scc_stack: List[str] = []
+    next_index = 0
     found: set = set()
 
-    def walk(start: str, current: str, path: list) -> None:
-        if len(path) > limit:
-            return
-        for nxt in sorted(edges.get(current, ())):
-            if nxt == start and len(path) > 1:
-                found.add(tuple(sorted(path)))
-            elif nxt not in path and nxt in edges:
-                walk(start, nxt, [*path, nxt])
+    for start in sorted(edges):
+        if start in index:
+            continue
+        index[start] = lowlink[start] = next_index
+        next_index += 1
+        scc_stack.append(start)
+        on_stack.add(start)
+        call_stack = [(start, iter(sorted(edges.get(start, ()))))]
 
-    for module in sorted(edges):
-        walk(module, module, [module])
+        while call_stack:
+            v, neighbors = call_stack[-1]
+            nxt = next(neighbors, None)
+            if nxt is not None:
+                if nxt not in edges:
+                    continue
+                if nxt not in index:
+                    index[nxt] = lowlink[nxt] = next_index
+                    next_index += 1
+                    scc_stack.append(nxt)
+                    on_stack.add(nxt)
+                    call_stack.append((nxt, iter(sorted(edges.get(nxt, ())))))
+                elif nxt in on_stack and index[nxt] < lowlink[v]:
+                    lowlink[v] = index[nxt]
+            else:
+                call_stack.pop()
+                if call_stack:
+                    parent = call_stack[-1][0]
+                    if lowlink[v] < lowlink[parent]:
+                        lowlink[parent] = lowlink[v]
+                if lowlink[v] == index[v]:
+                    component: List[str] = []
+                    while True:
+                        w = scc_stack.pop()
+                        on_stack.discard(w)
+                        component.append(w)
+                        if w == v:
+                            break
+                    if len(component) > 1:
+                        found.add(tuple(sorted(component)))
     return found
 
 
@@ -1664,7 +1714,7 @@ COUNTERS: Tuple[Counter, ...] = (
             "`backend/` 里 dtype 名字面量（词表取自 `arch/dtypes.accepted_dtype_names()`）或 dtype 声明宽度列（`DTYPE_BYTES`）里的数字被当默认值：函数签名的形参默认、函数体里的 `x or \"bf16\"` / `d.get(k, \"bf16\")`；数字只在形参名 / 键名带 dtype/bytes/width/bpe 时算（`degree or 1` 不算）（CLAUDE.md §2.4 缺声明不给默认）",
             width_default_sites),
     Counter("import_cycles", "import 环",
-            "`backend/` 内 ≤12 模块的 import 环（limit 4 只看得见 1/3——kimi R2）",
+            "`backend/` 内任意长度的 import 强连通分量（Tarjan SCC，O(V+E)，不设长度上限）",
             import_cycle_sites),
     Counter("lazy_edges", "函数体内 backend import",
             "`backend/` 内一个模块在函数体里 import 另一个 backend 模块（CLAUDE.md §2.7）",

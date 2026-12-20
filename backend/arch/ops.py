@@ -13,7 +13,10 @@ from typing import (Any, Callable, Dict, FrozenSet, Iterable, Mapping,
 
 from .ops_base import *  # noqa: F403 — re-export the op library base
 from .ops_base import Lookup, OP_REGISTRY, OpSpec, ShapeKind  # read by the query functions below
-from .custom_op_projection import build_custom_op_spec as build_custom_op_spec
+from .custom_op_projection import (
+    build_custom_op_spec as build_custom_op_spec,
+    weight_shape_of as weight_shape_of,
+)
 from .registry_projection import (
     op_for_config_name as op_for_config_name,
     register_op as register_op,

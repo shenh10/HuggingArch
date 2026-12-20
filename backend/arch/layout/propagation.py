@@ -284,53 +284,56 @@ class LayoutPropagation(Rule):
            program: Any = None,
            ) -> "LayoutPropagation":
         """Build a rule whose node facts are filled by the one evaluator walk."""
-        families = families_for(parallel, phase)
-        cp_form = (ATTENTION_PLANS.get(
-            (str(parallel.cp_scheme), phase))
-            if phase == "prefill" else None)
-        kv_region = (
-            head_repartition_kv_cache_region(program, parallel)
-            if (cp_form is AttentionForm.HEAD_REPARTITION
-                and parallel.degree_of_world("cp", phase=phase) > 1)
-            else HeadRepartitionKVRegion()
-        )
-        universe = frozenset(range(parallel.per_stage_size))
-        cp_degree = parallel.degree_of_world("cp", phase=phase)
-        dcp_degree = parallel.degree_of_world("dcp", phase=phase)
-        live_label = "cp" if phase == "prefill" else "dcp"
-        live_degree = cp_degree if phase == "prefill" else dcp_degree
-        resident = None
-        cache = families.get("dcp") if dcp_degree > 1 else None
-        if live_degree > 1:
-            family = families.get(live_label)
-            if family is None:
-                raise ValueError(
-                    f"sequence world {live_label!r} runs at degree "
-                    f"{live_degree} but resolved no family")
-            if phase == "prefill":
-                resident = family
-        for refusal in parallel.refusals(phase):
-            raise refusal
-        residual = resident
-        if bool(parallel.sequence_parallel):
-            # `refusals` guarantees no resident cut competes for the
-            # residual sequence axis and that the family exists.
-            residual = families[parallel.SEQUENCE_PARALLEL_WORLD]
-        return cls(parallel=parallel, phase=phase, families=families,
-                   universe=universe, weights={}, env={},
-                   resident_sequence_family=resident,
-                   residual_sequence_family=residual,
-                   cache_family=cache,
-                   request_family=families.get("dp_attention"),
-                   route_family=families.get("ep_moe"),
-                   cached_producers=cached_producers,
-                   head_repartition_kv_views=kv_region.views,
-                   head_repartition_kv_producers=kv_region.producers,
-                   encoder_nodes=dict(encoder_nodes),
-                   replicated_encoders=replicated_encoders,
-                   expert_load=expert_load,
-                   pipeline_family=pipeline_family_for(parallel),
-                   program=program)
+        ctx = (dims.spec_scope(program.spec.dim_symbols, program.spec.name)
+               if program is not None else dims.spec_scope(None))
+        with ctx:
+            families = families_for(parallel, phase)
+            cp_form = (ATTENTION_PLANS.get(
+                (str(parallel.cp_scheme), phase))
+                if phase == "prefill" else None)
+            kv_region = (
+                head_repartition_kv_cache_region(program, parallel)
+                if (cp_form is AttentionForm.HEAD_REPARTITION
+                    and parallel.degree_of_world("cp", phase=phase) > 1)
+                else HeadRepartitionKVRegion()
+            )
+            universe = frozenset(range(parallel.per_stage_size))
+            cp_degree = parallel.degree_of_world("cp", phase=phase)
+            dcp_degree = parallel.degree_of_world("dcp", phase=phase)
+            live_label = "cp" if phase == "prefill" else "dcp"
+            live_degree = cp_degree if phase == "prefill" else dcp_degree
+            resident = None
+            cache = families.get("dcp") if dcp_degree > 1 else None
+            if live_degree > 1:
+                family = families.get(live_label)
+                if family is None:
+                    raise ValueError(
+                        f"sequence world {live_label!r} runs at degree "
+                        f"{live_degree} but resolved no family")
+                if phase == "prefill":
+                    resident = family
+            for refusal in parallel.refusals(phase):
+                raise refusal
+            residual = resident
+            if bool(parallel.sequence_parallel):
+                # `refusals` guarantees no resident cut competes for the
+                # residual sequence axis and that the family exists.
+                residual = families[parallel.SEQUENCE_PARALLEL_WORLD]
+            return cls(parallel=parallel, phase=phase, families=families,
+                       universe=universe, weights={}, env={},
+                       resident_sequence_family=resident,
+                       residual_sequence_family=residual,
+                       cache_family=cache,
+                       request_family=families.get("dp_attention"),
+                       route_family=families.get("ep_moe"),
+                       cached_producers=cached_producers,
+                       head_repartition_kv_views=kv_region.views,
+                       head_repartition_kv_producers=kv_region.producers,
+                       encoder_nodes=dict(encoder_nodes),
+                       replicated_encoders=replicated_encoders,
+                       expert_load=expert_load,
+                       pipeline_family=pipeline_family_for(parallel),
+                       program=program)
 
     @memo_property
     def encoder_view(self) -> "LayoutPropagation":
@@ -444,9 +447,11 @@ class LayoutPropagation(Rule):
                          query_shapes: Any = None, query_node: Any = None,
                          cache: Any = None) -> Dict[str, Any]:
         """A node's laws at this rule's rank (`physical.rank_definitions`)."""
-        return rank_definitions(
-            definitions, global_shape, local_shape, self, node,
-            query_shapes=query_shapes, query_node=query_node, cache=cache)
+        spec = analysis.program.spec
+        with dims.spec_scope(spec.dim_symbols, spec.name):
+            return rank_definitions(
+                definitions, global_shape, local_shape, self, node,
+                query_shapes=query_shapes, query_node=query_node, cache=cache)
 
     def local_axis_segments(self, analysis: Any) -> Dict[Any, Any]:
         """Each stored tensor's axes as this rank holds their partitions

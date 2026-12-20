@@ -20,7 +20,6 @@ import logging
 import os
 import re
 import threading
-import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import (Any, Callable, Dict, FrozenSet, List, Optional, Sequence,
@@ -183,12 +182,8 @@ class ResolvedSpec:
         # the checkpoint's saved formats. None for a whole model, whose call
         # sites are in its own graph.
         self.site = site
-        # The `SpecLoader` that installed this spec's `dim_symbols` in the
-        # dim registry. Its layer lives as long as the loader does, and the
-        # registry is where a weight's `parts:` asks whether its symbol may
-        # be sharded — so a resolution that outlives its loader must hold
-        # it, or a spec-declared shardable symbol stops being one halfway
-        # through the analysis of the spec that declares it.
+        # The `SpecLoader` that resolved this spec (used by component-reuse,
+        # decode-form, and fingerprinting lookups).
         self.declared_by = declared_by
         # The checkpoint's safetensors header this resolution reads
         # (`dim_resolution.CheckpointHeader`): `checkpoint.`-bound dims, and
@@ -869,13 +864,6 @@ _LIBRARY_MODELS_DIR = os.path.abspath(
     os.path.join(os.path.dirname(__file__), "models"))
 
 
-def _withdraw_dim_layers(tokens: Dict[str, int]) -> None:
-    """A collected loader's `dim_symbols` layers leave with it."""
-    for token in list(tokens.values()):
-        dim_registry.withdraw_local(token)
-    tokens.clear()
-
-
 def _bound_dim_names(raw: Any) -> FrozenSet[str]:
     """Every symbol some `dims:` mapping in a spec document binds."""
     found: set = set()
@@ -958,15 +946,9 @@ class SpecLoader:
         #: `match.model_id`. The matcher's index: `match()` resolves a request
         #: by looking its model_id up here, with no scoring fallback.
         self._id_index: Dict[str, str] = {}
-        #: spec name → the token of the `dim_symbols` layer this loader
-        #: installed for it (`dims.LocalSymbols`). The layers live as long as
-        #: the loader holds the spec: replaced with it, rolled back with a
-        #: failed overlay, and withdrawn when the loader is collected.
-        self._dim_tokens: Dict[str, int] = {}
-        weakref.finalize(self, _withdraw_dim_layers, self._dim_tokens)
         #: Serializes what mutates a constructed loader: `attach_overlay`
-        #: (a spec-miss can attach from two request threads at once) and the
-        #: token swaps of the specs it loads.
+        #: (a spec-miss can attach from two request threads at once) and
+        #: draft activation while lowering a spec.
         self._mutation_lock = threading.RLock()
         #: Monotonic count of committed in-place mutations (`attach_overlay`)
         #: on this loader instance, read by `fingerprint` to keep its per-spec
@@ -1387,19 +1369,16 @@ class SpecLoader:
 
         document = parse_document(raw, path)
         name = Path(path).stem
+        self._validate_dim_symbols(path, document, raw)
         with self._mutation_lock:
-            self._install_dim_symbols(name, path, document, raw)
             # Activate any spec-scoped drafts BEFORE assembly reads
             # `_component_lib`. Pop them out in finally so a later spec
             # doesn't see the previous spec's drafts.
             promoted: list = []
             try:
                 promoted = self._activate_drafts(document.drafts, path)
-                spec = self.lower(document, name)
-            except Exception:
-                # A spec that does not load holds no layer.
-                dim_registry.withdraw_local(self._dim_tokens.pop(name, None))
-                raise
+                with dim_registry.spec_scope(document.dim_symbols, path):
+                    spec = self.lower(document, name)
             finally:
                 self._deactivate_drafts(promoted)
             spec.source_path = path
@@ -1407,28 +1386,13 @@ class SpecLoader:
             self._documents[spec.name] = document
             return spec
 
-    def _restore_dim_layers(self, before: Dict[str, int]) -> None:
-        """Put the `dim_symbols` layers back as `before` had them: withdraw
-        what a rolled-back load installed, and reinstall a held spec's layer
-        that load replaced."""
-        for name, token in list(self._dim_tokens.items()):
-            if before.get(name) != token:
-                dim_registry.withdraw_local(self._dim_tokens.pop(name))
-        for name in before:
-            spec = self._specs.get(name)
-            if name not in self._dim_tokens and spec is not None:
-                token = dim_registry.declare_local(
-                    spec.source_path or name, spec.dim_symbols)
-                if token is not None:
-                    self._dim_tokens[name] = token
-
-    def _install_dim_symbols(self, name: str, path: str,
-                             document: SpecDocument, raw: Dict[str, Any]) -> None:
-        """Install the symbols `document` declares (`dim_symbols:`) for as
-        long as this loader holds spec `name`, replacing what it held for
-        that name before. A library model declares none: its symbols are
-        rows of dims.yaml, which is where promotion put them."""
-        dim_registry.withdraw_local(self._dim_tokens.pop(name, None))
+    def _validate_dim_symbols(self, path: str,
+                              document: SpecDocument,
+                              raw: Dict[str, Any]) -> None:
+        """Validate the symbols `document` declares (`dim_symbols:`) without
+        mutating any process-global dim registry. A library model declares
+        none: its symbols are rows of dims.yaml, which is where promotion
+        put them."""
         declared = document.dim_symbols
         if not declared:
             return
@@ -1448,9 +1412,7 @@ class SpecLoader:
                 f"dim_symbols: {unvalued} declared but never given a value; "
                 f"bind each in `dims:` (top level or a block's / assignment's "
                 f"`dims:`) or give it `default:`.")
-        token = dim_registry.declare_local(path, declared)
-        if token is not None:
-            self._dim_tokens[name] = token
+        dim_registry.local_symbols(declared, owner=path)
 
     def lower(self, document: SpecDocument, name: str) -> ArchSpec:
         """Lower an authored document to the assembly product the engine reads.
@@ -2143,7 +2105,6 @@ class SpecLoader:
             dict(self._component_lib),
             dict(self._component_custom_ops),
         )
-        dim_tokens = dict(self._dim_tokens)
         draft_conflict: DraftNameConflict | None = None
         self._scan_draft_dir(drafts_dir)
         loaded: Dict[str, ArchSpec] = {}
@@ -2174,7 +2135,6 @@ class SpecLoader:
              self._draft_conflicts, self._draft_signatures, self._draft_sources,
              self._documents, self._component_lib,
              self._component_custom_ops) = saved
-            self._restore_dim_layers(dim_tokens)
             if draft_conflict is not None:
                 raise draft_conflict
             return False

@@ -63,25 +63,31 @@ def _probe_is_live() -> bool:
             and dims.is_registered("d_zzz_context"))
 
 
-def test_registry_snapshot_restores_local_dim_layers():
+def test_local_symbols_context_is_thread_local_and_never_global():
     row = {
         "kind": "whole",
         "group": "per_arch_one_offs",
-        "meaning": "Snapshot local symbol.",
+        "meaning": "Context-local symbol.",
     }
-    token = dims.declare_local("snapshot owner", {"d_snapshot_local": row})
-    try:
-        before = registry_snapshot()
-        transient = dims.declare_local("transient owner", {
-            "d_transient_local": row,
-        })
-        assert "d_transient_local" in dims.symbols()
-        before.install()
-        assert "d_snapshot_local" in dims.symbols()
-        assert "d_transient_local" not in dims.symbols()
-        dims.withdraw_local(transient)
-    finally:
-        dims.withdraw_local(token)
+    assert not hasattr(dims, "LOCAL")
+    seen_in_other_thread: list[bool] = []
+    entered = threading.Event()
+    proceed = threading.Event()
+
+    def probe_other_thread() -> None:
+        assert entered.wait(timeout=2)
+        seen_in_other_thread.append("d_context_local" in dims.symbols())
+        proceed.set()
+
+    worker = threading.Thread(target=probe_other_thread)
+    worker.start()
+    with dims.local_symbols_context({"d_context_local": row}, owner="main"):
+        assert "d_context_local" in dims.symbols()
+        entered.set()
+        assert proceed.wait(timeout=2)
+    worker.join(timeout=5)
+    assert seen_in_other_thread == [False]
+    assert "d_context_local" not in dims.symbols()
 
 
 def test_loading_a_pending_patch_does_not_mutate_shared_registry(tmp_path):

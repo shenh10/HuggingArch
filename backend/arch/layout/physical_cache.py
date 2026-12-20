@@ -45,44 +45,46 @@ def cache_geometry(
     the analysis's physical and kernel shapes, where the caller already
     holds them (`physical_cost.PhysicalProjection`).
     """
-    if shapes is None:
-        shapes = analysis.physical_shapes()
-    sharding = analysis.rule
-    if kernel_shapes is None:
-        kernel_shapes = physical_kernel_shapes(analysis, shapes)
-    state_shapes = _project_cache_states(analysis, kernel_shapes)
-    positions_over = (
-        sharding.cache_family.group_size
-        if sharding.cache_family is not None else 1
-    )
-    geometry = cache_mod.CacheGeometry(
-        shapes=shapes,
-        state_shapes=state_shapes,
-        positions_over=positions_over,
-    )
-    global_cache = cache_mod.derive(analysis)
-    local_cache = cache_mod.derive(analysis, geometry=geometry)
-    global_elements = _cache_elements(global_cache)
-    local_elements = _cache_elements(local_cache)
-    if set(global_elements) != set(local_elements):
-        raise ValueError(
-            "physical cache geometry changed the declared cache tensor set"
+    spec = analysis.program.spec
+    with dim_registry.spec_scope(spec.dim_symbols, spec.name):
+        if shapes is None:
+            shapes = analysis.physical_shapes()
+        sharding = analysis.rule
+        if kernel_shapes is None:
+            kernel_shapes = physical_kernel_shapes(analysis, shapes)
+        state_shapes = _project_cache_states(analysis, kernel_shapes)
+        positions_over = (
+            sharding.cache_family.group_size
+            if sharding.cache_family is not None else 1
         )
-    width_changed = {
-        key for key in global_elements
-        if value_of(global_elements[key]) != value_of(local_elements[key])
-    }
-    tp_owners = tuple(sorted(
-        world.label
-        for world in dim_registry.worlds().values()
-        if world.mesh == "tp" and world.label in sharding.families
-    ))
-    if width_changed and not tp_owners:
-        raise ValueError(
-            "cache tensor widths changed without an active TP owner: "
-            f"{sorted(width_changed)!r}"
+        geometry = cache_mod.CacheGeometry(
+            shapes=shapes,
+            state_shapes=state_shapes,
+            positions_over=positions_over,
         )
-    return replace(geometry, tp_divided=frozenset(width_changed))
+        global_cache = cache_mod.derive(analysis)
+        local_cache = cache_mod.derive(analysis, geometry=geometry)
+        global_elements = _cache_elements(global_cache)
+        local_elements = _cache_elements(local_cache)
+        if set(global_elements) != set(local_elements):
+            raise ValueError(
+                "physical cache geometry changed the declared cache tensor set"
+            )
+        width_changed = {
+            key for key in global_elements
+            if value_of(global_elements[key]) != value_of(local_elements[key])
+        }
+        tp_owners = tuple(sorted(
+            world.label
+            for world in dim_registry.worlds().values()
+            if world.mesh == "tp" and world.label in sharding.families
+        ))
+        if width_changed and not tp_owners:
+            raise ValueError(
+                "cache tensor widths changed without an active TP owner: "
+                f"{sorted(width_changed)!r}"
+            )
+        return replace(geometry, tp_divided=frozenset(width_changed))
 
 
 def physical_cache_view(

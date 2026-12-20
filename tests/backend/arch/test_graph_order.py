@@ -138,6 +138,30 @@ def test_input_port_resolution_is_a_pure_projection():
     assert projected.graph["norm"].op == source.graph["norm"].op
 
 
+def test_arch_spec_port_resolution_never_mutates_shared_library_component():
+    from backend.arch.schema import ArchSpec, ModelLayer
+
+    shared_block = _graph(["res", "proj", "norm"])
+    shared_nodes = dict(shared_block.graph)
+    spec = ArchSpec(
+        name="demo",
+        model_inputs={"input_ids": {"kind": "tokens"}},
+        dims={"d_model": "config.hidden_size", "n_layers": "config.num_hidden_layers"},
+        model=[
+            ModelLayer(name="embed", op="embedding", inputs=["input_ids"],
+                       boundary_role="input_embedding",
+                       dims={"n_vocab": "d_model", "d_model": "d_model"}),
+            ModelLayer(name="layers", template="block", repeat="n_layers",
+                       inputs=["embed"]),
+        ],
+        components={"block": shared_block},
+    )
+    assert spec.components["block"] is not shared_block
+    assert all(node.resolved_inputs == () for node in shared_nodes.values())
+    assert spec.components["block"].graph["res"].resolved_inputs == (
+        ("x", "out"), ("proj", "out"))
+
+
 def test_a_ref_that_is_no_node_formal_or_stream_is_refused():
     """A name the graph does not declare has no producer to order after;
     it is refused rather than read as arriving from outside."""

@@ -1,9 +1,10 @@
 """A spec declares the dim symbols it introduces (`dim_symbols:`).
 
 The rows have dims.yaml's fields and pass the constructor dims.yaml is loaded
-with. Whether a spec may bind a name is asked of dims.yaml and that spec's own
-rows only; the runtime projections (world, shard policy) see every live
-spec's rows, for as long as the loader that loaded the spec holds it.
+with. Local symbols are never installed into process-global state: they are
+validated on load and bound only to the current thread/task via
+`dims.local_symbols_context` / `dims.spec_scope` while that spec resolves,
+walks, or projects per-rank geometry.
 """
 from __future__ import annotations
 
@@ -142,13 +143,12 @@ def test_a_name_a_law_cannot_read_as_an_axis_is_refused():
         dims.local_symbols({"beta": dict(ROWS["d_test_width"])})
 
 
-# -- layers ------------------------------------------------------------------
+# -- context-local scopes ----------------------------------------------------
 
-def test_a_layer_is_runtime_only_and_leaves_the_base_alone():
+def test_a_local_scope_is_context_local_and_leaves_the_base_alone():
     misses = dims._load_base.cache_info().misses
     labels = dims.world_by_label()
-    token = dims.declare_local("a", ROWS)
-    try:
+    with dims.local_symbols_context(ROWS, owner="a"):
         assert dims.get("n_test_rows").shardable_by == ("attention",)
         assert "n_test_rows" in tp_divides()   # read after import, sees it
         assert "n_test_rows" not in dims.registered_for(None)
@@ -156,71 +156,51 @@ def test_a_layer_is_runtime_only_and_leaves_the_base_alone():
         assert "n_test_rows" not in dims.meanings()
         assert "n_test_rows" not in dims.render_markdown()
         assert dims.world_by_label() is labels
-    finally:
-        dims.withdraw_local(token)
     assert dims._load_base.cache_info().misses == misses
     assert dims.get("n_test_rows") is None
 
 
-def test_two_layers_may_word_a_symbol_differently_but_not_count_it_differently():
-    first = dims.declare_local("a", ROWS)
-    try:
-        second = dims.declare_local("b", {
-            "n_test_rows": {**ROWS["n_test_rows"], "meaning": "other prose"}})
-        dims.withdraw_local(second)
-        with pytest.raises(ValueError, match="classifies 'n_test_rows' differently") as e:
-            dims.declare_local("b", {"n_test_rows": {
-                "kind": "whole", "group": "per_arch_one_offs",
-                "meaning": "private wording"}})
-        assert "Rows of a test lookup table" not in str(e.value)
-    finally:
-        dims.withdraw_local(first)
-
-
-def test_conflicting_declarations_racing_install_one():
+def test_conflicting_local_declarations_are_isolated_across_threads():
+    """Two threads may bind the same local symbol name to different kinds
+    concurrently without blocking, colliding, or leaking globally."""
     outcomes: list = []
     barrier = threading.Barrier(8)
 
-    def declare(i: int) -> None:
+    def run_thread(i: int) -> None:
         row = (ROWS["n_test_rows"] if i % 2 else
                {"kind": "whole", "group": "per_arch_one_offs", "meaning": "w"})
-        barrier.wait()
-        try:
-            outcomes.append(("ok", row["kind"], dims.declare_local(str(i), {"n_test_rows": row})))
-        except ValueError:
-            outcomes.append(("refused", row["kind"], None))
+        with dims.local_symbols_context({"n_test_rows": row}, owner=str(i)):
+            barrier.wait()
+            seen = dims.get("n_test_rows")
+            outcomes.append((row["kind"], seen.kind if seen else None))
 
-    threads = [threading.Thread(target=declare, args=(i,)) for i in range(8)]
+    threads = [threading.Thread(target=run_thread, args=(i,)) for i in range(8)]
     for t in threads:
         t.start()
     for t in threads:
         t.join()
-    kinds = {kind for status, kind, _ in outcomes if status == "ok"}
-    for _, _, token in outcomes:
-        dims.withdraw_local(token)
-    assert len(kinds) == 1
+    assert len(outcomes) == 8
+    assert all(expected == actual for expected, actual in outcomes)
+    assert dims.get("n_test_rows") is None
 
 
-def test_a_local_context_sees_only_its_own_layer():
-    first = dims.declare_local("first", ROWS)
-    second = dims.declare_local("second", {
-        "n_context_probe": dict(ROWS["d_test_width"]),
-    })
-    try:
+def test_nested_local_context_sees_only_its_own_layer():
+    with dims.local_symbols_context(ROWS, owner="outer"):
+        assert dims.get("n_test_rows") is not None
         with dims.local_symbols_context(
                 {"n_context_isolated": dict(ROWS["d_test_width"])},
-                owner="consumer") as table:
+                owner="inner") as table:
             assert "n_test_rows" not in table
-            assert "n_context_probe" not in table
             assert "n_context_isolated" in table
             assert dims.get("n_context_isolated") is not None
             assert dims.get("n_test_rows") is None
+        with dims.local_symbols_context({}, owner="empty") as table:
+            assert "n_test_rows" not in table
+            assert dims.get("n_test_rows") is None
         assert dims.get("n_test_rows") is not None
-        assert dims.get("n_context_probe") is not None
         assert dims.get("n_context_isolated") is None
-    finally:
-        dims.withdraw_local(first)
-        dims.withdraw_local(second)
+    assert dims.get("n_test_rows") is None
+    assert dims.get("n_context_isolated") is None
 
 
 # -- through the loader -------------------------------------------------------
@@ -254,12 +234,78 @@ def test_a_spec_cannot_bind_another_specs_symbol(tmp_path):
     del loader
 
 
-def test_the_layers_leave_with_their_loader(tmp_path):
-    root = _overlay(tmp_path, test__a=_model("test/a"))
+def test_loading_a_spec_never_mutates_global_dims(tmp_path):
+    """Loading two specs that classify the same local symbol differently
+    succeeds in one loader without touching process-global `dims.symbols()`."""
+    root = _overlay(
+        tmp_path,
+        test__a=_model("test/a", kind="vocab"),
+        test__c=_model("test/c", kind="whole"),
+    )
     loader = SpecLoader(overlay_model_dirs=[str(root)])
-    assert dims.get("n_test_rows") is not None
-    del loader
-    gc.collect()
+    assert loader.get("test__a") is not None
+    assert loader.get("test__c") is not None
+    assert dims.get("n_test_rows") is None
+
+    res_a = loader.resolve(loader.get("test__a"), CONFIG)
+    res_c = loader.resolve(loader.get("test__c"), CONFIG)
+    assert dims.get("n_test_rows") is None
+
+    # Spec A shards n_test_rows on TP=2; Spec C keeps n_test_rows whole (replicated).
+    analysis_a = evaluate_step(
+        res_a, ParallelConfig(tp_attention=2, tp_dense_ffn=2, tp_moe_expert=2),
+        phase="prefill", batch=1, input_tokens=16, output_tokens=0).analysis
+    leaves_a = physical_weight_leaves(analysis_a)
+    uid_a = next(n.uid for n in analysis_a.program.nodes()
+                 if n.name == "test_table")
+    assert leaves_a[uid_a].resident_data_bytes_per_rank == 1024 * 64 * 2 // 2
+    assert dims.get("n_test_rows") is None
+
+    # Spec C's test_table declares world: attention on a whole symbol, which
+    # refuses instead of inheriting Spec A's vocab classification.
+    with pytest.raises(ValueError, match="n_test_rows"):
+        _ = evaluate_step(
+            res_c, ParallelConfig(tp_attention=2, tp_dense_ffn=2, tp_moe_expert=2),
+            phase="prefill", batch=1, input_tokens=16, output_tokens=0).analysis
+    assert dims.get("n_test_rows") is None
+
+
+def test_concurrent_threads_isolate_conflicting_dim_symbols(tmp_path):
+    """Two threads evaluating specs with conflicting `dim_symbols:` classifications
+    in parallel never see each other's local symbols."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    root = _overlay(
+        tmp_path,
+        test__a=_model("test/a", kind="vocab"),
+        test__c=_model("test/c", kind="whole"),
+    )
+    loader = SpecLoader(overlay_model_dirs=[str(root)])
+    res_a = loader.resolve(loader.get("test__a"), CONFIG)
+    res_c = loader.resolve(loader.get("test__c"), CONFIG)
+    pc = ParallelConfig(tp_attention=2, tp_dense_ffn=2, tp_moe_expert=2)
+
+    def _run_a(_):
+        analysis = evaluate_step(
+            res_a, pc, phase="prefill", batch=1, input_tokens=16, output_tokens=0,
+        ).analysis
+        leaves = physical_weight_leaves(analysis)
+        uid = next(n.uid for n in analysis.program.nodes() if n.name == "test_table")
+        assert leaves[uid].resident_data_bytes_per_rank == 1024 * 64 * 2 // 2
+        assert dims.get("n_test_rows") is None
+        return True
+
+    def _run_c(_):
+        with pytest.raises(ValueError, match="n_test_rows"):
+            _ = evaluate_step(
+                res_c, pc, phase="prefill", batch=1, input_tokens=16, output_tokens=0,
+            ).analysis
+        assert dims.get("n_test_rows") is None
+        return True
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        futs = [pool.submit(_run_a if i % 2 == 0 else _run_c, i) for i in range(12)]
+        assert all(f.result() for f in futs)
     assert dims.get("n_test_rows") is None
 
 
@@ -327,13 +373,10 @@ def test_a_custom_op_parameter_is_checked_against_its_own_specs_symbols():
     from backend.arch.schema.custom_ops import CustomOpSpec
     op = CustomOpSpec(signature={"x": ["B", "n_test_rows"]}, shape_kind="preserve",
                       couples_on=[], description="fixture")
-    token = dims.declare_local("another spec", ROWS)
-    try:
+    with dims.local_symbols_context(ROWS, owner="another spec"):
         reject_divisible_parameter_names("op", op)        # not this spec's
         with pytest.raises(ValueError, match="n_test_rows"):
             reject_divisible_parameter_names("op", op, local=ROWS)
-    finally:
-        dims.withdraw_local(token)
 
 
 def test_a_spec_that_fails_to_lower_holds_no_layer(tmp_path):

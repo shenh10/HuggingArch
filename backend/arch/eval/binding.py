@@ -396,7 +396,7 @@ def _derived_in(name: str, expression: str, values: Mapping[str, Any],
 
 
 def _derived_rows() -> Mapping[str, Any]:
-    """The registry's `derived:` rows, base and spec-local, re-read from the
-    merged table each call (a spec's `dim_symbols:` layer may come and go)."""
+    """The registry's `derived:` rows, base plus the active `spec_scope`'s
+    `dim_symbols:`, read from the merged table each call."""
     return {name: sym for name, sym in dim_registry.symbols().items()
             if sym.derived}
