@@ -112,6 +112,7 @@ READERS: Dict[Tuple[str, str, str, str], str] = {
     ("backend/analyzer.py", "_analyze_from_spec", "count", "template"): E,
     ("backend/arch/eval/analysis.py", "Analysis._contributions", "count", "part"): E,
     ("backend/arch/eval/analysis.py", "Analysis.contribution_counts", "count", "part"): E,
+    ("backend/arch/eval/analysis.py", "Analysis.runtime_layer_counts", "count", "part"): E,
     ("backend/arch/eval/projection/formulas.py", "display_formulas", "count", "template"): E,
     ("backend/arch/eval/projection/result.py", "_block", "count", "template"): E,
     ("backend/arch/eval/projection/result.py", "_lookup_table_params", "count", "part"): E,

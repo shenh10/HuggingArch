@@ -34,7 +34,16 @@ forward on the one stage that runs the whole graph.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from typing import Any, Dict, FrozenSet, List, Mapping, Optional, Tuple
+from typing import (
+    Any,
+    ClassVar,
+    Dict,
+    FrozenSet,
+    List,
+    Mapping,
+    Optional,
+    Tuple,
+)
 
 from .phase_formulas import table_total
 from .row_roofline import RowRoofline, StepSum
@@ -71,6 +80,11 @@ class SpeculativeDraft:
     """Which draft a speculative-decode step runs: the number of tokens it
     drafts (K), and the MTP stacks that are its graph."""
 
+    #: The execution shapes a draft may declare. The record reader and the
+    #: live object both go through this one vocabulary, so an unknown mode is
+    #: refused rather than silently read as the default.
+    MODES: ClassVar[Tuple[str, ...]] = ("per_token", "block_parallel")
+
     draft_tokens: int
     stacks: Tuple[str, ...]
     mode: str = "per_token"
@@ -79,7 +93,7 @@ class SpeculativeDraft:
         # Every constructor (`of`, `from_wire`, a direct call) passes
         # through here, so the declaration `refusal` states holds for each
         # draft that exists, not only for the ones `of` built.
-        if self.mode not in ("per_token", "block_parallel"):
+        if self.mode not in self.MODES:
             raise ValueError(
                 f"cannot count the speculative draft: unknown mode "
                 f"{self.mode!r}")
@@ -195,7 +209,23 @@ class SpeculativeDraft:
     @property
     def forwards(self) -> int:
         """Draft forwards per step: K per-token forwards, or one block forward."""
-        return self.draft_tokens if self.mode == "per_token" else 1
+        return self.forwards_of(self.mode, self.draft_tokens)
+
+    @classmethod
+    def forwards_of(cls, mode: str, draft_tokens: int, *,
+                    count_draft: bool = True) -> int:
+        """Draft forwards a step runs for `mode` drafting `draft_tokens`
+        tokens — the one statement of the rule, for the live object and the
+        serialized record reader alike. `count_draft` off is the target-only
+        view: no draft forward is priced, whatever shape the draft would run.
+        """
+        if mode not in cls.MODES:
+            raise ValueError(
+                f"cannot count the speculative draft: unknown mode "
+                f"{mode!r}")
+        if not count_draft:
+            return 0
+        return int(draft_tokens) if mode == "per_token" else 1
 
     @property
     def tokens_per_forward(self) -> int:

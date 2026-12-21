@@ -207,7 +207,7 @@ def scaling_jobs(
 def scaling_walk_cards(gpus: list[str] | None) -> list[str]:
     """The walk card of every environment the Scaling series spans, in
     series order: the card each environment's canonical bundle is asked on."""
-    series = list(gpus or default_sweep_gpus())
+    series = list(gpus or default_sweep_gpus(_SCALING_FRAMEWORK))
     return list(dict.fromkeys(environment_cards(gpu, series)[0] for gpu in series))
 
 
@@ -618,7 +618,7 @@ def main(argv: list[str] | None = None) -> int:
             model_params = _warm_model_facts()
         sweep_gpus = _gpu_list(
             gpus=args.gpus, all_gpus=args.all_gpus,
-            default=default_sweep_gpus,
+            default=lambda: default_sweep_gpus(_SCALING_FRAMEWORK),
         )
         # The panel sends no gpu_skus; only an explicit --gpu narrows the
         # model-level answer. --all-gpus is the default series, already None.

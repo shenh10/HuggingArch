@@ -812,6 +812,10 @@ def row_law(row: Mapping[str, Any]) -> Dict[str, Any]:
         "comm_route_fanout": row.get("comm_route_fanout"),
         "peak_flops_per_sec_for_op": row.get("peak_flops_per_sec_for_op"),
         "act_dtype": row.get("act_dtype"),
+        **({"step_repeats": row["step_repeats"]}
+           if "step_repeats" in row else {}),
+        **({"step_repeats_law": row["step_repeats_law"]}
+           if "step_repeats_law" in row else {}),
     }
 
 
@@ -1254,6 +1258,22 @@ class StepTerm:
         on both tracks; it is never missing a measurement."""
         return bool(self.row["zero_cost"])
 
+    @property
+    def point_weight(self) -> Any:
+        """Total structural repetition at a concrete point: the outer weight
+        times any per-row dynamic ``step_loop`` repetition."""
+        rep = int(self.row.get("step_repeats", 1))
+        return self.weight if rep == 1 else self.weight * rep
+
+    @property
+    def law_weight(self) -> Any:
+        """Total structural repetition as a symbolic law: the outer weight
+        times any per-row dynamic ``step_loop`` repetition law."""
+        rep = self.row.get("step_repeats_law")
+        if rep is None:
+            return self.weight
+        return rep if self.weight == 1 else self.weight * rep
+
 
 def comm_pairs(pairs: Iterable[Tuple[float, float]]
                ) -> Tuple[Tuple[float, float], ...]:
@@ -1521,8 +1541,12 @@ class CardForm:
         sigs: List[str] = []
         sig_idx: Dict[str, int] = {}
         terms: List[Tuple[float, float, int, float, int, float, int]] = []
-        weighted = [(row, 1) for row in rows] + [
-            (row, int(draft_forwards)) for row in draft_rows]
+        weighted = [
+            (row, int(row.get("step_repeats", 1))) for row in rows
+        ] + [
+            (row, int(draft_forwards) * int(row.get("step_repeats", 1)))
+            for row in draft_rows
+        ]
         for row, w in weighted:
             if row["zero_cost"] or not w:
                 continue
@@ -1655,7 +1679,8 @@ class StepSum:
                   for r in draft_rows]
         return cls(tuple(terms), rank_stage if stages is not None else None)
 
-    def _groups(self, account: bool) -> List[Tuple[Any, List[StepTerm]]]:
+    def _groups(self, account: bool, *, symbolic: bool = False
+                ) -> List[Tuple[Any, List[StepTerm]]]:
         """The terms in runs of one weight and one place, in order: a
         stage's rows, the draft's."""
         groups: List[Tuple[Any, List[StepTerm]]] = []
@@ -1663,19 +1688,20 @@ class StepSum:
         for t in self.terms:
             if account and not t.draft and t.stage != self.rank_stage:
                 continue
-            if (t.weight, t.stage, t.draft) != place:
-                groups.append((t.weight, []))
-                place = (t.weight, t.stage, t.draft)
+            w = t.law_weight if symbolic else t.point_weight
+            if (w, t.stage, t.draft) != place:
+                groups.append((w, []))
+                place = (w, t.stage, t.draft)
             groups[-1][1].append(t)
         return groups
 
     def total(self, leaf: Callable[[StepTerm], Any], *,
-              account: bool = False) -> Any:
+              account: bool = False, symbolic: bool = False) -> Any:
         """`Σ_k w_k x leaf(k)`: each run of terms summed, then weighted —
         the draft's forwards multiply its one forward's sum, as the step
         runs it. Numbers in, a number out; expressions in, an expression."""
         total: Any = 0
-        for weight, run in self._groups(account):
+        for weight, run in self._groups(account, symbolic=symbolic):
             part = sum((leaf(t) for t in run), 0)
             total = total + (part if weight == 1 else weight * part)
         return total
@@ -1696,7 +1722,7 @@ class StepSum:
         law — the summands `law` adds, one per term of the measured formula
         (`measured_law`), so a reader can price any of them alone."""
         out: List[sp.Expr] = []
-        for weight, run in self._groups(False):
+        for weight, run in self._groups(False, symbolic=True):
             out.extend(lifted_law(t.row, name) if weight == 1
                        else weight * lifted_law(t.row, name) for t in run)
         if len(out) != len(self.terms):
@@ -1706,7 +1732,8 @@ class StepSum:
     def law(self, name: str = "t_op", *, account: bool = False) -> sp.Expr:
         """The SOL total of the rows' `name` law over the batch and the card
         (`lifted_law`)."""
-        return self.total(lambda t: lifted_law(t.row, name), account=account)
+        return self.total(lambda t: lifted_law(t.row, name), account=account,
+                          symbolic=True)
 
     def bound_law(self, bound: str) -> sp.Expr:
         """The SOL time under `bound`: each row's `t_op` where that term sets
@@ -1721,7 +1748,7 @@ class StepSum:
                     "comm": (k > c) & (k > m) & (k >= ln),
                     "launch": (ln > c) & (ln > m) & (ln > k)}[bound]
             return sp.Piecewise((op, wins), (0, True))
-        return self.total(leaf)
+        return self.total(leaf, symbolic=True)
 
     def laws(self) -> Dict[str, str]:
         """The phase's SOL quantities as law text over `B` and the card:

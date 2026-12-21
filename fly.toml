@@ -46,9 +46,10 @@ primary_region = 'nrt'
   # The gallery cache shares the 20 GB volume with the bench lake, the sol
   # pool and the sweep cache; this is its whole share (the tiers under the
   # directory split it, oldest entries evicted first) — its frontier share
-  # (65%, ~1.3 GiB) holds every gallery GPU's frontier entry set locally
-  # (~0.4 GB gzip-compressed; ~2.3 GB as JSON).
-  HA_GALLERY_CACHE_BYTES = '2GiB'
+  # (65%, ~2.6 GiB) holds every gallery GPU's frontier entry set locally
+  # (~0.4 GB gzip-compressed; ~2.3 GB as JSON) with room for the same
+  # engines' serving-projection reads.
+  HA_GALLERY_CACHE_BYTES = '4GiB'
   # The immutable canonical law pool is machine state, not image state.  It
   # lives on the persistent volume and is bootstrapped from the versioned
   # Supabase artifact by backend.sol_pool_artifact at container start.
@@ -66,6 +67,7 @@ primary_region = 'nrt'
   # stores no sweep answer), merged at start from the engine's published
   # artifact (backend.sweep_cache_artifact) and extended by requests.
   HA_SWEEP_CACHE_DIR = '/app/.cache/huggingarch/sweep-cache'
+  HA_SWEEP_CACHE_BYTES = '4GiB'
   # The code-trace bodies the cached entries above name: an entry is served
   # only while its trace can be read, so they persist beside the entries.
   HA_CODE_TRACE_DIR = '/app/.cache/huggingarch/code-traces'

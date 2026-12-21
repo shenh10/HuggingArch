@@ -18,14 +18,37 @@ stubbed to a marker, Supabase is off, and the cache is a fresh in-memory tier.
 from __future__ import annotations
 
 import asyncio
+from pathlib import Path
+import tomllib
 
 import pytest
+import yaml
 
 from backend.measure.cache import KeyedCache, MemoryBackend
 from backend.inference.sol_pool import SolPool
 from tests.snapshots import snapshot_config
 
 MODEL = "Qwen/Qwen3-30B-A3B"  # MoE → EP modes produce real series; bf16 weights
+
+
+def test_cache_budget_defaults_and_deployment_overrides_agree():
+    """The code default and both deployment spellings say the same 4 GiB
+    budget, so a local warm and a deployed warm evict on the same rule."""
+    import backend.api.gallery_overview as gallery_overview
+    import backend.sweep_cache_artifact as sweep_cache_artifact
+
+    assert gallery_overview._GALLERY_DISK_BYTES == 4 << 30
+    assert sweep_cache_artifact.sweep_disk_bytes() == 4 << 30
+
+    root = Path(__file__).resolve().parents[3]
+    fly = tomllib.loads((root / "fly.toml").read_text())["env"]
+    compose = yaml.safe_load(
+        (root / "deploy/self-hosted/docker-compose.yml").read_text()
+    )["services"]["app"]["environment"]
+    assert fly["HA_GALLERY_CACHE_BYTES"] == "4GiB"
+    assert fly["HA_SWEEP_CACHE_BYTES"] == "4GiB"
+    assert compose["HA_GALLERY_CACHE_BYTES"] == "4GiB"
+    assert compose["HA_SWEEP_CACHE_BYTES"] == "4GiB"
 
 
 @pytest.fixture
@@ -554,3 +577,86 @@ def test_a_preset_and_no_precision_share_one_sweep_key(isolated):
     key = inf._sweep_cache_key
     assert key("parallel", plain) == key("parallel", named)
     assert key("parallel", plain) != key("parallel", fp8)
+
+
+def test_scaling_walk_cards_covers_every_environment_of_default_scaling_sweep():
+    """`scaling_walk_cards(None)` must span every card environment that
+    `default_scaling_sweep_request`'s framework enumerates (including Ascend
+    NPUs under `best_fusion`), or `_sharedWalkResults` misses on cell 0 and
+    falls back to re-walking every GPU from scratch."""
+    import backend.api.warm as warm
+    from backend.inference.card import Card
+    from backend.inference.parallel_sweep import default_sweep_gpus
+
+    req = warm.default_scaling_sweep_request(MODEL)
+    sweep_cards = default_sweep_gpus(req.framework)
+    walk_cards = warm.scaling_walk_cards(None)
+    sweep_envs = {Card.of(sku).environment.key() for sku in sweep_cards}
+    walk_envs = {Card.of(sku).environment.key() for sku in walk_cards}
+    assert sweep_envs <= walk_envs, (
+        f"missing card environments in scaling_walk_cards: "
+        f"{sorted(sweep_envs - walk_envs)}")
+
+
+def test_non_gallery_environments_keep_no_speculating_gallery_names(
+        monkeypatch, tmp_path):
+    """Non-Gallery card environments (A100, RTX-4090, Ascend) are read by
+    Scaling alone and never served by `/gallery/frontier`, so their bundles
+    keep no Gallery speculating layouts (`galleryNames == set()`)."""
+    import backend.api.gallery_frontier as gf
+    from backend.inference.sol_pool import SolPool
+
+    snapshot_config(MODEL)
+    monkeypatch.setattr(gf, "sharedSolPool", SolPool(tmp_path / "pool"))
+    _cfg, resolved, version = gf._resolve_one(MODEL)
+    for sku in ("A100-80G-SXM", "RTX-4090", "Ascend-910C-A3", "Ascend-950DT"):
+        bundle = gf._CardBundle(MODEL, sku, resolved, version)
+        assert bundle.galleryNames == set(), (sku, bundle.galleryNames)
+    for sku in ("H200", "GB200", "GB300"):
+        bundle = gf._CardBundle(MODEL, sku, resolved, version)
+        assert bundle.galleryNames, sku
+
+
+def test_layout_laws_on_cards_reuses_gallery_walk_for_scaling_only_bundle(
+        monkeypatch):
+    """`_layoutLawsOnCards` walks Gallery bundles (`gallery=True`) before
+    Scaling-only ones (`gallery=False`) and reuses a kept Gallery walk for a
+    Scaling-only bundle whose decisions agree, regardless of input order."""
+    import backend.api.gallery_frontier as gf
+
+    walked = []
+    reused = []
+    fake_law = {
+        "schema": gf.walkRecordSchema,
+        "verifyWidth": 2,
+        "phases": {
+            "prefill": {"cardDomain": [], "dispatchDomain": []},
+            "decode": {"cardDomain": [], "dispatchDomain": []},
+        },
+    }
+
+    monkeypatch.setattr(gf, "_siblingLaws", lambda *_a, **_k: iter(()))
+    monkeypatch.setattr(
+        gf, "_layout_laws",
+        lambda item: walked.append(("laws", item[1])) or dict(fake_law))
+    monkeypatch.setattr(
+        gf, "_layout_law",
+        lambda item: walked.append(("law", item[1])) or dict(fake_law))
+    monkeypatch.setattr(
+        gf, "_layoutLawsOff",
+        lambda item, gallery, law: (
+            reused.append((item[1], gallery))
+            or {**law, "reused_for": item[1]}))
+
+    out = gf._layoutLawsOnCards((
+        MODEL,
+        [(["RTX-4090"], False), (["H200"], True)],
+        0.9,
+        {},
+        {},
+        [],
+    ))
+    assert walked == [("laws", ["H200"])]
+    assert reused == [(["RTX-4090"], False)]
+    assert out[0]["reused_for"] == ["RTX-4090"]
+    assert "reused_for" not in out[1]

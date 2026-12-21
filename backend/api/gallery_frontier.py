@@ -134,6 +134,7 @@ from backend.inference.sweep_grid import (
     FRONTIER_BATCH_GRID,
     SPEC_DRAFT_TOKENS,
     FRONTIER_MAX_GPUS,
+    GALLERY_GPUS,
     GALLERY_OUTPUT_TOKENS,
     GALLERY_SEQ_LENS,
     ROUTINE_SEQ_LENS,
@@ -2023,10 +2024,15 @@ class _CardBundle:
                          for layout in self.plan["layouts"]]
         # A Gallery layout keeps its speculating walk beside plain decode's
         # (`_layout_laws`); a layout only Scaling's ladder reads has plain
-        # decode alone (Scaling reads no speculating walk).
+        # decode alone (Scaling reads no speculating walk). Only cards the
+        # Gallery actually serves (`GALLERY_GPUS`) need speculating walks; an
+        # environment with no Gallery card (A100, RTX-4090, Ascend) is read by
+        # Scaling alone and never needs speculative / MTP walks.
+        galleryCards = set(GALLERY_GPUS)
         self.galleryNames = {
             StepLawKey.of_layout(self.walk_key, layout).record_name
-            for layouts in self.plan["galleryLayoutsByCard"].values()
+            for sku, layouts in self.plan["galleryLayoutsByCard"].items()
+            if sku in galleryCards
             for layout in layouts}
         self.existing: Dict[str, Any] = {}
         self.traces: Dict[str, Any] = {}
@@ -2128,17 +2134,27 @@ def _layoutLawsOnCards(item: Tuple[str, List[Tuple[List[str], bool]],
     per bundle would miss the build a later bundle read off an earlier
     one's."""
     model_id, groups, fraction, precision, parallel, siblings = item
-    out: List[Any] = []
+    out: List[Any] = [None] * len(groups)
     kept: Dict[bool, List[Any]] = {}
-    for cards, gallery in groups:
+    # Walk Gallery bundles before Scaling-only ones so a Scaling-only bundle
+    # whose cards answer the Gallery walk's decisions alike reuses that walk
+    # directly (`_layoutLawsOff`) instead of walking plain decode first and
+    # forcing the Gallery bundle to walk again with speculation.
+    order = sorted(range(len(groups)), key=lambda i: not groups[i][1])
+    for index in order:
+        cards, gallery = groups[index]
         one = (model_id, cards, fraction, precision, parallel)
         # A bundle whose cards answer an earlier bundle's walk alike — this
         # job's, or one a sibling bundle kept — takes its laws with its own
         # cards' facts and walks nothing (`_layoutLawsOff`): of several,
         # the first in the one order of kept walks (`lawDomain`), whichever
-        # bundle walked first.
+        # bundle walked first. A Scaling-only bundle (`gallery=False`) can
+        # also reuse a Gallery bundle's kept walk (its plain/speculating law
+        # answers plain decode without walking again).
+        inJob = (kept.get(True, ()) if gallery
+                 else (*kept.get(False, ()), *kept.get(True, ())))
         earlier = sorted(
-            (law for law in [*kept.get(gallery, ()),
+            (law for law in [*inJob,
                              *_siblingLaws(siblings, parallel, gallery)]
              if _served(law)),
             key=lambda law: lawDomain(law).canonical_key())
@@ -2150,7 +2166,7 @@ def _layoutLawsOnCards(item: Tuple[str, List[Tuple[List[str], bool]],
             if _speculates({k: v for k, v in result.items()
                             if k != "speculating"}):
                 kept.setdefault(gallery, []).append(result)
-        out.append(result)
+        out[index] = result
     return out
 
 

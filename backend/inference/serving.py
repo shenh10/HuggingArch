@@ -308,6 +308,11 @@ class ServingLayers:
     #: leaf it stands before, so it is in the region exactly when that leaf
     #: is, as a graft is in a MoE dispatch zone exactly when its consumer is.
     kv_region: FrozenSet[int] = frozenset()
+    #: The rows' step-loop repetition counts (`Analysis.runtime_layer_counts`:
+    #: `1` for ordinary rows; the loop's step expression such as `s_verify - 1`
+    #: for rows inside a dynamic `step_loop` block), before and after fusion.
+    pre_step_repeats: Optional[Layer[Any]] = None
+    step_repeats: Optional[Layer[Any]] = None
     #: Each row's laws as the row carries them, after the rewrite and before
     #: it, by `(uid, whether its operand conversion is dropped on the
     #: card)`: the same at every point of the cell, so written once, by the
@@ -440,13 +445,8 @@ def build_serving_layers(cell: Any, *,
             analysis.dominant_weight_scale_dtype())
         view = (None if stage is None
                 else StagePlacement.of(analysis).view(stage))
-        layer_multiplicity = (
-            analysis.layer_multiplicity() if view is None
-            else view.rows(analysis.program.included_stack_names(
-                include_aux=True)))
-        selected_instances = analysis.recount(
-            analysis.instances, layer_multiplicity
-        )
+        selected_instances, raw_step_repeats = analysis.runtime_layer_counts(
+            view)
         local_shapes = projection.kernel_shapes
         local_access_shapes = projection.access_shapes
         cost_plan = projection.cost_plan
@@ -584,6 +584,35 @@ def build_serving_layers(cell: Any, *,
             rewrite, program,
             None if view is None else (
                 lambda uid, it: stage_of(pre_program, uid, it) == view.stage))
+        # Dynamic `step_loop` repetition counts follow every node inside a
+        # step-loop block — original leaves, grafted collectives, grafted
+        # casts, and fused kernels inside that block.
+        block_step_repeats: Dict[int, Any] = {}
+        for index, template in enumerate(analysis.program.blocks):
+            if template.meta.step_loop is not None and template.roots:
+                root_uid = template.roots[0].uid
+                if root_uid in raw_step_repeats.values:
+                    block_step_repeats[index] = raw_step_repeats.values[root_uid]
+        pre_step_repeat_values: Dict[int, Any] = {}
+        for node in pre_program.nodes():
+            if node.uid in raw_step_repeats.values:
+                pre_step_repeat_values[node.uid] = raw_step_repeats.values[node.uid]
+            elif (bidx := pre_program.block_of(node.uid)) in block_step_repeats:
+                pre_step_repeat_values[node.uid] = block_step_repeats[bidx]
+            else:
+                pre_step_repeat_values[node.uid] = 1
+        pre_step_repeats = Layer(pre_program, pre_step_repeat_values)
+
+        def _same_step_repeat(parts: Tuple[Any, ...]) -> Any:
+            first = parts[0]
+            if any(part != first for part in parts[1:]):
+                raise ValueError(
+                    "fused kernel spans nodes with different step_loop "
+                    f"repetitions: {parts!r}")
+            return first
+
+        step_repeats = pre_step_repeats.rebase(
+            rewrite, program, _same_step_repeat)
         pre_ratios = _ratios(
             _on_program(analysis.active_share, pre_program),
             pre_program,
@@ -751,7 +780,8 @@ def build_serving_layers(cell: Any, *,
         pre_full_shapes=pre_full_shapes, full_shapes=full_shapes,
         pre_access=pre_access, access=access, pre_kv_access=pre_kv_access,
         kv_access=kv_access, pre_instances=pre_instances,
-        instances=instances, pre_ratios=pre_ratios, ratios=ratios,
+        instances=instances, pre_step_repeats=pre_step_repeats,
+        step_repeats=step_repeats, pre_ratios=pre_ratios, ratios=ratios,
         comm_bytes=comm_bytes, comm_meta=comm_meta,
         pre_node_dims=projected_pre_dims,
         node_dims=node_dims, pre_definitions=pre_definitions,

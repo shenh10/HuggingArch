@@ -51,11 +51,14 @@ from backend.measure.scope import ResultIdentity, of_walk
 # v18: each phase also names its overlap-stage terms (`stageTerms`) and the
 # communication subset of each stage (`stageCommTerms`), so SBO/TBO and the
 # TP/CP feature projections read the same stage split the direct estimate does.
+# v19: a speculative record states its draft's execution shape on the decode
+# phase (`draftMode`), and each dynamic `step_loop` row carries its repetition
+# law (`step_repeats_law`) beside the concrete point count (`step_repeats`).
 # v16: a record states whether its walk took the verify width as its NUMBER
 # (`fixesVerifyWidth`) instead of leaving it a law, so a reader asks the
 # record which widths it answers rather than inferring it from the width's
 # value (`gallery_frontier._answersEveryK`).
-walkRecordSchema = "serving-law-v18"
+walkRecordSchema = "serving-law-v19"
 servingContexts = tuple(ROUTINE_SEQ_LENS)
 defaultPrefillChunkSize = 8192
 

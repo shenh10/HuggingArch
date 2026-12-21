@@ -1239,14 +1239,21 @@ def table_total(rows: Iterable[Mapping[str, Any]]) -> Dict[str, Any]:
     # way (`phase_formulas._rollup_column`).
     comm_unpublished = any(r.get("comm_bytes_per_rank") is None for r in timed)
     return {
-        "flops_per_rank": sum(int(r.get("flops_per_rank") or 0)
-                              for r in rows
-                              if int(r.get("depth") or 0) == 0),
+        "flops_per_rank": sum(
+            int(r.get("flops_per_rank") or 0) * int(r.get("step_repeats", 1))
+            for r in rows
+            if int(r.get("depth") or 0) == 0),
         "access_bytes_per_rank": sum(
-            float(r.get("access_bytes_per_rank") or 0.0) for r in rows),
+            float(r.get("access_bytes_per_rank") or 0.0)
+            * int(r.get("step_repeats", 1))
+            for r in rows),
         "comm_bytes_per_rank": (None if comm_unpublished else sum(
-            float(r.get("comm_bytes_per_rank") or 0.0) for r in rows)),
-        "t_sol_s": (sum(float(r["t_op_s"]) for r in timed)
+            float(r.get("comm_bytes_per_rank") or 0.0)
+            * int(r.get("step_repeats", 1))
+            for r in rows)),
+        "t_sol_s": (sum(
+            float(r["t_op_s"]) * int(r.get("step_repeats", 1))
+            for r in timed)
                     if timed else None),
     }
 

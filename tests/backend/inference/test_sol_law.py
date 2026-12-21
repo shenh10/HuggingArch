@@ -562,3 +562,135 @@ def test_lifting_substitutes_card_symbols_without_ordering_extremum_arms():
                              "s_output": 256, "s_prefix": 0, "s_verify": 1,
                              "rho": 1})
     assert 0 < answer["t_sol_s"] < 1
+
+
+def test_measure_point_tables_skip_draft_rows_when_count_draft_is_false(
+        monkeypatch):
+    """When `countDraft` is False (target verify alone), `_measurePointTables`
+    must not move or key `per_op_timing_draft` — `draftDomain` is only checked
+    when `countDraft` is True, so moving draft rows on a target-only view
+    crashes when the draft domain refuses that point (e.g. `Eq(B, 1)` on
+    Qwen3.8-Flash-Next)."""
+    from types import SimpleNamespace
+    import backend.inference.sol_law as sol_law
+    from backend.arch.eval.domain import Dependency, WalkDomain
+
+    seen_bases = []
+    seen_batches = []
+    seen_keyed = []
+
+    class _FakeWalk:
+        def __init__(self, domain):
+            self.analysis = SimpleNamespace(domain=domain)
+            self.workload = None
+            self.deployment = SimpleNamespace(gpu_sku="H100-SXM")
+            self.model_id = "m"
+            self.spec_hash = "h"
+
+    decode_walk = _FakeWalk(WalkDomain())
+    # Draft domain refuses B=1, s_verify=1 (the target-only point!).
+    draft_walk = _FakeWalk(WalkDomain.of([Dependency("Eq(B, 1)", False)]))
+    pending = SimpleNamespace(walk_of_rows={
+        "per_op_timing_decode": decode_walk,
+        "per_op_timing_draft": draft_walk,
+    })
+    prep = SimpleNamespace(
+        draft=SimpleNamespace(stacks=("mtp",), mode="per_token"),
+        s_verify=2,
+    )
+    base = {
+        "phases": {"decode": {"speculative_draft": {"mode": "per_token"}}},
+        "per_op_timing_decode": [{"uid": 1}],
+        "per_op_timing_draft": [{"uid": 2}],
+    }
+    plain_cap = [{"gpu_sku": "H100-SXM", "context": 1024,
+                  "max_decode_batch": 8, "beyond_max_context": False}]
+    draft_cap = plain_cap
+
+    monkeypatch.setattr(sol_law, "SPEC_DRAFT_TOKENS", (1,))
+    monkeypatch.setattr(sol_law, "replace",
+                        lambda obj, **kw: SimpleNamespace(**{**vars(obj), **kw}))
+
+    def fake_point_rows(point_base, _prep, batches, _pending, _pt, **_kw):
+        seen_bases.append(sorted(point_base))
+        seen_batches.append(sorted(batches))
+        if "per_op_timing_draft" in point_base and batches.get("per_op_timing_draft") == 1:
+            raise AssertionError("draft rows touched at refused B=1")
+        return {k: list(v) for k, v in point_base.items()}
+
+    monkeypatch.setattr(sol_law, "_point_rows", fake_point_rows)
+    monkeypatch.setattr(
+        sol_law, "point_keys",
+        lambda _a, rows, *_rest, **_kw: (
+            seen_keyed.append(len(rows))
+            or [SimpleNamespace(dispatch_domain=WalkDomain()) for _ in rows]))
+    monkeypatch.setattr(
+        sol_law, "point_measures",
+        lambda *_a, **_kw: {})
+
+    _tables, outside, _dom = sol_law._measurePointTables(
+        pending, prep, base, plain_cap, draft_cap,
+        outputTokens=256, cards=("H100-SXM",), contexts=(1024,),
+        batchGrid=({"key": "b1", "decode_batch_size": 1},))
+    # Target-only views (k=0 and k=1, countDraft=False) at both B=1 and B=8
+    # ran without touching draft; drafted view (k=1, countDraft=True) skipped
+    # B=1 into `outside` and ran B=8 with both decode and draft.
+    assert seen_bases == [
+        ["per_op_timing_decode"],
+        ["per_op_timing_decode"],
+        ["per_op_timing_decode"],
+        ["per_op_timing_decode"],
+        ["per_op_timing_decode", "per_op_timing_draft"],
+    ]
+    assert seen_batches == seen_bases
+    # The drafted view (k=1, countDraft=True) was cleanly recorded in `outside`.
+    assert any(entry[0] == sol_law.measureView(1, True) and entry[2] == 1
+               for entry in outside)
+
+
+def test_draft_forwards_uses_one_forward_for_block_parallel_and_k_for_per_token():
+    """A `block_parallel` draft runs 1 wide forward (internal `step_loop`
+    rows scale by `s_verify - 1`), whereas `per_token` runs `K` forwards."""
+    import backend.inference.sol_law as sol_law
+    from backend.inference.phases import Speculation
+
+    per_token = {"speculative": True,
+                 "phases": {"decode": {"draftMode": "per_token"}}}
+    block_parallel = {"speculative": True,
+                      "phases": {"decode": {"draftMode": "block_parallel"}}}
+    spec_k7 = Speculation(7, count_draft=True)
+    spec_plain = Speculation(7, count_draft=False)
+    assert sol_law._draftForwards(per_token, spec_k7) == 7
+    assert sol_law._draftForwards(block_parallel, spec_k7) == 1
+    assert sol_law._draftForwards(block_parallel, spec_plain) == 0
+
+
+def test_draft_mode_is_fail_closed_for_unknown_and_missing_modes():
+    """A serialized serving-law record that claims a speculative draft must
+    state one of the two execution shapes. An unknown mode, or no mode at all,
+    is refused instead of silently falling back to per-token."""
+    import backend.inference.sol_law as sol_law
+    from backend.inference.phases import Speculation
+
+    speculation = Speculation(7, count_draft=True)
+    unknown = {
+        "speculative": True,
+        "phases": {"decode": {"draftMode": "block-parallel"}},
+    }
+    missing = {
+        "speculative": True,
+        "phases": {"decode": {}},
+    }
+    with pytest.raises(ValueError, match="unknown draft mode"):
+        sol_law._draftForwards(unknown, speculation)
+    with pytest.raises(ValueError, match="states no draft mode"):
+        sol_law._draftForwards(missing, speculation)
+
+
+def test_serving_law_record_schema_names_the_new_draft_and_step_repeat_contract():
+    """`draftMode` and dynamic step repeats are record vocabulary, not an
+    incidental payload field: the record schema moves with them so an old
+    artifact cannot be read as if it had stated the new contract."""
+    from backend.inference.sol_data import walkRecordSchema
+
+    assert walkRecordSchema == "serving-law-v19"

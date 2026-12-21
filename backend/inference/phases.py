@@ -59,6 +59,7 @@ from .overlap import OverlapPolicy, stage_totals
 from .row_roofline import (LawBook, RowCard, RowRoofline, RowTimes, StepSum,
                            WeightDemand, build_row_exprs, row_algorithms,
                            bare_row, law_columns, point_columns, weight_demand)
+from .speculative_draft import SpeculativeDraft
 from .phase_formulas import (
     FormulaDefs,
     _access_bytes_formula_for_row,
@@ -254,8 +255,12 @@ class Speculation:
     @property
     def draft_forwards(self) -> int:
         """Draft forwards a step runs: K when the draft is counted, else 0
-        (the law's `draft_forwards`, `sol_law.draftForwardsLaw`)."""
-        return self.draft_tokens if self.count_draft else 0
+        (the law's `draft_forwards`, `sol_law.draftForwardsLaw`). This
+        request-level object does not know the record's execution shape, so
+        it states the per-token default; a record reader passes the shape the
+        record declares to `SpeculativeDraft.forwards_of`."""
+        return SpeculativeDraft.forwards_of(
+            "per_token", self.draft_tokens, count_draft=self.count_draft)
 
     @property
     def accepted_tokens(self) -> float:
@@ -1412,6 +1417,7 @@ def compute_per_op_timing(
     at: Mapping[str, int],
     instances: Any,
     breakdown: bool,
+    step_repeats: Any = None,
     peak_flops_per_sec: Optional[float] = None,
     peak_hbm_bw_bytes_per_sec: Optional[float] = None,
     peak_flops_for_op_fn: Optional[Any] = None,
@@ -1485,20 +1491,22 @@ def compute_per_op_timing(
     if pre:
         (law_costs, law_shapes, law_full_shapes, law_access,
          law_access_shapes, law_comm_meta, law_node_dims,
-         law_flops_bindings, law_written, law_definitions, law_routed) = (
+        law_flops_bindings, law_written, law_definitions, law_routed,
+        law_step_repeats) = (
             laws.pre_cost, laws.pre_shapes, laws.pre_full_shapes,
             laws.pre_access, laws.pre_access_shapes,
             laws.materialized.comm_meta, laws.pre_node_dims,
             laws.pre_flops_bindings, laws.pre_written, laws.pre_definitions,
-            laws.pre_routed)
+            laws.pre_routed, laws.pre_step_repeats)
     else:
         (law_costs, law_shapes, law_full_shapes, law_access,
          law_access_shapes, law_comm_meta, law_node_dims,
-         law_flops_bindings, law_written, law_definitions, law_routed) = (
+        law_flops_bindings, law_written, law_definitions, law_routed,
+        law_step_repeats) = (
             laws.cost, laws.shapes, laws.full_shapes, laws.access,
             laws.access_shapes, laws.comm_meta, laws.node_dims,
             laws.flops_bindings, laws.written, laws.definitions,
-            laws.routed)
+            laws.routed, laws.step_repeats)
     ob = max(int(overlay_batch or 1), 1)
     tps = max(int(tokens_per_step or 1), 1)
     from backend.arch.eval.dim import (as_extent, as_number, as_wire, expr_of,
@@ -2082,6 +2090,18 @@ def compute_per_op_timing(
                 # used to keep its own list of collective op names.
                 "is_comm": is_comm,
                 "count_per_step": cnt,
+                **(
+                    {}
+                    if (law_step_repeats is None
+                        or (law_rep := value_of(
+                            law_step_repeats.values.get(uid, 1))) == 1)
+                    else {
+                        "step_repeats": int(value_of(
+                            step_repeats.values.get(uid, 1)
+                            if step_repeats is not None else law_rep)),
+                        "step_repeats_law": laws.book.write(law_rep),
+                    }
+                ),
                 "shape_in": shape_in_val,
                 # The ports of its plan each `shape_in` operand fills
                 # (`FusedNode.operand_ports`), aligned with `shape_in`.

@@ -126,7 +126,6 @@ drafts:
   - gqa_l2clip_dynconv_rel_sink_attention
   - scaled_short_conv
   - softcap_swiglu_fused_experts
-  - softcap_swiglu_fused_experts_ep
   - moe_ffn_softcap_packed_ep
   - low_rank_tanh_message_gate
   - learned_query_two_entry_pool
@@ -161,6 +160,9 @@ dims:
   n_experts_active: config.text_config.num_experts_per_tok
   n_expert_groups: "1"     # Inkling2LoopTopKRouter has no grouped routing (:1262-1271)
   n_groups_active: "1"
+  # The final input pooling keeps one query per attention-residual block plus
+  # the model's final entry; every consumer reads this one extent.
+  n_final_input_entries: "n_layers // Kar + 1"
   n_vocab:    config.text_config.vocab_size
   n_layers:   config.text_config.num_hidden_layers
   # The final-logit softcap applies when final_logit_softcapping is not None;
@@ -757,11 +759,11 @@ model:
   - { name: llm.final_input_norm, op: rmsnorm_unscaled, dim: d_model, inputs: [llm.final_input_stack] }
   - { name: llm.final_input_qk, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.attn_res.output_query] }
   - { name: llm.final_input_scores, op: sum_reduce, axis: 3, dims: { in: d_model }, inputs: [llm.final_input_qk] }
-  - { name: llm.final_input_scaled, op: scale_const, dims: { in: "Sar + 1" }, inputs: [llm.final_input_scores] }
-  - { name: llm.final_input_probs, op: softmax_act, dims: { in: "Sar + 1" }, axis: 2, inputs: [llm.final_input_scaled] }
+  - { name: llm.final_input_scaled, op: scale_const, dims: { in: n_final_input_entries }, inputs: [llm.final_input_scores] }
+  - { name: llm.final_input_probs, op: softmax_act, dims: { in: n_final_input_entries }, axis: 2, inputs: [llm.final_input_scaled] }
   - { name: llm.final_input_probs_exp, op: broadcast, axis: -1, dims: { width: d_model }, inputs: [llm.final_input_probs] }
   - { name: llm.final_input_weighted, op: mul, dim: d_model, inputs: [llm.final_input_norm, llm.final_input_probs_exp] }
-  - { name: llm.final_input, op: sum_reduce, axis: 2, dims: { in: "Sar + 1" }, inputs: [llm.final_input_weighted] }
+  - { name: llm.final_input, op: sum_reduce, axis: 2, dims: { in: n_final_input_entries }, inputs: [llm.final_input_weighted] }
   - { name: llm.norm, op: rmsnorm, dim: d_model, weight_axes: [{ replicated: true }], inputs: [llm.final_input] }
   - { name: llm.unembed, op: linear, boundary_role: output_head, dims: { in: d_model, out: n_vocab }, weight_axes: [{ world: attention, parts: n_vocab, fit: pad }, { replicated: true }], inputs: [llm.norm] }
   # Inkling2LoopForConditionalGeneration caps the logits: c·tanh(logits/c),

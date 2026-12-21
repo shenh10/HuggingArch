@@ -225,6 +225,15 @@ def test_a_stored_k1_measure_is_the_direct_speculative_walk():
         anchorContext=1024, outputTokens=256, parallel=parallel,
         capacityCards=("H100-SXM",), capacityContexts=(1024,),
         measureContexts=(1024,), measureBatchGrid=[{"decode_batch_size": 1}])
+    through_json = json.loads(json.dumps(record))
+    assert through_json["schema"] == gallery.walkRecordSchema
+    assert through_json["phases"]["decode"]["draftMode"] == "per_token"
+    from backend.inference.phases import Speculation
+    import backend.inference.sol_law as sol_law
+    assert sol_law._draftForwards(
+        through_json, Speculation(1, count_draft=True)) == 1
+    old_schema = {**through_json, "schema": "serving-law-v18"}
+    assert not gallery._speculates(old_schema)
     # A speculating walk: plain decode (no dispatch question of Qwen3.5 on
     # vLLM holds there) and every K both ways — one table per view.
     tables = record["phases"]["decode"]["measurePoints"]["views"]

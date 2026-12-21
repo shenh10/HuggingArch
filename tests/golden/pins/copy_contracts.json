@@ -35,26 +35,6 @@
     "leading_axis"
   ],
   [
-    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
-    "w13_weight",
-    "leading_axis"
-  ],
-  [
-    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
-    "w13_weight_scale",
-    "leading_axis"
-  ],
-  [
-    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
-    "w2_weight",
-    "leading_axis"
-  ],
-  [
-    "components/drafts/softcap_swiglu_fused_experts_ep.yaml",
-    "w2_weight_scale",
-    "leading_axis"
-  ],
-  [
     "components/library/dsv41_moe_vl.yaml",
     "experts",
     "unrolled"

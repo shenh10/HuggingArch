@@ -139,6 +139,15 @@ def _serving_law_record(*, max_batch=100, draft_max_batch=None,
         ]
 
     def walk(verify_width, drafted):
+        phases = {
+            name: {"law": graph, "collectives": [], "terms": [],
+                   "domain": [], "draftDomain": [], "cardDomain": [],
+                   "dispatchDomain": [],
+                   **({"measurePoints": {}} if measure else {})}
+            for name in ("prefill", "decode")
+        }
+        if drafted:
+            phases["decode"]["draftMode"] = "per_token"
         return {
             "schema": f.walkRecordSchema,
             "framework": "vllm",
@@ -148,13 +157,7 @@ def _serving_law_record(*, max_batch=100, draft_max_batch=None,
             "gpu_memory_fraction": 0.9,
             "max_context_tokens": max(GALLERY_SEQ_LENS),
             "parallel_warnings": [],
-            "phases": {
-                name: {"law": graph, "collectives": [], "terms": [],
-                       "domain": [], "draftDomain": [], "cardDomain": [],
-                       "dispatchDomain": [],
-                       **({"measurePoints": {}} if measure else {})}
-                for name in ("prefill", "decode")
-            },
+            "phases": phases,
             "cards": {"capacity": capacity(max_batch),
                       **({"draft_capacity": capacity(draft_max_batch)}
                          if drafted else {})},

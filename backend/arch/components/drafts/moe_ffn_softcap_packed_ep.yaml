@@ -1,9 +1,9 @@
 # Inkling-2 MoE FFN (Inkling2LoopSparseMoeBlock,
-# modeling_inkling2_loop.py:913-924) — `moe_ffn_softcap_packed` with its
-# expert bank bound to the EP-placed copy (`softcap_swiglu_fused_experts_ep`;
-# see that file's header for the two declaration changes and why they cannot
-# be bound on the merged component from a model spec). The router and the
-# dispatch / combine are that component's, node for node.
+# modeling_inkling2_loop.py:913-924) — `moe_ffn_softcap_packed` with the same
+# expert bank. The EP wrapper exists only to keep the model-level component
+# name aligned with the Loop model's import list; the expert graph and its
+# placement are owned once by `softcap_swiglu_fused_experts`, not duplicated
+# here.
 #
 # Router is the noaux_tc form (Inkling2LoopTopKRouter,
 # modeling_inkling2_loop.py:1251-1271): sigmoid scores,
@@ -25,6 +25,6 @@ input_kinds: [activation]
 graph:
   gate:     { op: router_noaux_tc, in: x, inner_modules: { e_score_correction_bias: bias } }
   permute:  { op: permute, in: [x, gate] }
-  experts:  { op: softcap_swiglu_fused_experts_ep, role: ffn_moe, in: permute, dims: { d_model: d_model, d_ffn: d_ffn_expert }, expert_weight: leading_axis }
+  experts:  { op: softcap_swiglu_fused_experts, role: ffn_moe, in: permute, dims: { d_model: d_model, d_ffn: d_ffn_expert }, expert_weight: leading_axis }
   combine:  { op: combine, in: [experts, gate] }
 outputs: [combine]

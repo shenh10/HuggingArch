@@ -68,9 +68,22 @@ graph:
   # The block-scale grid is an operand of the quantized matmul: the kernel
   # dequantizes the packed bank against it (vllm/models/inkling2/nvidia/moe.py:260-268
   # `act, act_scale, row_scale = quantized ... getattr(self, f"{name}_weight_scale")`).
+  # The second weight axis is deliberately REPLICATED rather than split:
+  # this checkpoint's own parallel plan shards the experts by COPY and gives
+  # the expert projections no tensor-parallel rule at all
+  # (configuration_inkling2.py:80-84 — `base_model_ep_plan` maps
+  # `layers.*.mlp.experts.{gate_up,down}_proj` to `grouped_gemm` and
+  # `layers.*.mlp.experts` to `ep_dispatch_experts`, while
+  # `base_model_tp_plan` names only `embed_tokens`; vLLM's Inkling2 MoE is
+  # likewise EP, vllm/models/inkling2/nvidia/moe.py). Splitting that axis by
+  # `moe_expert` would make a pure tensor-parallel deployment evaluate the
+  # declared stored shape per rank while the custom op's own `[Out, In]`
+  # weight stays whole, and analysis refuses the node. The departure is
+  # therefore stated here, at the component that owns the placement, rather
+  # than only in a downstream golden pin.
   w13_weight:  { op: packed_quant_expert_linear, in: [x, w13_weight_scale], dims: { In_logical: d_model, pack: "d_model // d_w13_in_stored", Out: "2 * d_ffn", E_copies: n_expert_copies, ScaleW: d_w13_scale_w },
                  shape: [n_expert_copies, "2 * d_ffn", d_w13_in_stored],
-                 weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { segments: [{ segment: gate, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }, { segment: up, extent: d_ffn, world: moe_expert, parts: d_ffn, fit: exact }] }, { replicated: true }],
+                 weight_axes: [{ world: moe_copies, parts: n_expert_copies, fit: exact }, { replicated: true }, { replicated: true }],
                  expert_weight: leading_axis }
   gate_slice:   { op: slice, in: w13_weight, dims: { in: "2 * d_ffn", out: d_ffn } }
   # gate is the FIRST half, up the SECOND (`gate, up = gate_up.chunk(2, dim=-1)`,

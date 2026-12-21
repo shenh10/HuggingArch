@@ -1818,7 +1818,7 @@ symbols:
       field (`rel_l2_clip_threshold`, modeling_inkling2.py:206-215); the Q/K clips read
       `clamp_limit` (`qk_l2_clip_threshold`).
     config: text_config.rel_l2_clip_threshold
-    used_by: Inkling-2-Small
+    used_by: Inkling-2-Small, Inkling-2-Mini
   n_vis_pos_grid:
     kind: whole
     group: vision_tower
@@ -1841,6 +1841,13 @@ symbols:
       single output), used to size `view_merge`'s head axis when squeezing a `learned_query_attn_res`
       pool's output row back to d_model (modeling_inkling2.py:881-883, num_queries=1
       default).
+    used_by: Inkling-2-Small
+  n_final_input_entries:
+    kind: whole
+    group: per_arch_one_offs
+    meaning: Rows the final input pooling keeps — one per attention-residual block plus
+      the model's final entry (`n_layers // Kar + 1`). Inkling-2-Small and Inkling-2-Mini
+      both consume the same extent.
     used_by: Inkling-2-Small
   d_w13_in_stored:
     kind: whole

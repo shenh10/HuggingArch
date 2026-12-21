@@ -958,12 +958,16 @@ def _measurePointTables(pending: Any, preparation: Any,
                         requests=decodeBatch or 1)
                         for _gpu_sku, fact in cardFacts):
                     continue
-                batches = {
-                    "per_op_timing_decode": decodeBatch,
-                    "per_op_timing_draft": decodeBatch,
-                }
+                pointBase = (
+                    base if countDraft
+                    else {n: r for n, r in base.items()
+                          if n != "per_op_timing_draft"}
+                )
+                batches = {"per_op_timing_decode": decodeBatch}
+                if countDraft:
+                    batches["per_op_timing_draft"] = decodeBatch
                 rows = _point_rows(
-                    base, onCard, batches, pending,
+                    pointBase, onCard, batches, pending,
                     Point({"s_input": int(context)}), breakdown=False,
                     costs=False)
                 # The rows are the bundle's (`onCard`), so the keys are too:
@@ -973,7 +977,7 @@ def _measurePointTables(pending: Any, preparation: Any,
                 # reader stamps its own card (`measure_matrix.stored_key`).
                 keyed: Dict[str, list[Any]] = {}
                 for name, walk in pending.walk_of_rows.items():
-                    if name not in base:
+                    if name not in pointBase:
                         continue
                     keyed[name] = point_keys(
                         walk.analysis, rows.get(name) or [], walk.workload,
@@ -1181,17 +1185,21 @@ def servingLawRecord(environment: Mapping[str, Any], *, gpu_sku: str,
             mla_absorbed=bool(prefillWalk.step_eval.mla_absorbed),
             domain=prefillWalk.analysis.domain,
             card_domain=prefillWalk.analysis.rewrite.domain),
-        "decode": _phase(
-            decodeRows,
-            parallel=preparation.parallel,
-            mla_absorbed=bool(decodeWalk.step_eval.mla_absorbed),
-            draft_rows=draftRows,
-            draft_forwards=draftForwards,
-            domain=decodeWalk.analysis.domain,
-            draft_domain=_draftDomain(pending),
-            card_domain=decodeWalk.analysis.rewrite.domain.meet(
-                EVERYWHERE if draftWalk is None
-                else draftWalk.analysis.rewrite.domain)),
+        "decode": {
+            **_phase(
+                decodeRows,
+                parallel=preparation.parallel,
+                mla_absorbed=bool(decodeWalk.step_eval.mla_absorbed),
+                draft_rows=draftRows,
+                draft_forwards=draftForwards,
+                domain=decodeWalk.analysis.domain,
+                draft_domain=_draftDomain(pending),
+                card_domain=decodeWalk.analysis.rewrite.domain.meet(
+                    EVERYWHERE if draftWalk is None
+                    else draftWalk.analysis.rewrite.domain)),
+            **({} if preparation.draft is None
+               else {"draftMode": preparation.draft.mode}),
+        },
     }
     base = pending.finish()
     # The walk's public points (plain decode at width 1; at a speculative
@@ -1495,6 +1503,43 @@ def _lawPoint(cardValues: Mapping[str, float], *, batch: int, context: int,
     }
 
 
+def _draftMode(record: Mapping[str, Any]) -> Optional[str]:
+    """How a record's speculative draft executes (`per_token` or
+    `block_parallel`): stored on the decode phase by `servingLawRecord`.
+    None is the draftless shape; a record that says it has a draft but
+    states no mode, or states one outside the vocabulary, is refused rather
+    than silently read as per-token."""
+    decode = record.get("phases", {}).get("decode") or {}
+    mode = decode.get("draftMode")
+    nested = decode.get("speculative_draft") or {}
+    if mode is None and nested:
+        mode = nested.get("mode")
+    if mode is None:
+        if nested or record.get("speculative", False):
+            raise ValueError(
+                "a speculative serving-law record states no draft mode")
+        return None
+    if mode not in SpeculativeDraft.MODES:
+        raise ValueError(
+            f"a serving-law record states an unknown draft mode: {mode!r}")
+    return str(mode)
+
+
+def _draftForwards(record: Mapping[str, Any], speculation: Speculation) -> int:
+    """Draft forwards a step runs for `record` under `speculation`: `0` when
+    the draft is not counted, `1` for a `block_parallel` draft (which runs
+    one wide forward over `s_verify` tokens and repeats any internal
+    `step_loop` body by `s_verify - 1`), and `K` for a `per_token` draft."""
+    if not speculation.count_draft:
+        return 0
+    mode = _draftMode(record)
+    if mode is None:
+        raise ValueError(
+            "a draftless serving-law record cannot count a speculative draft")
+    return SpeculativeDraft.forwards_of(
+        mode, speculation.draft_tokens, count_draft=True)
+
+
 def _checkPoint(record: Mapping[str, Any], name: str,
                 point: Mapping[str, Any], *, countDraft: bool = False) -> None:
     """Refuse reading a phase's law at a point its walk is not right at
@@ -1505,10 +1550,8 @@ def _checkPoint(record: Mapping[str, Any], name: str,
     phase = record["phases"][name]
     WalkDomain.from_json(phase["domain"]).admit(point)
     if countDraft:
-        draft_mode = phase.get("speculative_draft", {}).get(
-            "mode", "per_token")
         WalkDomain.from_json(phase["draftDomain"]).admit(
-            SpeculativeDraft.forward_point(point, mode=draft_mode))
+            SpeculativeDraft.forward_point(point, mode=_draftMode(record)))
 
 
 def servedCapacity(plain: Any, drafted: Any, countDraft: bool) -> Any:
@@ -1597,7 +1640,7 @@ def _servingLawPoint(record: Mapping[str, Any], *, facts: Mapping[str, Any],
                           outputTokens=outputTokens,
                           prefixCached=prefixCached,
                           verifyWidth=speculation.s_verify,
-                          draftForwards=speculation.draft_forwards)
+                          draftForwards=_draftForwards(record, speculation))
         _checkPoint(record, name, point,
                     countDraft=speculation.count_draft and name == "decode")
         if name == "prefill":
@@ -1863,7 +1906,7 @@ def servingLawPoints(record: Mapping[str, Any], *, card: Card,
                 context=int(context), outputTokens=outputTokens,
                 prefixCached=int(prefixes[context_index]),
                 verifyWidth=spec.s_verify,
-                draftForwards=spec.draft_forwards))
+                draftForwards=_draftForwards(record, spec)))
     decodeForms = dict(zip(
         decodeKeys,
         ((form, routedForm, combineForm)

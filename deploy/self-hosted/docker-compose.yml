@@ -66,7 +66,8 @@ services:
       HA_RUNTIME_WARM: "off"
       SPEC_AGENT_MAX_CONCURRENT: "3"
       BENCH_LAKE_MEMORY_LIMIT: 1536MB
-      HA_GALLERY_CACHE_BYTES: 2GiB
+      HA_GALLERY_CACHE_BYTES: 4GiB
+      HA_SWEEP_CACHE_BYTES: 4GiB
       HA_SOL_POOL_PIN_BYTES: 192MiB
     volumes:
       - cache:/app/.cache

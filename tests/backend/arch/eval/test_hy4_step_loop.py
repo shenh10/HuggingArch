@@ -106,6 +106,102 @@ class TestHy4DynamicStepLoop(unittest.TestCase):
             self.assertEqual(per_step_4, per_step_7)
             self.assertGreater(per_step_7, 0)
 
+    def test_symbolic_verify_serving_layers_and_step_repeats(self):
+        """A symbolic speculative walk (`s_verify` unpinned) must build
+        serving layers cleanly for both backbone and `dfly`, attach the
+        symbolic `s_verify - 1` repetition law to every `dfly_correction_step`
+        leaf (including grafted collectives), and scale `StepSum` by
+        `s_verify - 1` across K."""
+        from backend.inference.framework_bindings import get_binding
+        from backend.inference.gpu_specs import get_gpu
+        from backend.inference.parallel_config import ParallelConfig
+        from backend.inference.pipeline import analyze
+        from backend.inference.row_roofline import StepSum
+        from backend.inference.step_eval import evaluate_step
+
+        res = self.model.resolved()
+        cfg = ParallelConfig(tp_attention=8, tp_dense_ffn=8, ep_moe=8)
+        fb = get_binding("best_fusion")
+
+        # Symbolic walk (s_verify=2 is unpinned -> symbolic `s_verify`).
+        se = evaluate_step(
+            res, cfg, phase="decode", batch=1,
+            input_tokens=4096, output_tokens=256, s_verify=2)
+        backbone = analyze(
+            res, parallel=cfg, phase="decode", step_eval=se,
+            framework_binding=fb, timed_stacks=frozenset({""}),
+            gpu=None, breakdown=False)
+        self.assertTrue(backbone.per_op_timing)
+
+        draft = analyze(
+            res, parallel=cfg, phase="decode", step_eval=se,
+            framework_binding=fb, timed_stacks=frozenset({"dfly"}),
+            gpu=None, breakdown=False)
+        corr_rows = [
+            row for row in draft.per_op_timing
+            if "dfly_correction_step" in (row.get("aggregation_id") or "")
+        ]
+        self.assertTrue(corr_rows)
+        # Every correction-step row (including grafted collectives) carries
+        # `step_repeats_law = s_verify - 1`.
+        self.assertTrue(any(row.get("is_comm") for row in corr_rows))
+        for row in corr_rows:
+            self.assertEqual(str(row.get("step_repeats_law")), "s_verify - 1")
+            self.assertEqual(row.get("step_repeats"), 1)
+
+        # Concrete widths 4 (3 steps) and 7 (6 steps): StepSum doubles
+        # correction-step FLOPs, bytes and SOL time exactly.
+        values = {}
+        for width in (4, 7):
+            se_w = evaluate_step(
+                res, cfg, phase="decode", batch=1,
+                input_tokens=4096, output_tokens=256,
+                s_verify=width, pinned=frozenset({"s_verify"}))
+            out = analyze(
+                res, parallel=cfg, phase="decode", step_eval=se_w,
+                framework_binding=fb, timed_stacks=frozenset({"dfly"}),
+                gpu=get_gpu("H100-SXM"), breakdown=False)
+            rows_w = [
+                row for row in out.per_op_timing
+                if "dfly_correction_step" in (row.get("aggregation_id") or "")
+            ]
+            values[width] = {
+                column: StepSum.of(rows_w).total(
+                    lambda t: t.row[column])
+                for column in (
+                    "flops_per_rank", "access_bytes_per_rank",
+                    "comm_bytes_per_rank", "t_op_s")
+            }
+        for column, answer in values[4].items():
+            self.assertGreater(answer, 0, column)
+            self.assertEqual(values[7][column], 2 * answer, column)
+
+    def test_runtime_layer_counts_refuses_conflicting_step_repeats(self):
+        """Two contributions that reach the same node with different
+        step-loop repetition laws are a broken graph, not a last-writer-wins
+        answer."""
+        from types import SimpleNamespace
+
+        from backend.arch.eval.analysis import Analysis
+        from backend.arch.eval.layer import Layer
+
+        node = SimpleNamespace(uid=1, children=(), display_path="shared.node")
+        one = SimpleNamespace(node=node, storage_count=1,
+                              count="s_verify - 1")
+        two = SimpleNamespace(node=node, storage_count=1, count=2)
+        program = SimpleNamespace(contributions=[one, two])
+        program.multiplicity = lambda *args, **kwargs: Layer(program, {})
+
+        analysis = Analysis.__new__(Analysis)
+        analysis.program = program
+        analysis.instances = Layer(None, {})
+        analysis.recount = lambda counts, layer, source=None: Layer(program, {})
+        analysis._contribution_count = lambda value: value
+
+        with self.assertRaises(ValueError) as raised:
+            analysis.runtime_layer_counts()
+        self.assertIn("step-loop repetitions", str(raised.exception))
+
 
 if __name__ == "__main__":
     unittest.main()

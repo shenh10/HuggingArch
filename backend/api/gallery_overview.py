@@ -79,7 +79,7 @@ _GALLERY_CACHE_DIR = GALLERY_CACHE.directory()
 # beside either.
 # The shares sum to the whole; the remote tier, not this disk, is the
 # durable one, so a bigger box raises the one knob.
-_GALLERY_DISK_BYTES = env_bytes("HA_GALLERY_CACHE_BYTES", 1 << 30)
+_GALLERY_DISK_BYTES = env_bytes("HA_GALLERY_CACHE_BYTES", 4 << 30)
 _FACTS_DISK_BYTES = _GALLERY_DISK_BYTES // 4          # 25%
 _FRONTIER_DISK_BYTES = _GALLERY_DISK_BYTES * 13 // 20  # 65%
 _VIEWS_DISK_BYTES = _GALLERY_DISK_BYTES // 10          # 10%

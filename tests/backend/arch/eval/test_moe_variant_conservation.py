@@ -343,3 +343,52 @@ class TestEveryVariantIsCovered:
         assert missing == [], (
             "MoE components with no row in `_VARIANTS`: "
             + ", ".join(f"{name} (e.g. {reached[name]})" for name in missing))
+
+
+def test_inkling2_final_input_dims_are_concrete_and_pure_tp_analyzes_cleanly():
+    """Regression for Inkling-2 warmup failures:
+    1. Model-level `llm.final_input_{scaled,probs}` and `llm.final_input`
+       bind a concrete integer `in` (`n_layers // Kar + 1`: 9 on Small, 5 on
+       Mini) rather than unbound `Sar + 1`.
+    2. `Inkling-2-Small` analyzes cleanly under pure TP (`tp_moe_expert=64`)
+       without weight/scale shape mismatch `SpecRefusal`.
+    """
+    from backend.arch.eval.dim import value_of
+    from backend.inference.parallel_config import ParallelConfig
+    from backend.inference.pipeline import analyze
+    from backend.inference.step_eval import evaluate_step
+    from tools.corpus_pins.corpus import CorpusModel
+
+    for slug, expected_in in (
+        ("thinkingmachines__Inkling-2-Small", 9),
+        ("thinkingmachines__Inkling-2-Mini", 5),
+    ):
+        a = _analysis(slug)
+        for name in ("llm.final_input_scaled", "llm.final_input_probs",
+                     "llm.final_input"):
+            node = next(n for n in a.program.nodes()
+                        if n.display_path == name)
+            bound = value_of(a.node_dims.values[node.uid]["in"])
+            assert bound == expected_in, (slug, name, bound)
+
+    res = CorpusModel("thinkingmachines__Inkling-2-Small").resolved()
+    cfg = ParallelConfig(
+        tp_attention=64, tp_dense_ffn=64, tp_moe_expert=64, ep_moe=1)
+    se = evaluate_step(
+        res, cfg, phase="decode", batch=1,
+        input_tokens=1024, output_tokens=256,
+        s_verify=1, pinned=frozenset({"s_verify"}))
+    result = analyze(
+        res, parallel=cfg, phase="decode", step_eval=se,
+        gpu=None, breakdown=False)
+    assert result.per_op_timing
+
+    # The expert bank is a deliberate replicated departure under pure TP:
+    # each rank keeps the whole packed bank (`weight_bytes_per_rank ==
+    # weight_bytes`), not one tensor-parallel slice of it.
+    for suffix in ("mlp.experts.w13_weight", "mlp.experts.w2_weight"):
+        node = next(n for n in result.program.nodes()
+                    if n.display_path.endswith(suffix))
+        row = result.access.values[node.uid]
+        assert row.weight_bytes_per_rank == row.weight_bytes, (
+            suffix, row.weight_bytes, row.weight_bytes_per_rank)

@@ -306,6 +306,8 @@ def _point_laws(row: Mapping[str, Any], *, breakdown: bool) -> Iterator[Any]:
         for key in ("out", "out_full"):
             if law[key] is not None:
                 yield from law[key]
+    if "step_repeats_law" in row:
+        yield row["step_repeats_law"]
     point = row["point_law"]
     wire = point["wire"]
     if wire is not None:
@@ -420,6 +422,8 @@ def rows_at(rows: List[Dict[str, Any]], point: Point, *, cell: Any,
             row["t_sol_s"] = 0.0
             row.pop("t_op_s", None)
         if moved:
+            if "step_repeats_law" in r:
+                row["step_repeats"] = int(read[r["step_repeats_law"]])
             row.update(_shape_columns_at(read, r))
             if point.get("routed") is not None:
                 # The routed boundary's rows there (`phases._routed_columns`);

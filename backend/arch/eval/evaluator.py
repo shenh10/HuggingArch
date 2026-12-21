@@ -1134,9 +1134,18 @@ class Evaluator:
             # stored layers, so its invocation's own share remains one.
             active = self._template_executions(template, scope)
             self._check_step_loop_window(stage, inbounds, scope)
-            storage = (template.meta.stored_count
-                       if template.meta.step_loop is not None else active)
-            inner = inner.repeated(storage, active)
+            if template.meta.step_loop is not None:
+                # A dynamic step loop holds one stored body and runs it
+                # `steps` times sequentially (`Program.contributions` /
+                # `Analysis.runtime_layer_counts` carry the repetition count).
+                # Each execution activates the body's stored copies whole —
+                # passing `steps` as `active` copies here would make
+                # `active_share = steps / 1` (> 1, or symbolic `s_verify - 1`),
+                # conflating sequential step count with per-token routed share.
+                storage = template.meta.stored_count
+                inner = inner.repeated(storage, storage)
+            else:
+                inner = inner.repeated(active, active)
         else:
             inner = scope
             if stage.upstream and inbounds:

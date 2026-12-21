@@ -353,6 +353,7 @@ def step_rows(
     pre_access, access = at.pre_access, at.access
     pre_kv_access, kv_access = at.pre_kv_access, at.kv_access
     pre_instances, instances = at.pre_instances, at.instances
+    pre_step_repeats, step_repeats = at.pre_step_repeats, at.step_repeats
     pre_ratios, ratios = at.pre_ratios, at.ratios
     comm_meta = at.comm_meta
     node_dims, pre_node_dims = at.node_dims, at.pre_node_dims
@@ -412,6 +413,7 @@ def step_rows(
         routed=at.routed,
         weight_shards=analysis.weight_shards,
         instances=instances,
+        step_repeats=step_repeats,
         active_ratios=ratios,
         comm_meta=comm_meta,
         full_shapes=full_shapes,
@@ -433,6 +435,7 @@ def step_rows(
         routed=at.pre_routed,
         weight_shards=analysis.weight_shards,
         instances=pre_instances,
+        step_repeats=pre_step_repeats,
         active_ratios=pre_ratios,
         comm_meta=materialized.comm_meta,
         full_shapes=pre_full_shapes,

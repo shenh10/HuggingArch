@@ -39,7 +39,7 @@ def _isModelLevelParallelAnswer(value: object) -> bool:
 
 def sweep_disk_bytes() -> int:
     """The one byte budget of the sweep cache directory."""
-    return env_bytes("HA_SWEEP_CACHE_BYTES", 512 << 20)
+    return env_bytes("HA_SWEEP_CACHE_BYTES", 4 << 30)
 
 
 SWEEP_CACHE = JsonCacheArtifact(

@@ -5710,7 +5710,9 @@
         },
         "inkling2_boundary_block[Sar=1]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=1]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -5804,7 +5806,9 @@
         },
         "inkling2_boundary_block[Sar=2]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=2]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -5898,7 +5902,9 @@
         },
         "inkling2_boundary_block[Sar=3]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=3]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -5992,7 +5998,9 @@
         },
         "inkling2_boundary_block[Sar=4]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=4]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6086,7 +6094,9 @@
         },
         "inkling2_boundary_block[Sar=5]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=5]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6180,7 +6190,9 @@
         },
         "inkling2_boundary_block[Sar=6]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=6]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6274,7 +6286,9 @@
         },
         "inkling2_boundary_block[Sar=7]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_boundary_block[Sar=7]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6364,7 +6378,9 @@
         },
         "inkling2_first_block|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_first_block|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6466,7 +6482,9 @@
         },
         "inkling2_full_block[Sar=1]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=1]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6576,7 +6594,9 @@
         },
         "inkling2_full_block[Sar=2]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=2]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6686,7 +6706,9 @@
         },
         "inkling2_full_block[Sar=3]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=3]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6796,7 +6818,9 @@
         },
         "inkling2_full_block[Sar=4]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=4]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -6906,7 +6930,9 @@
         },
         "inkling2_full_block[Sar=5]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=5]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7016,7 +7042,9 @@
         },
         "inkling2_full_block[Sar=6]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=6]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7126,7 +7154,9 @@
         },
         "inkling2_full_block[Sar=7]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=7]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7236,7 +7266,9 @@
         },
         "inkling2_full_block[Sar=8]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_full_block[Sar=8]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7338,7 +7370,9 @@
         },
         "inkling2_sliding_block[Sar=1]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=1]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7432,7 +7466,9 @@
         },
         "inkling2_sliding_block[Sar=2]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=2]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7526,7 +7562,9 @@
         },
         "inkling2_sliding_block[Sar=3]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=3]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7620,7 +7658,9 @@
         },
         "inkling2_sliding_block[Sar=4]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=4]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7714,7 +7754,9 @@
         },
         "inkling2_sliding_block[Sar=5]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=5]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7808,7 +7850,9 @@
         },
         "inkling2_sliding_block[Sar=6]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=6]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7902,7 +7946,9 @@
         },
         "inkling2_sliding_block[Sar=7][d_w13_in_stored=2304,d_w13_scale_w=288,d_w2_in_stored=1152,d_w2_scale_w=144]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=7][d_w13_in_stored=2304,d_w13_scale_w=288,d_w2_in_stored=1152,d_w2_scale_w=144]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -7996,7 +8042,9 @@
         },
         "inkling2_sliding_block[Sar=7][d_w13_in_stored=4608,d_w13_scale_w=144,d_w2_in_stored=2304,d_w2_scale_w=72]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=7][d_w13_in_stored=4608,d_w13_scale_w=144,d_w2_in_stored=2304,d_w2_scale_w=72]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",
@@ -8090,7 +8138,9 @@
         },
         "inkling2_sliding_block[Sar=8]|mlp.experts.w13_weight": {
           "decided_by": "vllm",
-          "framework": "split"
+          "framework": "split",
+          "reason": "vLLM shards each per-expert tensor over the TP/EP group, but this graph reserves the leading expert axis for `expert_weight: leading_axis` checkpoint storage; `stored_split` cannot compose with that axis (backend/arch/schema/weights.py:271-275). The spec therefore keeps the full leading-axis bank and registers this deliberate replicated departure.",
+          "spec": "replicated"
         },
         "inkling2_sliding_block[Sar=8]|mlp.experts.w13_weight_scale": {
           "decided_by": "vllm",

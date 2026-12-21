@@ -1232,6 +1232,96 @@ class Analysis:
         return self.program.multiplicity(
             source_counts=self.contribution_counts())
 
+    def runtime_layer_counts(
+        self,
+        view: Any = None,
+    ) -> Tuple[Layer[int], Layer[Any]]:
+        """Per-iteration integer instances and dynamic step-loop repetition
+        laws for serving layers (`serving.build_serving_layers`).
+
+        Normal and looped stacks have fixed integer execution counts, so
+        their per-iteration count IS their execution count and their
+        repetition law is ``1``. A dynamic ``step_loop`` contribution
+        stores one body (``storage_count``) and executes an expression
+        over the phase binding (e.g. ``s_verify - 1``): keeping the body's
+        per-iteration count as an integer (``1`` when active on this
+        selection, ``0`` when absent or concretely zero-step) and carrying
+        its execution count as a separate repetition law lets symbolic
+        walks build serving layers without forcing a symbolic step count
+        to an integer while scaling every step-loop row's cost, time,
+        collectives and measured launches by the exact step count at every
+        point.
+        """
+        scope = (None if view is None
+                 else self.program.included_stack_names(include_aux=True))
+        structural_kept = (
+            None if view is None
+            else view.placement.contribution_counts(
+                view.stage, scope, active=False)
+        )
+        per_iter_sources: Dict[int, int] = {}
+        per_iter_kept: Dict[int, int] = {}
+        root_repeats: Dict[int, Any] = {}
+
+        def _set_root_repeat(uid: int, value: Any) -> None:
+            previous = root_repeats.setdefault(uid, value)
+            if previous != value:
+                raise ValueError(
+                    f"accounting root {uid} belongs to contributions with "
+                    f"step-loop repetitions {previous!r} and {value!r}")
+
+        for part in self.program.contributions:
+            uid = part.node.uid
+            if part.storage_count is not None:
+                src = int(part.storage_count)
+                kept = src if structural_kept is None else int(structural_kept[uid])
+                rep = self._contribution_count(part.count)
+                if kept == 0:
+                    per_iter_sources[uid] = src
+                    per_iter_kept[uid] = 0
+                    _set_root_repeat(uid, 0)
+                elif (isinstance(rep, int) and rep == 0) or (
+                        isinstance(rep, sp.Basic) and rep.is_zero):
+                    per_iter_sources[uid] = src
+                    per_iter_kept[uid] = 0
+                    _set_root_repeat(uid, 1)
+                else:
+                    per_iter_sources[uid] = src
+                    per_iter_kept[uid] = kept
+                    _set_root_repeat(uid, int(rep) if (
+                        isinstance(rep, sp.Basic) and rep.is_Integer) else rep)
+            else:
+                src = int(part.count)
+                kept = src if structural_kept is None else int(structural_kept[uid])
+                per_iter_sources[uid] = src
+                per_iter_kept[uid] = kept
+                _set_root_repeat(uid, 1)
+
+        source_layer = self.program.multiplicity(source_counts=per_iter_sources)
+        kept_layer = self.program.multiplicity(
+            per_iter_kept, source_counts=per_iter_sources)
+        inst_layer = self.recount(
+            self.instances, kept_layer, source=source_layer)
+
+        rep_values: Dict[int, Any] = {}
+
+        def _put_repeat(node: Any, value: Any) -> None:
+            previous = rep_values.setdefault(node.uid, value)
+            if previous != value:
+                raise ValueError(
+                    f"node {node.display_path!r} belongs to contributions "
+                    f"with step-loop repetitions {previous!r} and {value!r}")
+
+        for part in self.program.contributions:
+            rep = root_repeats[part.node.uid]
+            pending = [part.node]
+            while pending:
+                node = pending.pop()
+                _put_repeat(node, rep)
+                pending.extend(node.children or ())
+
+        return inst_layer, Layer(self.program, rep_values)
+
     def rank_definitions(
         self, definitions: Mapping[str, Any], global_shape: Shape,
         local_shape: Shape, node: Any, *,
@@ -1273,6 +1363,8 @@ class Analysis:
         self,
         counts: Layer[Any],
         layer_multiplicity: Layer[int],
+        *,
+        source: Optional[Layer[int]] = None,
     ) -> Layer[int]:
         """Scale a node count layer by one resolved layer selection.
 
@@ -1285,7 +1377,10 @@ class Analysis:
             raise ValueError("count layer belongs to another Program")
         if layer_multiplicity.program is not self.program:
             raise ValueError("layer multiplicity belongs to another Program")
-        source = self.layer_multiplicity()
+        if source is None:
+            source = self.layer_multiplicity()
+        elif source.program is not self.program:
+            raise ValueError("source multiplicity belongs to another Program")
         values: Dict[int, int] = {}
         for uid, raw in counts.values.items():
             source_count = source.values.get(uid)
