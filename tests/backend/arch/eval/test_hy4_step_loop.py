@@ -202,6 +202,78 @@ class TestHy4DynamicStepLoop(unittest.TestCase):
             analysis.runtime_layer_counts()
         self.assertIn("step-loop repetitions", str(raised.exception))
 
+    def test_project_step_repeats_propagates_grafts_and_refuses_conflicts(self):
+        """`Analysis.project_step_repeats` owns grafted-node propagation and
+        fused-kernel repetition checks (not `inference/serving.py`)."""
+        from types import SimpleNamespace
+
+        from backend.arch.eval.analysis import Analysis
+        from backend.arch.eval.layer import Layer, Rewrite
+
+        root = SimpleNamespace(uid=10)
+        graft = SimpleNamespace(uid=11)
+        plain = SimpleNamespace(uid=20)
+        step_block = SimpleNamespace(
+            meta=SimpleNamespace(step_loop="s_verify - 1"),
+            roots=(root,),
+        )
+        base_program = SimpleNamespace(blocks=(step_block,))
+        pre_program = SimpleNamespace(
+            nodes=lambda: (root, graft, plain),
+            block_of=lambda uid: 0 if uid in (10, 11) else 1,
+        )
+        fused_same = SimpleNamespace(uid=100)
+        post_same = SimpleNamespace(nodes=lambda: (fused_same, plain))
+        rewrite_same = Rewrite(
+            origins={100: (10, 11)},
+            dropped=frozenset({10, 11}),
+        )
+
+        analysis = Analysis.__new__(Analysis)
+        analysis.program = base_program
+
+        raw = Layer(base_program, {10: "s_verify - 1", 20: 1})
+        pre_layer, post_layer = analysis.project_step_repeats(
+            raw, pre_program, rewrite_same, post_same)
+        self.assertEqual(pre_layer.values, {
+            10: "s_verify - 1",
+            11: "s_verify - 1",
+            20: 1,
+        })
+        self.assertEqual(post_layer.values, {
+            100: "s_verify - 1",
+            20: 1,
+        })
+
+        # A fused kernel spanning mixed step-loop repetitions is refused.
+        fused_mixed = SimpleNamespace(uid=200)
+        post_mixed = SimpleNamespace(nodes=lambda: (fused_mixed,))
+        rewrite_mixed = Rewrite(
+            origins={200: (10, 20)},
+            dropped=frozenset({10, 20}),
+        )
+        with self.assertRaisesRegex(ValueError, "different step_loop"):
+            analysis.project_step_repeats(
+                raw, pre_program, rewrite_mixed, post_mixed)
+
+        # A step_loop block whose roots disagree is refused.
+        other_root = SimpleNamespace(uid=12)
+        conflict_block = SimpleNamespace(
+            meta=SimpleNamespace(step_loop="s_verify - 1"),
+            roots=(root, other_root),
+        )
+        conflict_program = SimpleNamespace(blocks=(conflict_block,))
+        analysis.program = conflict_program
+        conflict_raw = Layer(conflict_program, {10: "s_verify - 1", 12: 2})
+        with self.assertRaisesRegex(ValueError, "conflicting"):
+            analysis.project_step_repeats(
+                conflict_raw, pre_program, rewrite_same, post_same)
+
+        # A layer from another Program is refused.
+        with self.assertRaisesRegex(ValueError, "another Program"):
+            analysis.project_step_repeats(
+                raw, pre_program, rewrite_same, post_same)
+
 
 if __name__ == "__main__":
     unittest.main()

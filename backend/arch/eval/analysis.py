@@ -1322,6 +1322,60 @@ class Analysis:
 
         return inst_layer, Layer(self.program, rep_values)
 
+    def project_step_repeats(
+        self,
+        raw_step_repeats: Layer[Any],
+        pre_program: Any,
+        rewrite: Any,
+        program: Any,
+    ) -> Tuple[Layer[Any], Layer[Any]]:
+        """Project `raw_step_repeats` (from `runtime_layer_counts`) onto a
+        grafted `pre_program` and rebase through `rewrite` onto `program`.
+
+        Dynamic `step_loop` repetition counts follow every node inside a
+        step-loop block — original leaves, grafted collectives, grafted casts,
+        and fused kernels inside that block. A fused kernel spanning nodes
+        with different repetition counts is refused.
+        """
+        if raw_step_repeats.program is not self.program:
+            raise ValueError("step_repeats layer belongs to another Program")
+
+        block_step_repeats: Dict[int, Any] = {}
+        for index, template in enumerate(self.program.blocks):
+            if template.meta.step_loop is None:
+                continue
+            for root in template.roots:
+                if root.uid not in raw_step_repeats.values:
+                    continue
+                rep = raw_step_repeats.values[root.uid]
+                previous = block_step_repeats.setdefault(index, rep)
+                if previous != rep:
+                    raise ValueError(
+                        f"step_loop block {index} has roots with conflicting "
+                        f"step-loop repetitions {previous!r} and {rep!r}")
+
+        pre_values: Dict[int, Any] = {}
+        for node in pre_program.nodes():
+            if node.uid in raw_step_repeats.values:
+                pre_values[node.uid] = raw_step_repeats.values[node.uid]
+            elif (bidx := pre_program.block_of(node.uid)) in block_step_repeats:
+                pre_values[node.uid] = block_step_repeats[bidx]
+            else:
+                pre_values[node.uid] = 1
+        pre_step_repeats = Layer(pre_program, pre_values)
+
+        def _same_step_repeat(parts: Tuple[Any, ...]) -> Any:
+            first = parts[0]
+            if any(part != first for part in parts[1:]):
+                raise ValueError(
+                    "fused kernel spans nodes with different step_loop "
+                    f"repetitions: {parts!r}")
+            return first
+
+        step_repeats = pre_step_repeats.rebase(
+            rewrite, program, _same_step_repeat)
+        return pre_step_repeats, step_repeats
+
     def rank_definitions(
         self, definitions: Mapping[str, Any], global_shape: Shape,
         local_shape: Shape, node: Any, *,

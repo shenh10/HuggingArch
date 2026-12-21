@@ -1848,7 +1848,7 @@ symbols:
     meaning: Rows the final input pooling keeps — one per attention-residual block plus
       the model's final entry (`n_layers // Kar + 1`). Inkling-2-Small and Inkling-2-Mini
       both consume the same extent.
-    used_by: Inkling-2-Small
+    used_by: Inkling-2-Small, Inkling-2-Mini
   d_w13_in_stored:
     kind: whole
     group: per_arch_one_offs

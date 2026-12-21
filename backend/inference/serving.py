@@ -587,32 +587,8 @@ def build_serving_layers(cell: Any, *,
         # Dynamic `step_loop` repetition counts follow every node inside a
         # step-loop block — original leaves, grafted collectives, grafted
         # casts, and fused kernels inside that block.
-        block_step_repeats: Dict[int, Any] = {}
-        for index, template in enumerate(analysis.program.blocks):
-            if template.meta.step_loop is not None and template.roots:
-                root_uid = template.roots[0].uid
-                if root_uid in raw_step_repeats.values:
-                    block_step_repeats[index] = raw_step_repeats.values[root_uid]
-        pre_step_repeat_values: Dict[int, Any] = {}
-        for node in pre_program.nodes():
-            if node.uid in raw_step_repeats.values:
-                pre_step_repeat_values[node.uid] = raw_step_repeats.values[node.uid]
-            elif (bidx := pre_program.block_of(node.uid)) in block_step_repeats:
-                pre_step_repeat_values[node.uid] = block_step_repeats[bidx]
-            else:
-                pre_step_repeat_values[node.uid] = 1
-        pre_step_repeats = Layer(pre_program, pre_step_repeat_values)
-
-        def _same_step_repeat(parts: Tuple[Any, ...]) -> Any:
-            first = parts[0]
-            if any(part != first for part in parts[1:]):
-                raise ValueError(
-                    "fused kernel spans nodes with different step_loop "
-                    f"repetitions: {parts!r}")
-            return first
-
-        step_repeats = pre_step_repeats.rebase(
-            rewrite, program, _same_step_repeat)
+        pre_step_repeats, step_repeats = analysis.project_step_repeats(
+            raw_step_repeats, pre_program, rewrite, program)
         pre_ratios = _ratios(
             _on_program(analysis.active_share, pre_program),
             pre_program,
