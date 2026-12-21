@@ -546,7 +546,15 @@ class TestWithoutAPipelineNothingChanges(unittest.TestCase):
     It therefore also moves for a legitimate reason: a change to what the
     plan exports a numerator FROM, or to this model's spec, re-pins it.
     Re-pin with `python <this file> --repin` and say in the commit what moved
-    and why. Before this re-pin, it was last re-pinned for two fields that
+    and why.
+
+    This re-pin moves only `spec_hash`, on all 13 jobs, from
+    `a5db1dd4182df015` to `e3243ce142e6baf5`: the architecture cleanup's
+    explicit component `input_kinds` and stream/cache `edge_kind` declarations
+    changed the resolved spec's content hash. No shape, count, numerator,
+    dtype environment, physical key, dropped entry, or other job field moved.
+
+    Before this re-pin, it was last re-pinned for two fields that
     had been ADDED to a job without it: `numerator` (6dacf3cac, how the access
     arrived at) and `operand_ports` (0c2123579, which port of its plan each
     operand of a fused launch fills). All 13 jobs gained both; no shape,

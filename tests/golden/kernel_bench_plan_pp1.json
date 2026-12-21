@@ -65,7 +65,7 @@
     3072
    ],
    "signature": "embedding",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -127,7 +127,7 @@
     3072
    ],
    "signature": "rmsnorm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -191,7 +191,7 @@
     3072
    ],
    "signature": "gemm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -255,7 +255,7 @@
     8192
    ],
    "signature": "gemm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -319,7 +319,7 @@
     3072
    ],
    "signature": "gemm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -396,7 +396,7 @@
    ],
    "shape_weight": null,
    "signature": "gemm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -468,7 +468,7 @@
    ],
    "shape_weight": null,
    "signature": "gemm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -555,7 +555,7 @@
    ],
    "shape_weight": null,
    "signature": "rope",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -628,7 +628,7 @@
    ],
    "shape_weight": null,
    "signature": "silu_and_mul",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -702,7 +702,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -776,7 +776,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -850,7 +850,7 @@
    ],
    "shape_weight": null,
    "signature": "fused_add_rmsnorm",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   },
@@ -940,7 +940,7 @@
    ],
    "shape_weight": null,
    "signature": "gqa_attention",
-   "spec_hash": "a5db1dd4182df015",
+   "spec_hash": "e3243ce142e6baf5",
    "tp": 1,
    "variant": {}
   }
