@@ -1124,6 +1124,28 @@ class TheReachOfAGroup(unittest.TestCase):
         self.assertEqual(reach(384), COMM_REACH_SCALEUP)
         self.assertEqual(reach(385), COMM_REACH_SCALEOUT)
 
+    def test_ascend_950_superpod_boundaries_use_its_own_two_domains(self):
+        """A 950 SuperPoD has two physical tiers, not one 128-rank tier.
+
+        The compute cabinet/chassis is 64 NPUs and the current SuperPoD's
+        UB domain is 1024 NPUs.  A collective must leave the host at 65
+        ranks and must not be called scale-out until it passes 1024.
+        """
+        from backend.inference.gpu_specs import (
+            gpus_per_node, get_gpu, ranks_per_scaleup_domain)
+
+        gpu = get_gpu("Ascend-950DT")
+        reach = lambda world: comm_reach(
+            world,
+            base_stride=1,
+            ranks_per_host=gpus_per_node(gpu),
+            ranks_per_scaleup_domain=ranks_per_scaleup_domain(gpu),
+        )
+        self.assertEqual(reach(64), COMM_REACH_HOST)
+        self.assertEqual(reach(65), COMM_REACH_SCALEUP)
+        self.assertEqual(reach(1024), COMM_REACH_SCALEUP)
+        self.assertEqual(reach(1025), COMM_REACH_SCALEOUT)
+
     def test_stride_spreads_a_small_group_past_its_chassis(self):
         """An outer axis composed over an inner one is spaced out: four
         ranks at stride 8 touch four chassis of 16, not one."""
@@ -1423,12 +1445,19 @@ class ASupernodeIsScaleUpAcrossMachines(unittest.TestCase):
                         "phase rows' sum")
 
     def test_a_card_with_no_supernode_is_unchanged(self):
-        """Every other row on the sheet leaves the column empty, and must
-        read exactly as it did: this is what keeps the GPU baseline
-        byte-identical."""
+        """Rows without a declared wider domain must read exactly as they
+        did: this is what keeps the GPU baseline byte-identical.
+
+        The Ascend 910C and the 950 SuperPoD family are the declared
+        exceptions; their domains are pinned by their own topology tests.
+        """
         from backend.inference import gpu_specs as gs
+        declared = {
+            "Ascend-910C-A3", "Ascend-950DT", "Ascend-950T-96G",
+            "Ascend-950T-114G",
+        }
         for gpu in gs.load_gpu_specs():
-            if gpu.sku == "Ascend-910C-A3":
+            if gpu.sku in declared:
                 continue
             self.assertEqual(
                 gs.ranks_per_scaleup_domain(gpu), gs.gpus_per_node(gpu),
@@ -1634,10 +1663,19 @@ class TestTheScaleUpDomainReachesTheEstimate(unittest.TestCase):
         # Both construction sites agree, because both read `topology`.
         self.assertEqual(Fabric.of(ascend).scaleup_domain, 768)
 
+        for sku in ("Ascend-950DT", "Ascend-950T-96G", "Ascend-950T-114G"):
+            gpu = gs.get_gpu(sku)
+            self.assertEqual(topology(gpu).get("scaleup_domain"), 1024)
+            self.assertEqual(Fabric.of(gpu).scaleup_domain, 1024)
+
         # A card that declares no supernode reads as its own chassis, which
         # is what `None` meant before: no card changes behaviour here.
+        declared = {
+            "Ascend-910C-A3", "Ascend-950DT", "Ascend-950T-96G",
+            "Ascend-950T-114G",
+        }
         for gpu in gs.load_gpu_specs():
-            if gpu.sku == "Ascend-910C-A3":
+            if gpu.sku in declared:
                 continue
             self.assertEqual(topology(gpu).get("scaleup_domain"),
                              gs.gpus_per_node(gpu),

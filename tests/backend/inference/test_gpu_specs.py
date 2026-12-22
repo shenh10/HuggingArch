@@ -31,6 +31,7 @@ from backend.inference.gpu_specs import (
     peak_host_link_bw_bytes_per_sec,
     peak_inter_bw_bytes_per_sec,
     peak_intra_bw_bytes_per_sec,
+    ranks_per_scaleup_domain,
     load_gpu_specs,
 )
 
@@ -114,6 +115,8 @@ class TestGPUSpecsBandwidthLanes(unittest.TestCase):
         self.assertEqual(
             Card.at(gpu).price(gpu_memory_fraction=0.9).peak_host_bw, 64e9)
         self.assertEqual(peak_intra_bw_bytes_per_sec(gpu), 1000e9)
+        self.assertEqual(gpus_per_node(gpu), 64)
+        self.assertEqual(ranks_per_scaleup_domain(gpu), 1024)
 
     def test_ascend_950t_memory_variants(self):
         """The 950T 96G/114G SKUs inherit the 950DT family, changing memory.
@@ -135,6 +138,8 @@ class TestGPUSpecsBandwidthLanes(unittest.TestCase):
                 self.assertEqual(gpu.c2c_gbps, 64)
                 self.assertEqual(peak_host_link_bw_bytes_per_sec(gpu), 64e9)
                 self.assertEqual(gpu.scaleup_gbps, 1000)
+                self.assertEqual(gpus_per_node(gpu), 64)
+                self.assertEqual(ranks_per_scaleup_domain(gpu), 1024)
                 self.assertIn("inherited from Ascend-950DT", gpu.notes)
 
     def test_host_link_falls_back_to_pcie(self):

@@ -34,10 +34,11 @@ class HandoffLink(NamedTuple):
         ranks the two clusters occupy together: each rounded up to whole
         chassis, since a machine is not shared between them. They stay on
         scale-up only on a card whose domain is wider than its chassis and
-        only while both fit inside one -- an Ascend supernode's 768 dies.
-        On every card that declares no such domain the answer is the NIC,
-        as it has always been: two 4-GPU clusters on 8-GPU NVLink nodes
-        are 8 ranks, and still two machines.
+        only while both fit inside one -- an Atlas A3 supernode's 768 dies
+        or an Atlas 950 SuperPoD's 1024 NPUs. On every card that declares
+        no such domain the answer is the NIC, as it has always been: two
+        4-GPU clusters on 8-GPU NVLink nodes are 8 ranks, and still two
+        machines.
 
         Clusters on different cards share no scale-up fabric."""
         decode_gpu = decode_result.get("gpu") or {}

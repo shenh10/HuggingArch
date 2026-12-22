@@ -582,11 +582,15 @@ class WhichLinkAHandoffCrosses(unittest.TestCase):
         them. A rule that only asked whether the ranks fit the domain would
         put this handoff on 450 GB/s."""
         from backend.inference.gpu_specs import get_gpu, load_gpu_specs
+        declared = {
+            "Ascend-910C-A3", "Ascend-950DT", "Ascend-950T-96G",
+            "Ascend-950T-114G",
+        }
         kv = self._handoff(self._cluster("H200", 4), self._cluster("H200", 4))
         self.assertEqual((kv["link"], kv["link_bw_gbps"]),
                          ("RDMA", get_gpu("H200").rdma_gbps))
         for gpu in load_gpu_specs():
-            if gpu.sku == "Ascend-910C-A3":
+            if gpu.sku in declared:
                 continue
             for ranks in (1, 4, 36):
                 kv = self._handoff(self._cluster(gpu.sku, ranks),
@@ -594,6 +598,29 @@ class WhichLinkAHandoffCrosses(unittest.TestCase):
                 with self.subTest(sku=gpu.sku, ranks=ranks):
                     self.assertEqual((kv["link"], kv["link_bw_gbps"]),
                                      ("RDMA", gpu.rdma_gbps))
+
+    def test_two_950_clusters_stay_inside_the_superpod_domain(self):
+        """The 950's two physical tiers also govern a handoff.
+
+        Clusters are rounded to whole 64-NPU cabinets, so two small clusters
+        occupy multiple cabinets and still remain inside the 1024-NPU UB
+        domain. Once their rounded cabinets exceed 1024 NPUs, the handoff
+        leaves the SuperPoD and uses UBoE.
+        """
+        for sku in ("Ascend-950DT", "Ascend-950T-96G", "Ascend-950T-114G"):
+            for prefill, decode, inside in (
+                    (1, 1, True), (64, 64, True), (512, 512, True),
+                    (513, 512, False), (1024, 1, False)):
+                kv = self._handoff(self._cluster(sku, prefill),
+                                   self._cluster(sku, decode))
+                with self.subTest(sku=sku, prefill=prefill, decode=decode):
+                    if inside:
+                        self.assertEqual(
+                            (kv["link"], kv["link_bw_gbps"]),
+                            ("HCCS/UB", 1000.0))
+                    else:
+                        self.assertEqual(kv["link"], "RDMA")
+                        self.assertEqual(kv["link_bw_gbps"], 100.0)
 
     def test_clusters_on_different_cards_share_no_scale_up_fabric(self):
         kv = self._handoff(self._cluster("H200", 8),
