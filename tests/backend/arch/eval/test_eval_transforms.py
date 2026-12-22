@@ -190,7 +190,11 @@ class TestPhaseAlsoChangesTheGraph(unittest.TestCase):
     def test_a_sparse_attention_prefills_in_its_decode_form(self):
         """A top-k (DSA) attention reads each query's selected latent rows,
         so serving prefills it absorbed, as it decodes; the same weights."""
-        for model in ("deepseek-ai__DeepSeek-V3.2", "zai-org__GLM-5.3-Flash"):
+        for model in (
+            "deepseek-ai__DeepSeek-V3.2",
+            "zai-org__GLM-5.3-Flash",
+            "moonshotai__Kimi-K3.1-pro",
+        ):
             with self.subTest(model=model):
                 prog = _program(model)
                 swapped = Phase(PREFILL).substitute(prog)
@@ -200,6 +204,29 @@ class TestPhaseAlsoChangesTheGraph(unittest.TestCase):
                 self.assertEqual(
                     int(shared_walk(d).total().params),
                     int(shared_walk(d.during(DECODE)).total().params))
+
+    def test_every_dsa_component_with_decode_variant_prefills_absorbed(self):
+        """Every MLA+DSA component (library and draft alike) that declares an
+        absorbed `decode_variant` must include `prefill` in `variant_phases` so
+        long-context prefill runs sparse absorbed attention instead of dense
+        O(S^2) MHA."""
+        from pathlib import Path
+        import yaml
+        root = Path(__file__).resolve().parents[4] / "backend" / "arch" / "components"
+        checked = 0
+        for sub in ("library", "drafts"):
+            for path in sorted((root / sub).glob("*.yaml")):
+                doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+                if not isinstance(doc, dict):
+                    continue
+                if doc.get("attn_variant") == "DSA" and doc.get("decode_variant"):
+                    checked += 1
+                    self.assertEqual(
+                        tuple(doc.get("variant_phases") or ()),
+                        ("prefill", "decode"),
+                        msg=f"{path.name}: DSA component with decode_variant must prefill absorbed",
+                    )
+        self.assertGreaterEqual(checked, 7)
 
     def test_a_sparse_prefill_keeps_its_other_components_prefill_forms(self):
         """Only the selecting attention changes form at prefill: a compressor

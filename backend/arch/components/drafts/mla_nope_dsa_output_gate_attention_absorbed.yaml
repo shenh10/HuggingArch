@@ -1,7 +1,8 @@
 # Gated DSA (NoPE MLA + rope-free DSA indexer + sigmoid output gate) —
-# ABSORBED form, selected for sparse decode. Ordinary prefill uses the dense
-# MHA graph in `mla_nope_dsa_output_gate_attention`. This form stands to it as
-# `mla_dsa_attention_absorbed` stands to `mla_dsa_attention`:
+# ABSORBED form, selected for both sparse prefill and decode
+# (`variant_phases: [prefill, decode]` on `mla_nope_dsa_output_gate_attention`).
+# This form stands to it as `mla_dsa_attention_absorbed` stands to
+# `mla_dsa_attention`:
 #   - kv_b_proj is stored once and run as two per-head GEMMs: W_uk folded
 #     into the query (d_qk_nope -> d_kv_lora), W_uv into the output
 #     (d_kv_lora -> d_v_head);
