@@ -105,6 +105,7 @@ class ServingWalkFacts:
     kv_block_size: int | None
     prefill_chunk_size: int | None
     expert_load_factor: float
+    serve_as_architectures: tuple[str, ...] = ()
 
     @classmethod
     def producer(cls) -> "ServingWalkFacts":
@@ -127,11 +128,13 @@ class ServingWalkFacts:
             kv_block_size=None,
             prefill_chunk_size=defaultPrefillChunkSize,
             expert_load_factor=1.0,
+            serve_as_architectures=(),
         )
 
     @classmethod
     def from_record(cls, value: Mapping[str, Any]) -> "ServingWalkFacts":
         """Facts read back from an artifact, refusing a partial spelling."""
+        from backend.inference.framework_bindings import ServingDeployment
         required = {
             "outputTokens", "gpuMemoryFraction", "precision",
             "prefixCachedTokens", "verifyWidth", "acceptanceRate",
@@ -139,10 +142,15 @@ class ServingWalkFacts:
             "framework", "frameworkOptions", "kvBlockSize",
             "prefillChunkSize", "expertLoadFactor",
         }
-        if set(value) != required:
+        optional = {"serveAsArchitectures"}
+        keys = set(value)
+        if not (required <= keys <= (required | optional)):
             raise ValueError("serving walk facts are not the record vocabulary")
         block_size = value["kvBlockSize"]
         chunk_size = value["prefillChunkSize"]
+        serve_as = ServingDeployment.of(
+            serve_as_architectures=value.get("serveAsArchitectures")
+        ).serve_as_architectures
         return cls(
             output_tokens=int(value["outputTokens"]),
             gpu_memory_fraction=float(value["gpuMemoryFraction"]),
@@ -162,13 +170,18 @@ class ServingWalkFacts:
             prefill_chunk_size=(None if chunk_size is None
                                 else int(chunk_size)),
             expert_load_factor=float(value["expertLoadFactor"]),
+            serve_as_architectures=serve_as,
         )
 
     @classmethod
     def from_environment(cls, environment: Mapping[str, Any]) -> "ServingWalkFacts":
+        from backend.inference.framework_bindings import ServingDeployment
         precision = environment.get("precision")
         block_size = environment.get("kv_block_size")
         chunk_size = environment.get("prefill_chunk_size")
+        serve_as = ServingDeployment.of(
+            serve_as_architectures=environment.get("serve_as_architectures")
+        ).serve_as_architectures
         return cls(
             output_tokens=int(environment["avg_output_tokens"]),
             gpu_memory_fraction=float(environment["gpu_memory_fraction"]),
@@ -188,6 +201,7 @@ class ServingWalkFacts:
             prefill_chunk_size=(None if chunk_size is None
                                 else int(chunk_size)),
             expert_load_factor=float(environment.get("ep_load_factor") or 1.0),
+            serve_as_architectures=serve_as,
         )
 
     def to_environment(self) -> dict[str, Any]:
@@ -213,11 +227,12 @@ class ServingWalkFacts:
             "kv_block_size": self.kv_block_size,
             "prefill_chunk_size": self.prefill_chunk_size,
             "ep_load_factor": self.expert_load_factor,
+            "serve_as_architectures": self.serve_as_architectures,
         }
 
     def to_json(self) -> dict[str, Any]:
         """The manifest's facts block (its schema is the manifest's own)."""
-        return {
+        out = {
             "outputTokens": self.output_tokens,
             "gpuMemoryFraction": self.gpu_memory_fraction,
             "precision": self.precision,
@@ -233,6 +248,9 @@ class ServingWalkFacts:
             "prefillChunkSize": self.prefill_chunk_size,
             "expertLoadFactor": self.expert_load_factor,
         }
+        if self.serve_as_architectures:
+            out["serveAsArchitectures"] = list(self.serve_as_architectures)
+        return out
 
     def to_anchor(self) -> dict[str, Any]:
         """The walk identity's anchor: a record kind and schema beside them."""

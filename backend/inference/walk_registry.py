@@ -42,10 +42,11 @@ class WalkCellKey:
     config: str
     parallel: str
     precision: str
+    shipped_dtype: Tuple[Optional[str], Optional[str]] = (None, None)
 
     def key(self) -> str:
         return make_key("walk-cells", self.model_id, self.version, self.config,
-                        self.parallel, self.precision)
+                        self.parallel, self.precision, self.shipped_dtype)
 
 
 @dataclass
@@ -193,7 +194,8 @@ def shared_walk_cells(resolved: Any, parallel: Any, precision: Any, *,
     key = WalkCellKey(model_id=model_id, version=data_version(resolved),
                       config=json.dumps(resolved.config, sort_keys=True,
                                         default=str, separators=(",", ":")),
-                      parallel=repr(parallel), precision=precision.key)
+                      parallel=repr(parallel), precision=precision.key,
+                      shipped_dtype=resolved.shipped_dtype())
 
     def build() -> SharedWalkCells:
         return SharedWalkCells(resolved, StepCells(), key, key.key())

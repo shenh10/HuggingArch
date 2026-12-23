@@ -198,10 +198,13 @@ class ServingDeployment:
     #: separate worlds and a MoE dispatch asks about the expert one.
     expert_parallel: Optional[int] = None
     #: Extra model classes the deployment opts into serving as (e.g.
-    #: `("DeepseekV41ForCausalLM",)`), unioned with `Program.architectures`
-    #: when answering `GraphCondition.admits_program`. Lets counterfactual
-    #: specs test a framework's architecture-gated kernels without mutating
-    #: `config["architectures"]`.
+    #: `("DeepseekV41ForCausalLM",)`), **additive** (unioned with
+    #: `Program.architectures`) when answering `GraphCondition.admits_program`
+    #: for both `architectures:` and `excluded_architectures:`. Lets
+    #: counterfactual specs opt into a framework's architecture-gated kernels
+    #: without mutating `config["architectures"]`. Model class names are a
+    #: model-side vocabulary shared across frameworks, so `deployed()` does
+    #: not reject classes a given binding has no rule for.
     serve_as_architectures: Tuple[str, ...] = ()
 
     @classmethod

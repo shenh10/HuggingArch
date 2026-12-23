@@ -233,6 +233,7 @@ def _sharedWalkResults(sweep: _CachedSweep, plan: Any) -> dict[int, Any]:
             "host_offload": knobs.host_offload,
             "framework": knobs.framework,
             "framework_options": knobs.framework_options,
+            "serve_as_architectures": knobs.serve_as_architectures,
             "kv_block_size": knobs.kv_block_size,
             "prefill_chunk_size": plan.prefill_chunk_size,
             "ep_load_factor": knobs.ep_load_factor,

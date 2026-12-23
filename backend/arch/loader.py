@@ -1910,7 +1910,7 @@ class SpecLoader:
         if checkpoint is None:
             checkpoint = CheckpointHeader.of(
                 model_id, header,
-                overlay_dir=self._overlay_root_for_spec(spec))
+                overlay_dir=self.overlay_for_spec(spec, model_id=model_id))
         # Resolution answers for THIS spec. The context makes that explicit
         # for global dim projections: it sees this spec's local rows, not
         # another live spec's vocabulary, and restores the loader's layers.
@@ -1931,6 +1931,8 @@ class SpecLoader:
         checkpoint: Optional[CheckpointHeader] = None,
     ) -> Optional[ResolvedSpec]:
         """Convenience: get + resolve in one call."""
+        if checkpoint is not None and header is not None:
+            raise ValueError("pass checkpoint or header, not both")
         self._refuse_if_load_failed(name=name)
         spec = self.get(name)
         if spec is None:
@@ -2053,15 +2055,41 @@ class SpecLoader:
                 return self._spec_by_model_id(model_id)
         return None
 
-    def _overlay_root_for_spec(self, spec: Optional[ArchSpec]) -> Optional[str]:
-        """Overlay root owning `spec.source_path`, or None for a shared spec."""
-        src = spec.source_path if spec is not None else None
-        if not src:
-            return None
-        src_dir = os.path.dirname(os.path.abspath(src))
+    def _attached_overlay_roots(self) -> List[str]:
+        """Overlay roots mounted via `<root>/models`, with symlinks resolved."""
+        roots: List[str] = []
+        seen: set[str] = set()
         for models_dir in self._overlay_model_dirs:
-            if src_dir == os.path.abspath(models_dir):
-                return os.path.dirname(os.path.abspath(models_dir))
+            real_mdir = os.path.realpath(models_dir)
+            if os.path.basename(real_mdir) != "models":
+                continue
+            root = os.path.dirname(real_mdir)
+            if root not in seen:
+                seen.add(root)
+                roots.append(root)
+        return roots
+
+    def overlay_for_spec(
+        self,
+        spec: Optional[ArchSpec],
+        *,
+        model_id: Optional[str] = None,
+    ) -> Optional[str]:
+        """Overlay root owning `spec.source_path`, or an attached overlay
+        carrying `model_id`'s snapshot when `spec` is shared."""
+        src = spec.source_path if spec is not None else None
+        if src:
+            src_dir = os.path.dirname(os.path.realpath(src))
+            for models_dir in self._overlay_model_dirs:
+                real_mdir = os.path.realpath(models_dir)
+                if (src_dir == real_mdir
+                        and os.path.basename(real_mdir) == "models"):
+                    return os.path.dirname(real_mdir)
+        if model_id:
+            from backend.arch.snapshots import snapshot_path
+            for root in reversed(self._attached_overlay_roots()):
+                if snapshot_path(model_id, overlay_dir=root).is_file():
+                    return root
         return None
 
     def overlay_for(self, model_id: Optional[str]) -> Optional[str]:
@@ -2074,7 +2102,8 @@ class SpecLoader:
         root), so the page and the verdict compare one spec against one
         record. Asking may attach an overlay through the spec-miss hook,
         as `match` would."""
-        return self._overlay_root_for_spec(self.spec_for_model_id(model_id))
+        return self.overlay_for_spec(
+            self.spec_for_model_id(model_id), model_id=model_id)
 
     def match(
         self,
@@ -2092,6 +2121,8 @@ class SpecLoader:
         `checkpoint=CheckpointHeader.absent(...)` for an offline counterfactual
         model that has no Hub checkpoint).
         """
+        if checkpoint is not None and header is not None:
+            raise ValueError("pass checkpoint or header, not both")
         spec = self.spec_for_model_id(model_id)
         if spec is None:
             return None

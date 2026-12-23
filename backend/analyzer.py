@@ -7,6 +7,7 @@ Two paths:
 """
 from typing import Dict, Any, List, Optional, Tuple
 import json
+import copy
 import logging
 import re
 
@@ -246,7 +247,6 @@ def analyze_resolved(
     model_id: str = "",
     batch_size: int = 1,
     seq_len: int = 2048,
-    dtype: str = "float16",
     hf_meta: Optional[Dict[str, Any]] = None,
     fetch_model_str: bool = False,
     trust_remote_code: bool = False,
@@ -255,15 +255,24 @@ def analyze_resolved(
     """Analyze an already-resolved spec (`SpecLoader.match` / `resolve`).
 
     Public entry point for offline, overlay, and counterfactual workflows that
-    already hold a `ResolvedSpec`. Reads `config` directly from `resolved.config`
-    and skips the Hub/torch `print(model)` skeleton fetch by default
-    (`fetch_model_str=False`) so synthetic model ids never trigger network or
-    torch side effects.
+    already hold a `ResolvedSpec`. Deep-copies `resolved.config` so caller
+    mutations on the returned payload cannot alias back into `resolved` /
+    `WALK_CELLS`, and skips the Hub/torch `print(model)` skeleton fetch by
+    default (`fetch_model_str=False`) so synthetic model ids never trigger
+    network or torch side effects.
     """
-    config = resolved.config if isinstance(resolved.config, dict) else {}
+    if resolved is None:
+        raise ValueError("analyze_resolved requires a ResolvedSpec, got None")
+    if fetch_model_str and not model_id:
+        raise ValueError("fetch_model_str=True requires a non-empty model_id")
+    if overlay_dir is None and resolved.declared_by is not None:
+        overlay_dir = resolved.declared_by.overlay_for_spec(
+            resolved.spec, model_id=model_id or None)
+    config = (copy.deepcopy(resolved.config)
+              if isinstance(resolved.config, dict) else {})
     return _analyze_from_spec(
         model_id, config, resolved, hf_meta or {},
-        batch_size, seq_len, dtype,
+        batch_size, seq_len, "float16",
         trust_remote_code=trust_remote_code,
         overlay_dir=overlay_dir,
         fetch_model_str=fetch_model_str,

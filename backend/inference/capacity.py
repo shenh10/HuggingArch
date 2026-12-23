@@ -401,11 +401,12 @@ class _CapacityPreparation:
     pinned: FrozenSet[str] = frozenset()
     #: Re-account the shared walk family after a producer has lazily grown it.
     account_cells: Any = None
-    #: Canonical config serialization from `WalkCellKey.config`: keyed beside
-    #: `resolved.identity_hash()` in `_KEPT_OVERLAYS` so config-only differences
-    #: that framework bindings read (`architectures`, `mamba_chunk_size`,
-    #: `hc_sinkhorn_iters`) never collide with an earlier overlay walk.
-    walk_config_key: str = ""
+    #: Canonical walk-family cache key (`SharedWalkCells.cache_key`): keyed
+    #: beside `resolved.identity_hash()` in `_KEPT_OVERLAYS` so config-only
+    #: differences (`architectures`, `mamba_chunk_size`, `hc_sinkhorn_iters`)
+    #: and checkpoint `shipped_dtype()` differences (`CheckpointHeader.absent`
+    #: vs a real header) never collide with an earlier overlay walk.
+    walk_cache_key: str = ""
 
     @property
     def comm_latency_s(self) -> float:
@@ -530,9 +531,10 @@ class CapacityKnobs:
     #: `linear_backend=auto` are first-class values.
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
     #: Extra model classes the framework serves this spec as (e.g.
-    #: `("DeepseekV41ForCausalLM",)`), threaded into
-    #: `ServingDeployment.serve_as_architectures` so counterfactual models can
-    #: opt into architecture-gated fusions without mutating `config["architectures"]`.
+    #: `("DeepseekV41ForCausalLM",)`), unioned with `Program.architectures`
+    #: inside `ServingDeployment.serve_as_architectures` so counterfactual
+    #: models can opt into architecture-gated fusions without mutating
+    #: `config["architectures"]`.
     serve_as_architectures: Tuple[str, ...] = ()
     #: The media each request carries (`Workload.media`), asking for the
     #: encode phase: the response then carries `encode`, each encoder over
@@ -542,6 +544,12 @@ class CapacityKnobs:
     #: reads it.
     media: Optional[Dict[str, Any]] = None
     encode_batch_size: Optional[int] = None
+
+    def __post_init__(self) -> None:
+        normalized = ServingDeployment.of(
+            serve_as_architectures=self.serve_as_architectures
+        ).serve_as_architectures
+        object.__setattr__(self, "serve_as_architectures", normalized)
 
     @property
     def comm_latency_us(self) -> float:
@@ -2308,7 +2316,7 @@ def _capacity_preparation(
         draft=draft,
         cells=cells,
         account_cells=account_cells,
-        walk_config_key=shared.key.config,
+        walk_cache_key=shared.cache_key,
     )
 
 
@@ -3824,10 +3832,9 @@ def _kept_overlay(
            p.framework, p.model_id,
            overlay_kwargs.get("stage"),
            overlay_kwargs.get("pipeline_stages", 1),
-           (hash(p.framework_binding)
-            if p.framework_binding is not None else None),
+           p.framework_binding,
            p.resolved.identity_hash(),
-           p.walk_config_key,
+           p.walk_cache_key,
            overlay_kwargs.get("avg_output_tokens"),
            overlay_kwargs.get("breakdown"),
            overlay_kwargs.get("want_module_rows", True),
