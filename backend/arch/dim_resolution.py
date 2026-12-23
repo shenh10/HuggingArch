@@ -232,16 +232,19 @@ class CheckpointHeader:
 
     @classmethod
     def of(cls, model_id: Optional[str],
-           header: Optional[SafetensorsHeader] = None) -> "CheckpointHeader":
+           header: Optional[SafetensorsHeader] = None,
+           *,
+           overlay_dir: Optional[str] = None) -> "CheckpointHeader":
         """The header a caller already holds, else the one `fetch_metadata`
-        reads for `model_id` (custom index → snapshot → hub, the same order
-        every other consumer of the header uses)."""
+        reads for `model_id` (custom index → snapshot [shared, then overlay]
+        → hub, the same order every other consumer of the header uses)."""
         if header is not None:
             return cls(lambda: header,
                        f"tensor metadata supplied for {model_id or 'this resolution'}")
         if model_id:
             return cls(
-                lambda: hf_metadata.fetch_metadata(model_id).get("header"),
+                lambda: hf_metadata.fetch_metadata(
+                    model_id, overlay_dir=overlay_dir).get("header"),
                 f"{model_id}'s safetensors header")
         return cls.absent("resolved without a model id or tensor metadata")
 

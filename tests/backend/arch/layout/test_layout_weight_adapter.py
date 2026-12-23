@@ -181,7 +181,7 @@ def test_capacity_derives_storage_and_cache_from_one_analysis(monkeypatch):
     # nothing. The count is of an estimate that finds no cells.
     walk_registry.WALK_CELLS.clear()
     config = json.loads(
-        (SNAPSHOTS / "meta-llama__Llama-3.2-1B.json").read_text()
+        (SNAPSHOTS / "meta-llama__Llama-3.2-3B.json").read_text()
     )["config"]
     kwargs = dict(
         config=config,

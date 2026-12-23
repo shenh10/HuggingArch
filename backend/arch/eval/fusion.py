@@ -126,6 +126,7 @@ from .fusion_matching import (
     _scopes as _scopes,
     _walked_output as _walked_output,
     _writing_leaves as _writing_leaves,
+    pattern_matches_program as pattern_matches_program,
 )
 from .fusion_rewrite import (
     Framework as Framework,

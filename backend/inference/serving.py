@@ -11,7 +11,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field, replace
 
 import sympy as sp
-from typing import Any, Dict, FrozenSet, Mapping, Optional, Tuple
+from typing import Any, Dict, FrozenSet, Mapping, Optional, Sequence, Tuple
 
 from backend.arch.eval import cache as cache_mod
 from backend.arch.eval.analysis import Point
@@ -24,24 +24,178 @@ from backend.arch.eval.fusion import (
     fusion_matches,
     kept_rows,
     materialize_tree,
+    pattern_matches_program,
     rebase_shapes,
     union_consts,
 )
 from backend.arch.eval.domain import Answers, pinned_domain
 from backend.arch.eval.layer import Layer, Rewrite
 from backend.arch.eval.access import LeafAccess, routed_launches
+from backend.arch.eval.program import Program
+from backend.arch.eval.transforms import rebind_decode_variants
 from backend.arch.eval.values import Cost, Shape
 from backend.arch.layout.physical import physical_kernel_shapes
 from backend.arch.layout.physical_cost import PhysicalProjection
 from backend.arch.layout.stages import StagePlacement
 from backend.arch.spec_tree import SpecIRTree
 
-from .framework_bindings import UNKNOWN_CARD, CardEnvironment, FrameworkBinding
+from .framework_bindings import (
+    BEST_FUSION,
+    DEFAULT_FRAMEWORK,
+    THEORY,
+    UNKNOWN_CARD,
+    CardEnvironment,
+    FrameworkBinding,
+    ServingDeployment,
+    best_fusion_binding,
+    get_binding,
+)
 from .fusion_plans import FUSION_SCHEMES
 from .materialize_cast import (CastGraft, cast_facts, exchange_widths,
                               materialize_casts)
 from .benchmark_identity import scale_dtype_to_bpe
 from .row_roofline import LawBook
+
+
+@dataclass(frozen=True)
+class ArchitectureGatedFusion:
+    """A fused-op candidate whose walked graph matches while its architecture
+    clause excludes the current model classes; `other_gates` states the rest
+    of the implementation's dispatch contract."""
+
+    fused_op: str
+    required_architectures: Tuple[str, ...]
+    phases: Tuple[str, ...]
+    #: The other declared dispatch, graph, launch, and card-scope clauses of
+    #: the matching implementation alternatives.  They are reported, not
+    #: evaluated here: clearing the architecture clause does not imply that
+    #: these clauses hold on a concrete capacity request.
+    other_gates: Tuple[Tuple[str, Any], ...] = ()
+
+
+def _freeze_gate_value(value: Any) -> Any:
+    """A hashable spelling of one `when:` value for the diagnostic result."""
+    if isinstance(value, dict):
+        return tuple((key, _freeze_gate_value(value[key]))
+                     for key in sorted(value))
+    if isinstance(value, (list, tuple)):
+        return tuple(_freeze_gate_value(item) for item in value)
+    return value
+
+
+def _other_gates(when: Any) -> Tuple[Tuple[str, Any], ...]:
+    """All condition clauses except architecture and excluded architecture.
+
+    `DispatchCondition.as_dict` is the authored `when:` spelling.  The two
+    clauses the binding loader stamps but that method intentionally does not
+    expose as author vocabulary — platform refusal and `block_reads_stream` —
+    are added here so a caller can see every additional gate.
+    """
+    declared = dict(when.as_dict())
+    declared.pop("architectures", None)
+    declared.pop("excluded_architectures", None)
+    if when.refused_devices:
+        declared["refused_devices"] = list(when.refused_devices)
+    if when.graph.block_reads_stream is not None:
+        declared["block_reads_stream"] = when.graph.block_reads_stream
+    gates = {(key, _freeze_gate_value(value))
+             for key, value in declared.items()}
+    return tuple(sorted(gates, key=lambda gate: (gate[0], repr(gate[1]))))
+
+
+def architecture_gated_fusions(
+    resolved: Any,
+    *,
+    framework: str = DEFAULT_FRAMEWORK,
+    serve_as_architectures: Sequence[str] = (),
+) -> Tuple[ArchitectureGatedFusion, ...]:
+    """Fused-op candidates in `framework` whose naive pattern structurally
+    matches `resolved`'s prefill or decode program, whose architecture clause
+    excludes `Program.architectures | serve_as_architectures`, and for which
+    no other implementation is architecture-admitted.
+
+    This is a candidate finder, not an activation oracle.  Each result reports
+    the implementation's other declared gates (`other_gates`); a concrete
+    capacity request must still satisfy its server flags, precision, card,
+    graph, and phase facts.  Passing `serve_as_architectures` clears only the
+    architecture clause and therefore can omit a result that remains blocked
+    by one of those other gates.
+    """
+    fw = framework or DEFAULT_FRAMEWORK
+    if fw == THEORY:
+        return ()
+    binding = (best_fusion_binding() if fw == BEST_FUSION
+               else get_binding(fw))
+    if binding is None:
+        return ()
+    extra_archs = ServingDeployment.of(
+        serve_as_architectures=serve_as_architectures
+    ).serve_as_architectures
+    prefill_prog = Program.of(resolved)
+    decode_resolved = rebind_decode_variants(resolved, "decode")
+    decode_prog = (Program.of(decode_resolved)
+                   if decode_resolved is not None else prefill_prog)
+    classes = set(prefill_prog.architectures) | set(extra_archs)
+
+    # Group per fused op across all binding implementations: an op is gated
+    # only if NO implementation of it is already admitted by `classes`, and
+    # at least one gated implementation's naive pattern structurally matches.
+    by_op: Dict[str, list] = {}
+    for op_name, impl in binding.op_implementations:
+        if op_name in FUSION_SCHEMES:
+            by_op.setdefault(op_name, []).append(impl)
+
+    match_cache: Dict[Tuple[str, Optional[str], int], bool] = {}
+
+    def _matches(op_name: str, crosses: Optional[str], prog: Program) -> bool:
+        key = (op_name, crosses, id(prog))
+        if key not in match_cache:
+            match_cache[key] = pattern_matches_program(
+                FUSION_SCHEMES[op_name], prog, crosses=crosses)
+        return match_cache[key]
+
+    gated: list[ArchitectureGatedFusion] = []
+    for op_name, impls in sorted(by_op.items()):
+        admitted = False
+        req_archs: set[str] = set()
+        phases: set[str] = set()
+        other_gates: set[Tuple[str, Any]] = set()
+        for impl in impls:
+            if not impl.whens:
+                admitted = True
+                break
+            for when in impl.whens:
+                archs = when.graph.architectures
+                excluded = set(when.graph.excluded_architectures)
+                if excluded & classes:
+                    continue
+                if not archs or (set(archs) & classes):
+                    admitted = True
+                    break
+                phase_set = set(when.graph.phase)
+                progs = (
+                    (prefill_prog,) if phase_set == {"prefill"}
+                    else (decode_prog,) if phase_set == {"decode"}
+                    else ((prefill_prog,) if decode_prog is prefill_prog
+                          else (prefill_prog, decode_prog))
+                )
+                if any(_matches(op_name, impl.crosses, pr) for pr in progs):
+                    req_archs.update(archs)
+                    phases.update(phase_set)
+                    other_gates.update(_other_gates(when))
+            if admitted:
+                break
+        if not admitted and req_archs:
+            gated.append(ArchitectureGatedFusion(
+                fused_op=op_name,
+                required_architectures=tuple(sorted(req_archs)),
+                phases=tuple(sorted(phases)),
+                other_gates=tuple(sorted(
+                    other_gates,
+                    key=lambda gate: (gate[0], repr(gate[1])),
+                )),
+            ))
+    return tuple(gated)
 
 
 @dataclass(frozen=True)

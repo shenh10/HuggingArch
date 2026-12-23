@@ -14,6 +14,7 @@ from __future__ import annotations
 
 from backend.arch.yaml_load import load_yaml
 from backend.code_trace.memo import memoize
+import copy
 import hashlib
 import json
 import logging
@@ -1891,12 +1892,25 @@ class SpecLoader:
         self, spec: ArchSpec, config: Dict[str, Any], *,
         model_id: Optional[str] = None,
         header: Optional["SafetensorsHeader"] = None,
+        checkpoint: Optional[CheckpointHeader] = None,
     ) -> ResolvedSpec:
         """Resolve a spec's dimensions against a model config — and, for a
         dim bound `checkpoint.<tensor>[<axis>]`, against that model's tensor
-        header: `header` when the caller has it, else read for `model_id`.
-        With neither, such a dim refuses to resolve."""
-        checkpoint = CheckpointHeader.of(model_id, header)
+        header: `checkpoint` (e.g. `CheckpointHeader.absent(...)` for an
+        offline counterfactual spec), else `header` when the caller has it,
+        else read for `model_id` (consulting this loader's overlay snapshot
+        before the Hub). With none, such a dim refuses to resolve."""
+        if checkpoint is not None and header is not None:
+            raise ValueError("pass checkpoint or header, not both")
+        # Snapshot the caller's config once on entry so mutating the caller's
+        # dict after resolution cannot drift a cached ResolvedSpec out from
+        # under WALK_CELLS / Program, while internal clones (`with_spec`)
+        # keep sharing this snapshot for `Program.is_for` config identity.
+        config = copy.deepcopy(config) if isinstance(config, dict) else config
+        if checkpoint is None:
+            checkpoint = CheckpointHeader.of(
+                model_id, header,
+                overlay_dir=self._overlay_root_for_spec(spec))
         # Resolution answers for THIS spec. The context makes that explicit
         # for global dim projections: it sees this spec's local rows, not
         # another live spec's vocabulary, and restores the loader's layers.
@@ -1914,13 +1928,15 @@ class SpecLoader:
         self, name: str, config: Dict[str, Any], *,
         model_id: Optional[str] = None,
         header: Optional["SafetensorsHeader"] = None,
+        checkpoint: Optional[CheckpointHeader] = None,
     ) -> Optional[ResolvedSpec]:
         """Convenience: get + resolve in one call."""
         self._refuse_if_load_failed(name=name)
         spec = self.get(name)
         if spec is None:
             return None
-        return self.resolve(spec, config, model_id=model_id, header=header)
+        return self.resolve(spec, config, model_id=model_id, header=header,
+                            checkpoint=checkpoint)
 
     def _refuse_if_load_failed(self, *, name: str | None = None,
                                types: Sequence[str] = (),
@@ -2037,6 +2053,17 @@ class SpecLoader:
                 return self._spec_by_model_id(model_id)
         return None
 
+    def _overlay_root_for_spec(self, spec: Optional[ArchSpec]) -> Optional[str]:
+        """Overlay root owning `spec.source_path`, or None for a shared spec."""
+        src = spec.source_path if spec is not None else None
+        if not src:
+            return None
+        src_dir = os.path.dirname(os.path.abspath(src))
+        for models_dir in self._overlay_model_dirs:
+            if src_dir == os.path.abspath(models_dir):
+                return os.path.dirname(os.path.abspath(models_dir))
+        return None
+
     def overlay_for(self, model_id: Optional[str]) -> Optional[str]:
         """The overlay root this loader serves `model_id`'s spec from, or
         None for a spec of the shared tree (or no spec).
@@ -2047,14 +2074,7 @@ class SpecLoader:
         root), so the page and the verdict compare one spec against one
         record. Asking may attach an overlay through the spec-miss hook,
         as `match` would."""
-        spec = self.spec_for_model_id(model_id)
-        src = spec.source_path if spec is not None else None
-        if not src:
-            return None
-        for models_dir in self._overlay_model_dirs:
-            if os.path.dirname(os.path.abspath(src)) == os.path.abspath(models_dir):
-                return os.path.dirname(os.path.abspath(models_dir))
-        return None
+        return self._overlay_root_for_spec(self.spec_for_model_id(model_id))
 
     def match(
         self,
@@ -2062,18 +2082,21 @@ class SpecLoader:
         *,
         model_id: Optional[str],
         header: Optional["SafetensorsHeader"] = None,
+        checkpoint: Optional[CheckpointHeader] = None,
     ) -> Optional[ResolvedSpec]:
         """Resolve a checkpoint to its spec by model_id: `spec_for_model_id`
         picks the spec, then it is resolved against `config`. None on a miss
-        (the caller triggers spec-gen). `header` never selects a
-        spec; it is the checkpoint header a `checkpoint.`-bound dim reads,
-        passed by a caller that already fetched it (otherwise the header is
-        read for `model_id` when such a dim is resolved).
+        (the caller triggers spec-gen). `header` / `checkpoint` never select
+        a spec; they supply or silence the checkpoint header a
+        `checkpoint.`-bound dim or `shipped_dtype` reads (pass
+        `checkpoint=CheckpointHeader.absent(...)` for an offline counterfactual
+        model that has no Hub checkpoint).
         """
         spec = self.spec_for_model_id(model_id)
         if spec is None:
             return None
-        return self.resolve(spec, config, model_id=model_id, header=header)
+        return self.resolve(spec, config, model_id=model_id, header=header,
+                            checkpoint=checkpoint)
 
     def attach_overlay(self, overlay_root: str) -> bool:
         """Load `<root>/components/drafts` and `<root>/models` on top of what

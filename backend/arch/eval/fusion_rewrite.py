@@ -99,12 +99,17 @@ class Fusion:
     #: is decided per match whose graph part held, with what the walk left
     #: undecided, through the build's answerer (`rewrite`).
     card: Any = sp.true
+    #: Extra model classes the deployment opts into serving as
+    #: (`ServingDeployment.serve_as_architectures`), passed into
+    #: `GraphCondition.admits_program` alongside `program.architectures`.
+    extra_architectures: FrozenSet[str] = frozenset()
 
     @classmethod
     def named(cls, scheme_name: str, schemes: Mapping[str, Any],
               condition: Optional[GraphCondition] = None,
               crosses: Optional[str] = None,
-              card: Any = sp.true) -> "Fusion":
+              card: Any = sp.true,
+              extra_architectures: FrozenSet[str] = frozenset()) -> "Fusion":
         # The scheme registry lives in `backend/inference/fusion_plans`;
         # this package must not import it, so the caller passes it in.
         scheme = schemes.get(scheme_name)
@@ -124,7 +129,8 @@ class Fusion:
             raise ValueError(
                 f"fusion scheme {scheme_name!r}: `crosses: {crosses!r}` is "
                 f"not a boundary; declared: {list(CROSSES)}")
-        return cls(scheme_name, scheme, condition, crosses, card)
+        return cls(scheme_name, scheme, condition, crosses, card,
+                   frozenset(extra_architectures))
 
     def rewrite(self, program: AnalysisProgramSurface, analysis: Analysis,
                 local_shapes: Optional[Layer[Shape]] = None,
@@ -144,7 +150,9 @@ class Fusion:
         binds no card variable) — a caller that holds a card passes it."""
         answers = Answers({}) if answers is None else answers
         if (self.condition is not None
-                and not self.condition.admits_program(program, analysis)):
+                and not self.condition.admits_program(
+                    program, analysis,
+                    extra_architectures=self.extra_architectures)):
             return program, Rewrite()
         pattern = self.scheme.naive_pattern
         # The kernels the walk ran: a stack this program does not walk (an
@@ -520,8 +528,10 @@ class Framework:
         binding, and never defaulted here: this package does not know what
         "no card" binds the card variables to.
         """
+        extra_archs = frozenset(binding.deployment.serve_as_architectures)
         return cls(binding.framework,
-                   tuple(Fusion.named(op, schemes, condition, crosses, gated)
+                   tuple(Fusion.named(op, schemes, condition, crosses, gated,
+                                      extra_architectures=extra_archs)
                          for op, condition, crosses, gated
                          in binding.dispatched()),
                    card=card)

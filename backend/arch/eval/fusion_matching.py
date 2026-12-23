@@ -1332,13 +1332,24 @@ class GraphCondition:
     routed: Optional[bool] = None
     block_reads_stream: Optional[bool] = None
 
-    def admits_program(self, program: AnalysisProgramSurface,
-                       analysis: Analysis) -> bool:
+    def admits_program(
+        self,
+        program: AnalysisProgramSurface,
+        analysis: Analysis,
+        *,
+        extra_architectures: FrozenSet[str] = frozenset(),
+    ) -> bool:
         """The questions the whole walk answers: the model class, and the
         phase the walk ran (`analysis.rule.phase`). Asked of every walk the
         rewrite is applied to — a prefill walk and a decode walk are two
-        walks, each rewritten on its own (`step_eval.Cell` per phase)."""
-        classes = set(program.architectures)
+        walks, each rewritten on its own (`step_eval.Cell` per phase).
+
+        `extra_architectures` adds deployment-supplied serving classes
+        (`ServingDeployment.serve_as_architectures`) so counterfactual specs
+        can opt into a framework's architecture-gated kernels without mutating
+        `config["architectures"]`.
+        """
+        classes = set(program.architectures) | set(extra_architectures)
         return ((not self.architectures
                  or bool(set(self.architectures) & classes))
                 and not set(self.excluded_architectures) & classes
@@ -1444,3 +1455,36 @@ class GraphCondition:
                     for src, read_port in edges.reads(reader, index))]
         return bool(readers) and all(
             reader_format(analysis, reader) == wanted for reader in readers)
+
+
+def pattern_matches_program(
+    scheme: Any,
+    program: AnalysisProgramSurface,
+    *,
+    crosses: Optional[str] = None,
+) -> bool:
+    """Whether `scheme.naive_pattern` has at least one structural match in
+    `program`'s walked graph (ignoring `when:` deployment/architecture/card
+    gates)."""
+    pattern = scheme.naive_pattern
+    nodes = [n for n in program.walked_nodes() if n.op and not n.children]
+    walked_ops = {n.op for n in nodes}
+    if pattern.parallel is not None:
+        if not any(pattern.parallel.accepts_op(op) for op in walked_ops):
+            return False
+    else:
+        for spec in pattern.nodes.values():
+            if not spec.optional and not any(
+                spec.accepts_op(op) for op in walked_ops
+            ):
+                return False
+    if crosses is not None:
+        view = BoundaryView.of(program, nodes)
+        nodes, scopes, edges = view.leaves, view.scopes, view.edges
+    else:
+        scopes, edges = _scopes(program), None
+    if pattern.parallel is not None:
+        return bool(_parallel_matches(
+            pattern.parallel, nodes, scopes, program, edges))
+    return bool(_dag_bindings(
+        pattern, nodes, scopes, OperandRoles.of(program), edges))

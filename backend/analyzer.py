@@ -240,10 +240,42 @@ def _fetch_model_str(model_id: str, trust_remote_code: bool = False,
 
 
 
+def analyze_resolved(
+    resolved: Any,
+    *,
+    model_id: str = "",
+    batch_size: int = 1,
+    seq_len: int = 2048,
+    dtype: str = "float16",
+    hf_meta: Optional[Dict[str, Any]] = None,
+    fetch_model_str: bool = False,
+    trust_remote_code: bool = False,
+    overlay_dir: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Analyze an already-resolved spec (`SpecLoader.match` / `resolve`).
+
+    Public entry point for offline, overlay, and counterfactual workflows that
+    already hold a `ResolvedSpec`. Reads `config` directly from `resolved.config`
+    and skips the Hub/torch `print(model)` skeleton fetch by default
+    (`fetch_model_str=False`) so synthetic model ids never trigger network or
+    torch side effects.
+    """
+    config = resolved.config if isinstance(resolved.config, dict) else {}
+    return _analyze_from_spec(
+        model_id, config, resolved, hf_meta or {},
+        batch_size, seq_len, dtype,
+        trust_remote_code=trust_remote_code,
+        overlay_dir=overlay_dir,
+        fetch_model_str=fetch_model_str,
+    )
+
+
 def _analyze_from_spec(model_id: str, config: dict, resolved, hf_meta: dict,
                        batch_size: int, seq_len: int, dtype: str,
                        trust_remote_code: bool = False,
-                       overlay_dir: Optional[str] = None) -> Dict[str, Any]:
+                       overlay_dir: Optional[str] = None,
+                       *,
+                       fetch_model_str: bool = True) -> Dict[str, Any]:
     """Full analysis from spec — no torch for the numbers, but the optional
     print(model) skeleton (`_fetch_model_str`) can execute trust_remote_code;
     kept False for anonymous /analyze."""
@@ -577,8 +609,11 @@ def _analyze_from_spec(model_id: str, config: dict, resolved, hf_meta: dict,
         "composition": composition,
         "config": config,
         "raw_config_json": config,
-        "model_str": _fetch_model_str(model_id, trust_remote_code=trust_remote_code,
-                                      overlay_dir=overlay_dir),
+        "model_str": (
+            _fetch_model_str(model_id, trust_remote_code=trust_remote_code,
+                             overlay_dir=overlay_dir)
+            if fetch_model_str else ""
+        ),
         "spec_matched": True,
         "spec_name": resolved.spec.name,
         "spec_unresolved_note": summary["spec_unresolved_note"],

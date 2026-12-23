@@ -197,12 +197,21 @@ class ServingDeployment:
     #: spread across ranks reads this, not `tensor_parallel`: the two are
     #: separate worlds and a MoE dispatch asks about the expert one.
     expert_parallel: Optional[int] = None
+    #: Extra model classes the deployment opts into serving as (e.g.
+    #: `("DeepseekV41ForCausalLM",)`), unioned with `Program.architectures`
+    #: when answering `GraphCondition.admits_program`. Lets counterfactual
+    #: specs test a framework's architecture-gated kernels without mutating
+    #: `config["architectures"]`.
+    serve_as_architectures: Tuple[str, ...] = ()
+
     @classmethod
     def of(cls, *, server_flags: Optional[Mapping[str, ServerOption]] = None,
            activation_dtype: Optional[str] = None,
            kv_block_size: Optional[int] = None,
            tensor_parallel: Optional[int] = None,
-           expert_parallel: Optional[int] = None) -> "ServingDeployment":
+           expert_parallel: Optional[int] = None,
+           serve_as_architectures: Optional[Sequence[str]] = None
+           ) -> "ServingDeployment":
         flags = []
         for name, value in (server_flags or {}).items():
             if isinstance(value, int) and not isinstance(value, bool):
@@ -213,15 +222,30 @@ class ServingDeployment:
                 raise ValueError(
                     f"server option {name!r} is a boolean, string, or "
                     f"integer, not {value!r}")
+        extra_archs: list[str] = []
+        if serve_as_architectures is not None:
+            if isinstance(serve_as_architectures, (str, bytes)):
+                raise ValueError(
+                    "serve_as_architectures must be a sequence of class "
+                    f"names, not {type(serve_as_architectures).__name__}")
+            for arch in serve_as_architectures:
+                if not isinstance(arch, str) or not arch.strip():
+                    raise ValueError(
+                        "serve_as_architectures entries must be non-empty "
+                        f"strings, got {arch!r}")
+                extra_archs.append(arch.strip())
         return cls(tuple(sorted(flags)), activation_dtype, kv_block_size,
-                   tensor_parallel, expert_parallel)
+                   tensor_parallel, expert_parallel,
+                   tuple(sorted(set(extra_archs))))
 
     @classmethod
     def at(cls, *, activation_dtype: Optional[str],
            server_flags: Optional[Mapping[str, ServerOption]] = None,
            kv_block_size: Optional[int] = None,
            tensor_parallel: Optional[int] = None,
-           expert_parallel: Optional[int] = None) -> "ServingDeployment":
+           expert_parallel: Optional[int] = None,
+           serve_as_architectures: Optional[Sequence[str]] = None
+           ) -> "ServingDeployment":
         """The deployment an estimate request describes: its activation
         dtype, its parallel worlds, and the server options it set. A dtype
         the tables do not know leaves that fact unknown."""
@@ -233,7 +257,8 @@ class ServingDeployment:
         return cls.of(server_flags=server_flags, activation_dtype=dtype,
                       kv_block_size=kv_block_size,
                       tensor_parallel=tensor_parallel,
-                      expert_parallel=expert_parallel)
+                      expert_parallel=expert_parallel,
+                      serve_as_architectures=serve_as_architectures)
 
     def flag(self, name: str, default: ServerOption) -> ServerOption:
         return dict(self.server_flags).get(name, default)
@@ -1545,13 +1570,15 @@ class FrameworkBinding:
         no framework binding (`eval` may not import `inference`).
         """
         out = []
+        extra_archs = frozenset(self.deployment.serve_as_architectures)
         for entry in self.edge_dtypes:
             if not entry.whens:
                 out.append((entry.roles, entry.dtype))
                 continue
             held = [when for when in entry.whens
                     if when.holds_for(self.deployment)
-                    and when.graph.admits_program(program, analysis)]
+                    and when.graph.admits_program(
+                        program, analysis, extra_architectures=extra_archs)]
             if held and answers.decide(
                     sp.Or(*(when.card_predicate() for when in held))):
                 out.append((entry.roles, entry.dtype))
@@ -1639,12 +1666,14 @@ class FrameworkBinding:
         if not entries:
             return DispatchDecision(
                 DispatchDecision.UNDECLARED, reason="undeclared_kernel_dispatch")
+        extra_archs = frozenset(self.deployment.serve_as_architectures)
         def held(when: DispatchCondition) -> bool:
             return (when.holds_for(self.deployment, resolved_launch)
                     and ((program is None and not when.graph.asks_program())
                          or (program is not None
-                             and when.graph.admits_program(program,
-                                                           analysis))))
+                             and when.graph.admits_program(
+                                 program, analysis,
+                                 extra_architectures=extra_archs))))
 
         def on_card(whens: Sequence[DispatchCondition]) -> bool:
             return answers.decide(

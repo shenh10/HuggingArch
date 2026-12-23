@@ -401,6 +401,11 @@ class _CapacityPreparation:
     pinned: FrozenSet[str] = frozenset()
     #: Re-account the shared walk family after a producer has lazily grown it.
     account_cells: Any = None
+    #: Canonical config serialization from `WalkCellKey.config`: keyed beside
+    #: `resolved.identity_hash()` in `_KEPT_OVERLAYS` so config-only differences
+    #: that framework bindings read (`architectures`, `mamba_chunk_size`,
+    #: `hc_sinkhorn_iters`) never collide with an earlier overlay walk.
+    walk_config_key: str = ""
 
     @property
     def comm_latency_s(self) -> float:
@@ -524,6 +529,11 @@ class CapacityKnobs:
     #: framework's default. String choices such as vLLM's
     #: `linear_backend=auto` are first-class values.
     framework_options: Optional[Dict[str, Union[bool, str, int]]] = None
+    #: Extra model classes the framework serves this spec as (e.g.
+    #: `("DeepseekV41ForCausalLM",)`), threaded into
+    #: `ServingDeployment.serve_as_architectures` so counterfactual models can
+    #: opt into architecture-gated fusions without mutating `config["architectures"]`.
+    serve_as_architectures: Tuple[str, ...] = ()
     #: The media each request carries (`Workload.media`), asking for the
     #: encode phase: the response then carries `encode`, each encoder over
     #: `encode_batch_size` requests (the prefill batch when None), None for
@@ -1911,6 +1921,12 @@ def _capacity_input(*, config: dict, gpu_sku: str,
     resolved = knobs.resolved
     if resolved is None:
         resolved = get_default_loader().match(config, model_id=knobs.model_id)
+    elif (isinstance(config, dict) and config
+          and isinstance(resolved.config, dict)
+          and config != resolved.config):
+        raise ValueError(
+            "config disagrees with knobs.resolved.config; re-resolve the "
+            "spec against the updated config or pass config={}")
     if resolved is None:
         raise ValueError(
             f"No spec matches {knobs.model_id!r}. "
@@ -2008,7 +2024,8 @@ def _capacity_preparation(
         calibration_rows=knobs.calibration_rows,
         deployment=ServingDeployment.at(
             activation_dtype=resolved_precision.model_dtype,
-            server_flags=knobs.framework_options),
+            server_flags=knobs.framework_options,
+            serve_as_architectures=knobs.serve_as_architectures),
         card=card.environment,
     )
 
@@ -2291,6 +2308,7 @@ def _capacity_preparation(
         draft=draft,
         cells=cells,
         account_cells=account_cells,
+        walk_config_key=shared.key.config,
     )
 
 
@@ -3809,6 +3827,7 @@ def _kept_overlay(
            (hash(p.framework_binding)
             if p.framework_binding is not None else None),
            p.resolved.identity_hash(),
+           p.walk_config_key,
            overlay_kwargs.get("avg_output_tokens"),
            overlay_kwargs.get("breakdown"),
            overlay_kwargs.get("want_module_rows", True),
