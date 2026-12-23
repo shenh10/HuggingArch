@@ -769,6 +769,17 @@ class OpSignature:
     #: defaulting.
     config_params: Tuple[Tuple[str, str], ...] = ()
 
+    def __post_init__(self) -> None:
+        # Every collective signature carries `COMM_DOMAIN_AXIS` as a variant
+        # axis by construction (just as `reads_paged_cache` derives
+        # `PAGE_AXIS`), so a collective added to the catalog — e.g.
+        # `routed_all_to_all` — cannot forget it and drift from write-side
+        # keying.
+        if (self.shape_projection == "collective"
+                and COMM_DOMAIN_AXIS not in self.variant_dims):
+            object.__setattr__(
+                self, "variant_dims", (*self.variant_dims, COMM_DOMAIN_AXIS))
+
     def params_from_row(self, row: Mapping[str, Any]) -> Dict[str, Any]:
         """The kernel parameters this signature's cells carry, read off a
         per-op row: the constants of `config_params`, off its `consts`, and

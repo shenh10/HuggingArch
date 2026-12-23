@@ -18,6 +18,7 @@ describe("intraNodeLink", () => {
   test("the scale-up link when the SKU has one, PCIe otherwise, a dash for neither", () => {
     expect(intraNodeLink({ scaleup_gbps: 450, scaleup_fabric: "NVLink", pcie_gbps: 64 })).toBe("NVLink 450 GB/s");
     expect(intraNodeLink({ scaleup_gbps: 196, scaleup_fabric: "HCCS", pcie_gbps: 64 })).toBe("HCCS 196 GB/s");
+    expect(intraNodeLink({ scaleup_gbps: 450 })).toBe("450 GB/s");
     expect(intraNodeLink({ pcie_gbps: 64 })).toBe("PCIe 64 GB/s");
     expect(intraNodeLink({})).toBe("—");
   });

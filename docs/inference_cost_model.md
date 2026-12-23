@@ -100,10 +100,12 @@ measures empty and small collectives and launches.
   (the ring's bytes, the log-depth hops below). The first three are
   all-reduces.
   - *Feasibility is a hardware fact and nothing else* (`Fabric.refusal`):
-    the group inside one node (`gpus_per_node`, with the group's mesh
-    stride; an NVL72 rack is one node), a scale-up domain (`scaleup_gbps` in
-    `gpu_specs.csv`, named by `scaleup_fabric` — NVLink, HCCS; a PCIe card has none) for one-shot and two-shot, and a
-    switch that reduces (`nvls`) for NVLS. NCCL's schedule runs everywhere
+    the group inside one scale-up domain (`ranks_per_scaleup_domain`,
+    falling back to `gpus_per_node` when unset, with the group's mesh
+    stride; an NVL72 rack or an Ascend supernode is one scale-up domain),
+    a scale-up fabric (`scaleup_gbps` in `gpu_specs.csv`, named by
+    `scaleup_fabric` — NVLink, HCCS, HCCS/UB; a PCIe card has none) for
+    one-shot and two-shot, and a switch that reduces (`nvls`) for NVLS. NCCL's schedule runs everywhere
     and is the only one across nodes, where it is priced as the
     hierarchical schedule, and for every collective but the all-reduce,
     including a routed MoE exchange.

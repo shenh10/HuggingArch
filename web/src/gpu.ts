@@ -27,7 +27,9 @@ export function skuOf(g: GpuItem): string {
 
 /** The intra-node link: the SKU's scale-up link when it has one, else PCIe. */
 export function intraNodeLink(g: GpuItem): string {
-  if (g.scaleup_gbps) return `${g.scaleup_fabric} ${g.scaleup_gbps} GB/s`;
+  if (g.scaleup_gbps) {
+    return g.scaleup_fabric ? `${g.scaleup_fabric} ${g.scaleup_gbps} GB/s` : `${g.scaleup_gbps} GB/s`;
+  }
   if (g.pcie_gbps) return `PCIe ${g.pcie_gbps} GB/s`;
   return "—";
 }

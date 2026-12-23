@@ -223,6 +223,26 @@ class TestOneMemberTwoPorts(unittest.TestCase):
         self.assertEqual(_leaf_totals(shared_walk(d)),
                          _leaf_totals(shared_walk(d.fused(_fusion()))))
 
+    def test_published_check_inspects_every_secondary_port(self):
+        """`traffic._published` must read via `published_port` / `publishers()`,
+        not `output_ports.get(member, '')`, or a multi-output member's
+        secondary ports (`post`, `comb`) escape the cross-class check."""
+        from dataclasses import replace
+
+        launch = self.launches[0]
+        (split,) = [uid for uid in launch.origins if uid in self.splits]
+        self.assertEqual(traffic._published_ports(launch, split),
+                         frozenset({"post", "comb"}))
+        same = replace(launch, output_dtype={"post": "BF16", "comb": "BF16"})
+        diff_comb = replace(launch,
+                            output_dtype={"post": "BF16", "comb": "F32"})
+        self.assertEqual(
+            traffic._published(same, split, self.fused_program, "post"),
+            traffic._published(diff_comb, split, self.fused_program, "post"))
+        self.assertNotEqual(
+            traffic._published(same, split, self.fused_program, "comb"),
+            traffic._published(diff_comb, split, self.fused_program, "comb"))
+
 
 class TestPlansPublishingOnlyMainOutputsAreUntouched(unittest.TestCase):
     def test_gpu_bindings_have_no_secondary_port_on_this_model(self):

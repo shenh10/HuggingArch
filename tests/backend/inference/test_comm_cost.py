@@ -1206,17 +1206,57 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
 
     def test_every_collective_signature_declares_the_axis(self):
         """A signature that forgot it would go on sharing one key across
-        fabrics, which is the defect this axis exists to end."""
-        for name in ("all_reduce", "all_gather", "reduce_scatter",
-                     "all_to_all", "send_recv"):
-            self.assertIn(COMM_DOMAIN_AXIS, self._sig(name).variant_dims, name)
+        fabrics, which is the defect this axis exists to end. Driven off the
+        registry (not a hand-written list) so a new collective — such as
+        `routed_all_to_all` — cannot be left out."""
+        import backend.inference.op_signatures_catalog  # noqa: F401
+        from backend.inference.op_signatures import all_signatures
+        collectives = [s for s in all_signatures()
+                       if s.shape_projection == "collective"]
+        names = {s.name for s in collectives}
+        self.assertIn("routed_all_to_all", names)
+        self.assertGreaterEqual(len(collectives), 6)
+        for sig in collectives:
+            self.assertIn(COMM_DOMAIN_AXIS, sig.variant_dims, sig.name)
+            self.assertIn(COMM_DOMAIN_AXIS, sig.identity_dims, sig.name)
+
+    def test_routed_all_to_all_write_and_read_keys_agree_on_reach(self):
+        """Write side (`emit._cell_text`) and read side (`benchmark_identity`)
+        both derive `n_comm_domain` from the signature declaration for
+        `routed_all_to_all`."""
+        import json
+        from backend.arch.layout.comm_volume import RouteFanout
+        from backend.inference.benchmark_identity import (
+            CommLaunch, _collective_identity)
+        from kernel_bench.emit import _cell_text
+        from kernel_bench.invocation import Invocation
+
+        sig = self._sig("routed_all_to_all")
+        fanout = RouteFanout(picks=8, targets=128, placed=128)
+        comm = CommLaunch(payload_shape=(1 << 20,), world=32, stride=1,
+                          payload_dtype_bytes=2.0, route_fanout=fanout)
+        read_key = _collective_identity(comm, sig, reach=COMM_REACH_SCALEUP)
+        inv = Invocation(
+            signature="routed_all_to_all", op="routed_all_to_all",
+            dims={"n_comm_elems": 1 << 20, "n_comm_ranks": 32,
+                  "n_comm_stride": 1, "n_experts_active": 8,
+                  "n_route_targets": 128, "n_route_experts": 128},
+            dtype_env={"activation": "bf16", "output": "bf16"},
+            phase="prefill", tp=1, comm_domain=COMM_REACH_SCALEUP)
+        write_key = _cell_text(inv)
+        self.assertEqual(write_key, read_key)
+        self.assertEqual(json.loads(read_key)[COMM_DOMAIN_AXIS],
+                         COMM_REACH_SCALEUP)
 
     def test_the_axis_is_not_a_cell_dim(self):
         """It identifies by presence. In `cell_dims` it would be REQUIRED,
         and every existing row — none of which carries it — would stop
         keying at all."""
-        for name in ("all_reduce", "send_recv"):
-            self.assertNotIn(COMM_DOMAIN_AXIS, self._sig(name).cell_dims, name)
+        import backend.inference.op_signatures_catalog  # noqa: F401
+        from backend.inference.op_signatures import all_signatures
+        for sig in all_signatures():
+            if sig.shape_projection == "collective":
+                self.assertNotIn(COMM_DOMAIN_AXIS, sig.cell_dims, sig.name)
 
     def test_a_crossing_lookup_misses_a_corpus_of_host_rows(self):
         """The property the axis exists for, asserted on the real lookup
@@ -1435,14 +1475,70 @@ class ASupernodeIsScaleUpAcrossMachines(unittest.TestCase):
                     msg=f"{op} world={world}: hops split elsewhere")
                 self.assertAlmostEqual(
                     t_rows, sum(r["t_phase_s"] for r in rows), places=12)
-                published = CollectiveSignature(
-                    op=op, world=world, count=1, stride=1).envelope(
-                        fabric).choose(payload)
-                self.assertEqual(published.algorithm, "nccl")
+                env = CollectiveSignature(
+                    op=op, world=world, count=1, stride=1).envelope(fabric)
+                nccl = next(c for c in env.candidates
+                            if c.algorithm == "nccl")
                 self.assertAlmostEqual(
-                    published.t(payload), t_rows, places=12,
+                    nccl.t(payload), t_rows, places=12,
+                    msg=f"{op} world={world}: nccl candidate disagrees with "
+                        "phase rows' sum")
+                published = env.choose(payload)
+                expected_alg = "two_shot" if op == "all_reduce" else "nccl"
+                self.assertEqual(published.algorithm, expected_alg)
+                t_pub, pub_rows = price_collective(
+                    op=op, world=world, tensor_bytes=payload,
+                    count_per_step=1, fabric=fabric, base_stride=1,
+                    algorithm=published.algorithm)
+                self.assertAlmostEqual(
+                    published.t(payload), t_pub, places=12,
                     msg=f"{op} world={world}: the row's time is not its "
                         "phase rows' sum")
+                self.assertAlmostEqual(
+                    t_pub, sum(r["t_phase_s"] for r in pub_rows), places=12)
+
+    def test_supernode_feasibility_and_choice_use_scaleup_domain(self):
+        """`Fabric.refusal` and `Envelope.choice` must split at
+        `scaleup_ranks()`, matching `price_collective`. Splitting at
+        `gpus_per_node` refused one-shot/two-shot inside Ascend supernodes
+        and published `link=""` (910C) or `link="RDMA"` (950DT) alongside
+        intra-domain pricing."""
+        from backend.inference.comm_cost import CollectiveSignature
+        from backend.inference.gpu_specs import get_gpu
+
+        # Inside the supernode: one domain, intra link label, direct
+        # all-reduce algorithms feasible.
+        for sku, world, domain, label in (
+            ("Ascend-910C-A3", 32, 768, "HCCS"),
+            ("Ascend-950DT", 128, 1024, "HCCS/UB"),
+        ):
+            with self.subTest(sku=sku, world=world):
+                fabric = Fabric.of(get_gpu(sku), 2e-6)
+                env = CollectiveSignature(
+                    "all_reduce", world, 1, 1).envelope(fabric)
+                by_alg = {c.algorithm: c for c in env.candidates}
+                self.assertTrue(by_alg["one_shot"].feasible)
+                self.assertTrue(by_alg["two_shot"].feasible)
+                choice = env.choice(float(1 << 20))
+                self.assertEqual(choice["fabric"], {
+                    "link": label, "nvls": False,
+                    "gpus_per_node": domain, "nodes_spanned": 1,
+                })
+
+        # Past the 1024-NPU 950DT supernode: crosses to RDMA and refusal
+        # names the card's actual scale-up fabric, not "NVLink".
+        fabric950 = Fabric.of(get_gpu("Ascend-950DT"), 2e-6)
+        env_out = CollectiveSignature(
+            "all_reduce", 2048, 1, 1).envelope(fabric950)
+        by_alg = {c.algorithm: c for c in env_out.candidates}
+        self.assertFalse(by_alg["one_shot"].feasible)
+        self.assertIn("HCCS/UB domain", by_alg["one_shot"].refusal)
+        self.assertNotIn("NVLink", by_alg["one_shot"].refusal)
+        choice_out = env_out.choice(float(1 << 20))
+        self.assertEqual(choice_out["fabric"], {
+            "link": "RDMA", "nvls": False,
+            "gpus_per_node": 1024, "nodes_spanned": 2,
+        })
 
     def test_a_card_with_no_supernode_is_unchanged(self):
         """Rows without a declared wider domain must read exactly as they

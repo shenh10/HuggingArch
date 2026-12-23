@@ -1011,12 +1011,17 @@ class _RunLaunches:
             other = _ReaderLaunches(self, reader, iterations)
             for member, node in priced.looked_up.items():
                 there = other.get(member)
-                if _published(node, member, self.program) != _published(
-                        there, member, self.program):
-                    raise ValueError(
-                        f"uid {reader} reads uid {member}'s tensor as two "
-                        f"different tensors in two classes of its "
-                        f"iterations; one row prices one run")
+                ports = (_published_ports(node, member)
+                         | _published_ports(there, member)
+                         or frozenset({""}))
+                for origin_port in sorted(ports):
+                    if (_published(node, member, self.program, origin_port)
+                            != _published(there, member, self.program,
+                                          origin_port)):
+                        raise ValueError(
+                            f"uid {reader} reads uid {member}'s tensor as two "
+                            f"different tensors in two classes of its "
+                            f"iterations; one row prices one run")
 
     def rows_of(self, member: int) -> Tuple[int, ...]:
         """The rows that run `member`: each launch that took some of its
@@ -1028,13 +1033,28 @@ class _RunLaunches:
         return rows
 
 
-def _published(node: Any, member: int, program: Any) -> Any:
-    """What a reader of `member` is handed by `node` (a launch, or None for
-    the member writing its own tensor): the width its writer declares for
-    it and the record format it lands as. Which node writes it and on
-    which port is no part of the tensor."""
-    writer, port = ((program.by_uid(member), "") if node is None
-                    else (node, node.output_ports.get(member, "") or ""))
+def _published_ports(node: Any, member: int) -> FrozenSet[str]:
+    """Every origin port of `member` published by launch `node`."""
+    if node is None:
+        return frozenset()
+    return frozenset(origin for uid, origin, _pub in node.publishers()
+                     if uid == member)
+
+
+def _published(node: Any, member: int, program: Any,
+               origin_port: str = "") -> Any:
+    """What a reader of `member`'s `origin_port` is handed by `node` (a
+    launch, or None for the member writing its own tensor): the width its
+    writer declares for it and the record format it lands as. Which node
+    writes it and on which published port name is no part of the tensor;
+    None when `node` does not publish that origin port."""
+    if node is None:
+        writer, port = program.by_uid(member), origin_port
+    else:
+        writer = node
+        port = node.published_port(member, origin_port)
+        if port is None:
+            return None
     return ((writer.output_dtype or {}).get(port),
             _written_formats(writer, program).get(port))
 

@@ -415,13 +415,14 @@ def peak_hbm_bw(gpu: GPUSpec) -> Optional[float]:
 
 
 def peak_intra_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
-    """Intra-node interconnect bandwidth (bytes/s), per-direction.
+    """Scale-up interconnect bandwidth (bytes/s), per-direction.
 
-    Collectives whose `comm_world <= gpus_per_node` ride the high-speed
-    fabric inside a single node — NVLink on modern SKUs, PCIe on older
-    or PCIe-form-factor cards. None when neither column is filled: a
-    collective that needs it is refused (`NoFabricBandwidth`), not timed
-    at zero.
+    Collectives whose `comm_world <= ranks_per_scaleup_domain` (falling back
+    to `gpus_per_node` when no wider supernode domain is declared) ride the
+    high-speed fabric inside one scale-up domain — NVLink or HCCS/UB on
+    scale-up SKUs, PCIe on PCIe-form-factor cards. None when neither column
+    is filled: a collective that needs it is refused (`NoFabricBandwidth`),
+    not timed at zero.
 
     CSV convention: all bandwidth columns store the *unidirectional*
     per-direction value, i.e. the throughput a single ring step can
@@ -469,13 +470,14 @@ def peak_host_link_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
 
 
 def peak_inter_bw_bytes_per_sec(gpu: GPUSpec) -> Optional[float]:
-    """Inter-node interconnect bandwidth (bytes/s), per-direction.
+    """Scale-out interconnect bandwidth (bytes/s), per-direction.
 
-    Collectives whose `comm_world > gpus_per_node` must cross node
-    boundaries — RDMA (InfiniBand / RoCE / NVIDIA's CX-class NICs).
-    None when the SKU lists no RDMA column: there is no cross-node path
-    to price, and PCIe is not one. A collective that crosses nodes on such
-    a card is refused (`NoFabricBandwidth`).
+    Collectives whose `comm_world > ranks_per_scaleup_domain` (or
+    `gpus_per_node` when no wider supernode domain is declared) must leave
+    the scale-up domain — RDMA (InfiniBand / RoCE / UBoE). None when the SKU
+    lists no RDMA column: there is no scale-out path to price, and PCIe is
+    not one. A collective that leaves the scale-up domain on such a card is
+    refused (`NoFabricBandwidth`).
 
     CSV convention: per-direction GB/s. CX-7 = 400 Gbps unidirectional
     = 50 GB/s; CX-8 = 800 Gbps = 100 GB/s; GB200/GB300 NDR/XDR =
@@ -510,13 +512,14 @@ def inter_hop_latency_s(gpu: GPUSpec) -> float:
 
 
 def gpus_per_node(gpu: GPUSpec) -> int:
-    """Number of GPUs in one NVLink domain / one physical node — the CSV's
+    """Number of ranks in one physical chassis / node — the CSV's
     `gpus_per_node` column, the one place it is declared.
 
-    Used by the per-op timing pass to decide whether a collective's
-    `comm_world` fits inside one node (intra fabric) or crosses node
-    boundaries (inter fabric). A SKU without the column is a sheet bug,
-    not "8": GB200 NVL72 is 72, and 8 read as an answer priced its
+    Answers whether a collective stays within one chassis (`comm_reach`).
+    Whether a collective stays on the scale-up fabric reads
+    `ranks_per_scaleup_domain`, which falls back to this column when no
+    wider supernode domain is declared. A SKU without the column is a sheet
+    bug, not "8": GB200 NVL72 is 72, and 8 read as an answer priced its
     collectives on the wrong fabric.
     """
     if gpu is None:

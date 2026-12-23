@@ -283,11 +283,11 @@ class Fabric(NamedTuple):
         if not run.needs:
             return None
         n = int(world)
-        inside = members_per_node(n, self.gpus_per_node, base_stride)
+        inside = members_per_node(n, self.scaleup_ranks(), base_stride)
         if inside < n:
             return (f"the group spans {-(-n // inside)} nodes; "
-                    f"{algorithm.replace('_', '-')} runs inside one NVLink "
-                    "domain")
+                    f"{algorithm.replace('_', '-')} runs inside one "
+                    f"{self.intra_label or 'NVLink'} domain")
         offers = self.offers()
         for capability in sorted(run.needs):
             if not offers[capability]:
@@ -543,7 +543,8 @@ class Envelope(NamedTuple):
         sig, fabric = self.sig, self.fabric
         n = int(sig.world)
         stride = max(int(sig.stride or 1), 1)
-        inside = members_per_node(n, fabric.gpus_per_node, stride)
+        domain = fabric.scaleup_ranks()
+        inside = members_per_node(n, domain, stride)
         spans = -(-n // inside)
         chosen = self.choose(payload)
         return {
@@ -555,7 +556,7 @@ class Envelope(NamedTuple):
             "fabric": {
                 "link": fabric.inter_label if spans > 1 else fabric.intra_label,
                 "nvls": bool(fabric.nvls),
-                "gpus_per_node": int(fabric.gpus_per_node or 1),
+                "gpus_per_node": int(domain),
                 "nodes_spanned": int(spans),
             },
             "algorithm": chosen.algorithm,

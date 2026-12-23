@@ -482,9 +482,14 @@ def _cell_text(inv: "Invocation") -> str:
     """
     dims = dict(inv.dims)
     reach = getattr(inv, "comm_domain", 0) or 0
-    if int(reach) > 1 and "n_comm_ranks" in dims:
-        from backend.inference.op_signatures import COMM_DOMAIN_AXIS
-        dims[COMM_DOMAIN_AXIS] = int(reach)
+    if int(reach) > 1:
+        import backend.inference.op_signatures_catalog  # noqa: F401
+        from backend.inference.op_signatures import (
+            COMM_DOMAIN_AXIS, get_signature, op_signature)
+        sig_name = op_signature(inv.op) or inv.signature
+        sig = get_signature(sig_name) if sig_name else None
+        if sig is not None and COMM_DOMAIN_AXIS in sig.variant_dims:
+            dims[COMM_DOMAIN_AXIS] = int(reach)
     return json.dumps(dims, separators=(",", ":"), sort_keys=True)
 
 
