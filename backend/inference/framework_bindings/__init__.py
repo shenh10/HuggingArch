@@ -1702,21 +1702,25 @@ class FrameworkBinding:
         return tuple(dict.fromkeys(
             op_name for op_name, _impl in self.op_implementations))
 
+    def _all_whens(self):
+        """Every `DispatchCondition` attached to this binding across all four
+        conditional sections (`op_implementations`, `precision_launches`,
+        `kernel_dispatches`, `edge_dtypes`)."""
+        for _op, impl in self.op_implementations:
+            yield from impl.whens
+        for launch in self.precision_launches:
+            yield from launch.whens
+        for dispatch in self.kernel_dispatches:
+            yield from dispatch.whens
+        for entry in self.edge_dtypes:
+            yield from entry.whens
+
     def server_flag_names(self) -> FrozenSet[str]:
         """The server flags this binding's conditions read
         (`DispatchCondition.server_flag`)."""
         return frozenset(when.server_flag[0]
-                         for _op, impl in self.op_implementations
-                         for when in impl.whens
-                         if when.server_flag is not None) | frozenset(
-                             when.server_flag[0]
-                             for dispatch in self.kernel_dispatches
-                             for when in dispatch.whens
-                             if when.server_flag is not None) | frozenset(
-                                 when.server_flag[0]
-                                 for launch in self.precision_launches
-                                 for when in launch.whens
-                                 if when.server_flag is not None)
+                         for when in self._all_whens()
+                         if when.server_flag is not None)
 
     def check_card(self, card: Any) -> None:
         """Refuse a card whose device this framework does not run on.
@@ -1852,13 +1856,13 @@ def _conditions_can_overlap(left: DispatchCondition,
     one key are disjoint only when the closed vocabulary lets us prove no
     value satisfies both.
     """
-    if left.server_flag is not None and right.server_flag is not None:
-        if left.server_flag[0] != right.server_flag[0]:
-            return True
-        if left.server_flag_value != right.server_flag_value:
-            return False
+    if (left.server_flag is not None and right.server_flag is not None
+            and left.server_flag[0] == right.server_flag[0]
+            and left.server_flag_value != right.server_flag_value):
+        return False
     for left_value, right_value in (
             (left.activation_dtype, right.activation_dtype),
+            (left.output_dtype, right.output_dtype),
             (left.kv_block_size, right.kv_block_size),
             (left.tensor_parallel, right.tensor_parallel),
             (left.expert_parallel, right.expert_parallel),
@@ -1882,6 +1886,11 @@ def _conditions_can_overlap(left: DispatchCondition,
         return False
     if (left.graph.routed is not None and right.graph.routed is not None
             and left.graph.routed != right.graph.routed):
+        return False
+    if (left.graph.block_reads_stream is not None
+            and right.graph.block_reads_stream is not None
+            and left.graph.block_reads_stream
+            != right.graph.block_reads_stream):
         return False
     if (left.unquantized_bf16_launch is not None
             and right.unquantized_bf16_launch is not None
@@ -2622,11 +2631,7 @@ def _check_entry_devices(binding: FrameworkBinding, fname: str) -> None:
     """An entry's `when: device` narrows a kernel inside the framework's
     `devices`; naming a device outside them states a kernel the framework
     can never be deployed to run, so it is refused at load."""
-    whens = [w for _op, impl in binding.op_implementations for w in impl.whens]
-    whens += [w for launch in binding.precision_launches for w in launch.whens]
-    whens += [w for d in binding.kernel_dispatches for w in d.whens]
-    whens += [w for e in binding.edge_dtypes for w in e.whens]
-    outside = sorted({d for w in whens for d in w.device}
+    outside = sorted({d for w in binding._all_whens() for d in w.device}
                      - set(binding.devices))
     if outside:
         raise ValueError(

@@ -1978,6 +1978,92 @@ class TestAnEstimateConsumesItsFusions(unittest.TestCase):
         self.assertTrue(result)
 
 
+class TestConditionOverlapAndServerFlags(unittest.TestCase):
+    """Disjointness proofs and server-flag discovery across every section."""
+
+    def test_different_server_flags_do_not_bypass_other_disjoint_keys(self):
+        """Two conditions naming different server flags can both hold on the
+        flag axis, so `_conditions_can_overlap` must keep checking every
+        other axis instead of returning True immediately."""
+        from backend.arch.eval.fusion import GraphCondition
+        from backend.inference.framework_bindings import (
+            DispatchCondition, _conditions_can_overlap)
+
+        # Disjoint on device despite different server flags.
+        left = DispatchCondition(
+            server_flag=("flag_a", False), device=("cuda",))
+        right = DispatchCondition(
+            server_flag=("flag_b", False), device=("npu",))
+        self.assertFalse(_conditions_can_overlap(left, right))
+
+        # Disjoint on compute capability window despite different server flags.
+        sm90 = DispatchCondition(
+            server_flag=("flag_a", False), below_compute_capability=(10, 0))
+        sm100 = DispatchCondition(
+            server_flag=("flag_b", False), min_compute_capability=(10, 0))
+        self.assertFalse(_conditions_can_overlap(sm90, sm100))
+
+        # Disjoint on phase despite different server flags.
+        prefill = DispatchCondition(
+            server_flag=("flag_a", False),
+            graph=GraphCondition(phase=("prefill",)))
+        decode = DispatchCondition(
+            server_flag=("flag_b", False),
+            graph=GraphCondition(phase=("decode",)))
+        self.assertFalse(_conditions_can_overlap(prefill, decode))
+
+        # Different server flags with NO disjoint axis still overlap.
+        same_dev = DispatchCondition(
+            server_flag=("flag_a", False), device=("cuda",))
+        other_flag = DispatchCondition(
+            server_flag=("flag_b", False), device=("cuda",))
+        self.assertTrue(_conditions_can_overlap(same_dev, other_flag))
+
+    def test_output_dtype_and_block_reads_stream_prove_disjointness(self):
+        from backend.arch.eval.fusion import GraphCondition
+        from backend.inference.framework_bindings import (
+            DispatchCondition, _conditions_can_overlap)
+
+        int8_out = DispatchCondition(output_dtype=("i8",))
+        fp8_out = DispatchCondition(output_dtype=("f8_e4m3",))
+        self.assertFalse(_conditions_can_overlap(int8_out, fp8_out))
+        self.assertTrue(_conditions_can_overlap(
+            int8_out, DispatchCondition(output_dtype=("i8", "f8_e4m3"))))
+
+        reads = DispatchCondition(
+            graph=GraphCondition(block_reads_stream=True))
+        no_reads = DispatchCondition(
+            graph=GraphCondition(block_reads_stream=False))
+        self.assertFalse(_conditions_can_overlap(reads, no_reads))
+
+    def test_server_flag_names_includes_edge_dtypes(self):
+        """A server flag declared only on an `edge_dtypes` entry must be
+        known to `server_flag_names()` and accepted by `deployed()`."""
+        from backend.inference.framework_bindings import (
+            AuditedAt, DispatchCondition, EdgeDtype, FrameworkBinding,
+            ServingDeployment, SourceAnchor)
+
+        anchor = SourceAnchor.parse("pkg/mod.py:1", "test")
+        binding = FrameworkBinding(
+            framework="test_fw",
+            audited_at=AuditedAt("org/repo", "v1.0", "0" * 40),
+            devices=("cuda",),
+            edge_dtypes=(EdgeDtype(
+                roles=("router",),
+                dtype="F32",
+                source_anchor=anchor,
+                whens=(DispatchCondition(
+                    server_flag=("enable_router_fp32", False)),),
+            ),),
+        )
+        self.assertIn("enable_router_fp32", binding.server_flag_names())
+        deployed = binding.deployed(ServingDeployment.of(
+            server_flags={"enable_router_fp32": True}))
+        self.assertEqual(
+            deployed.deployment.server_flags,
+            (("enable_router_fp32", True),))
+
+
 def _card_keys(when):
     """Whether the condition asks a card anything of its own — the keys an
     author writes (`DispatchCondition.CARD_KEYS`), not the platform scope
