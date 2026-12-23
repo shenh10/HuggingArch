@@ -1793,12 +1793,15 @@ def _cmd_bwplan(argv: List[str]) -> int:
     ops = [o.strip() for o in args.op.split(",") if o.strip()]
     sizes = [float(m) for m in args.mib.split(",") if m.strip()]
 
+    from backend.arch.ops import collective_schedule, sp_axis_effect
+
     def _collective_access_bytes(op: str, payload: float, world: int) -> float:
-        """Per-rank memory traffic matching `plan.py`'s collective numerator."""
-        if op in ("all_gather", "reduce_scatter"):
-            return (1.0 + 1.0 / max(world, 1)) * payload
-        if op == "send_recv":
+        """Per-rank memory traffic derived from op declarations, matching
+        `plan.py`'s collective numerator."""
+        if collective_schedule(op) == "point_to_point":
             return payload
+        if sp_axis_effect(op) in ("multiply", "divide"):
+            return (1.0 + 1.0 / max(world, 1)) * payload
         return 2.0 * payload
 
     jobs = []
