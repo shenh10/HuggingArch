@@ -421,7 +421,7 @@ def _cmd_run(argv: List[str]) -> int:
     from .group import dies_for_jobs
     from .gpulock import GpuBusy, GpuLock
     group_dies = dies_for_jobs(jobs, stride=args.comm_stride,
-                               origin=args.comm_origin)
+                               origin=args.comm_origin, nnodes=args.nnodes)
     lock = GpuLock(wait=args.wait_for_gpu, enabled=not args.no_gpu_lock,
                    **({"devices": group_dies} if group_dies else {}))
     try:
@@ -1793,10 +1793,19 @@ def _cmd_bwplan(argv: List[str]) -> int:
     ops = [o.strip() for o in args.op.split(",") if o.strip()]
     sizes = [float(m) for m in args.mib.split(",") if m.strip()]
 
+    def _collective_access_bytes(op: str, payload: float, world: int) -> float:
+        """Per-rank memory traffic matching `plan.py`'s collective numerator."""
+        if op in ("all_gather", "reduce_scatter"):
+            return (1.0 + 1.0 / max(world, 1)) * payload
+        if op == "send_recv":
+            return payload
+        return 2.0 * payload
+
     jobs = []
     for op in ops:
         for mib in sizes:
             elems = int(mib * (1 << 20) // width)
+            payload_bytes = float(elems * width)
             # A collective's cell is its payload, its group and that
             # group's spacing — the three `_collective_identity` reads.
             # The reach is NOT stated here: `bench run --comm-domain`
@@ -1819,12 +1828,15 @@ def _cmd_bwplan(argv: List[str]) -> int:
                     "prefill"],
                 "phase": "prefill", "tp": 1, "kernel_params": {},
                 "flops_per_rank": 0.0,
-                "access_bytes_per_rank": float(elems * width),
+                "access_bytes_per_rank": _collective_access_bytes(
+                    op, payload_bytes, int(args.world)),
                 "launch_rows": elems, "launch_rows_exact": str(elems),
                 "routed": None,
-                # No model produced this shape, and a row that named one
-                # would claim a provenance it does not have.
-                "model": "", "spec_hash": "",
+                # Synthetic link-evidence marker: satisfies the non-empty
+                # identity columns `benchmarks.validate_row` requires while
+                # staying unmistakably distinct from model-derived rows.
+                "model": "synthetic/bandwidth",
+                "spec_hash": "0000000000000000",
                 "node_spec_id": f"synthetic.bandwidth.{op}.{int(mib)}MiB",
                 "count_per_step": 1,
             })

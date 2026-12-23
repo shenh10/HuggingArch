@@ -165,6 +165,17 @@ class TestSchemeRegistryLoad(unittest.TestCase):
         self.assertEqual(packed_unpack_factor(
             "a.qweight", "I32", 4, QUANT_SCHEMES["gptq"]), 8)
 
+    def test_compressed_tensors_distinguishes_u8_mxfp4_from_i32_int4(self):
+        """Kimi-K3 / K3.1 pack 2 FP4 values per U8 `.weight_packed` under
+        `compressed-tensors`, while Kimi-K2.5 packs 8 INT4 values per I32
+        `.weight_packed`. Ignoring `dtype` overcounted Kimi-K3 by 4x."""
+        from backend.arch.quant_schemes import (
+            QUANT_SCHEMES, packed_unpack_factor)
+        ct = QUANT_SCHEMES["compressed-tensors"]
+        self.assertEqual(packed_unpack_factor("e.weight_packed", "I32", 4, ct), 8)
+        self.assertEqual(packed_unpack_factor("e.weight_packed", "U8", 4, ct), 2)
+        self.assertEqual(packed_unpack_factor("e.weight", "BF16", 4, ct), 1)
+
 
 class TestSchemeYamlValidation(unittest.TestCase):
     """Validators trip on malformed yamls."""
@@ -335,17 +346,22 @@ class TestPerSchemeSemantics(unittest.TestCase):
         self.assertEqual(sib.suffix, ".scale")
         self.assertEqual(sib.dtype, "F8_E8M0FNU")
 
-    def test_compressed_tensors_has_three_format_variants(self):
+    def test_compressed_tensors_has_four_format_variants(self):
         from backend.arch.quant_schemes import QUANT_SCHEMES
         s = QUANT_SCHEMES["compressed-tensors"]
         self.assertEqual(
             set(s.format_variants),
-            {"pack-quantized", "dense", "float-quantized"},
+            {"pack-quantized", "mxfp4-pack-quantized",
+             "dense", "float-quantized"},
         )
         # pack-quantized: per-num_bits packing factors
         pq = s.format_variants["pack-quantized"]
         self.assertEqual(pq.packing_factor_per_num_bits, {2: 16, 4: 8, 8: 4})
         self.assertEqual(pq.storage_dtype, "I32")
+        # mxfp4-pack-quantized: U8-packed FP4 pairs (2 per byte)
+        mpq = s.format_variants["mxfp4-pack-quantized"]
+        self.assertEqual(mpq.packing_factor, 2)
+        self.assertEqual(mpq.storage_dtype, "U8")
         # dense: packing=1, storage per-num_bits
         dense = s.format_variants["dense"]
         self.assertEqual(dense.packing_factor, 1)

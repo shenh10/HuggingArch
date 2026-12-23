@@ -42,13 +42,18 @@ def dies_for(n_ranks: int, stride: int = 1, origin: int = 0) -> List[int]:
 
 
 def dies_for_jobs(jobs: Iterable[Dict[str, Any]], *,
-                  stride: int = 1, origin: int = 0) -> Optional[List[int]]:
-    """The union of dies every collective job in `jobs` will touch.
+                  stride: int = 1, origin: int = 0,
+                  nnodes: int = 1) -> Optional[List[int]]:
+    """The union of dies every collective job in `jobs` will touch on THIS
+    node.
 
     None when nothing in the list needs a group: the caller then takes
     the default single-device lock. A mixed list also includes `origin`,
-    which is the die local kernels run on.
+    which is the die local kernels run on. When `nnodes > 1`, each node
+    holds `n_ranks // nnodes` ranks (matching `measure_job`), so we only
+    lock the local share instead of requesting off-box device indices.
     """
+    nodes = max(int(nnodes or 1), 1)
     needed = set()
     for job in jobs:
         dims = job.get("dims") or {}
@@ -56,7 +61,8 @@ def dies_for_jobs(jobs: Iterable[Dict[str, Any]], *,
             dims = json.loads(dims)
         n = int(dims.get("n_comm_ranks") or 0)
         if n >= 2:
-            needed.update(dies_for(n, stride, origin))
+            local = n // nodes if (nodes > 1 and n % nodes == 0) else n
+            needed.update(dies_for(local, stride, origin))
     if not needed:
         return None
     needed.add(int(origin))
@@ -99,16 +105,27 @@ def spread_note(values: Sequence[float]) -> str:
     return f"rank_spread max/min={ratio:.4g} min_us={lo:.4f} max_us={hi:.4f}"
 
 
-def aggregate_latency(rows: Sequence[Dict[str, str]]) -> Dict[str, str]:
-    """Rank 0's row, with every latency column the max across ranks."""
+def aggregate_latency(
+    rows: Sequence[Dict[str, str]],
+    *,
+    flops_per_rank: Optional[float] = None,
+    access_bytes_per_rank: Optional[float] = None,
+) -> Dict[str, str]:
+    """Rank 0's row, with every latency column the max across ranks and
+    `achieved_tflops` / `achieved_bw_gbps` recomputed from that latency."""
     if not rows:
         raise GroupFailed("no rank returned a row")
     by_rank = sorted(rows, key=lambda r: int(r.get("_rank", 0) or 0))
     out = dict(by_rank[0])
-    p50s, p95s, means = [], [], []
+    old_p50 = float(out["p50_us"]) if out.get("p50_us") else 0.0
+    p50s, p95s, means, spread_samples = [], [], [], []
     for row in by_rank:
         if row.get("p50_us"):
-            p50s.append(float(row["p50_us"]))
+            v = float(row["p50_us"])
+            p50s.append(v)
+            spread_samples.append(v)
+        if row.get("_group_min_p50_us"):
+            spread_samples.append(float(row["_group_min_p50_us"]))
         if row.get("p95_us"):
             p95s.append(float(row["p95_us"]))
         if row.get("mean_us"):
@@ -118,12 +135,25 @@ def aggregate_latency(rows: Sequence[Dict[str, str]]) -> Dict[str, str]:
             raise GroupFailed(
                 f"ranks disagreed on outcome: {out.get('outcome')} vs {outcome}")
     if p50s:
-        out["p50_us"] = out["latency_us"] = f"{max(p50s):.4f}"
+        new_p50 = max(p50s)
+        out["p50_us"] = out["latency_us"] = f"{new_p50:.4f}"
+        if flops_per_rank is not None or access_bytes_per_rank is not None:
+            from .emit import restamp_row
+            out = restamp_row(
+                out,
+                flops_per_rank=flops_per_rank,
+                access_bytes_per_rank=access_bytes_per_rank,
+            )
+        elif old_p50 > 0 and new_p50 > 0 and new_p50 != old_p50:
+            scale = old_p50 / new_p50
+            for col in ("achieved_tflops", "achieved_bw_gbps"):
+                if out.get(col):
+                    out[col] = f"{float(out[col]) * scale:.4f}"
     if p95s:
         out["p95_us"] = f"{max(p95s):.4f}"
     if means:
         out["mean_us"] = f"{max(means):.4f}"
-    note = spread_note(p50s)
+    note = spread_note(spread_samples)
     if note:
         out["_rank_spread"] = note
         launch = out.get("launch_signature") or ""
@@ -132,6 +162,7 @@ def aggregate_latency(rows: Sequence[Dict[str, str]]) -> Dict[str, str]:
         else:
             out["launch_signature"] = note
     out.pop("_rank", None)
+    out.pop("_group_min_p50_us", None)
     return out
 
 
@@ -384,4 +415,17 @@ def _spawn(job: dict, *, env, n_ranks: int, dies: List[int],
                 f"rank {report['rank']} skipped: {report['skipped']}")
     if not by_impl:
         raise GroupFailed("every rank returned no rows")
-    return [aggregate_latency(group) for group in by_impl.values()]
+    # In a multi-node run, `rankworker._sync_group_latencies` already reduced
+    # latencies across every rank of the process group; only node 0 (which
+    # holds global rank 0) emits the cell so sibling nodes never emit
+    # duplicate rows for the same identity.
+    if rank_offset > 0:
+        return []
+    return [
+        aggregate_latency(
+            group,
+            flops_per_rank=job.get("flops_per_rank"),
+            access_bytes_per_rank=job.get("access_bytes_per_rank"),
+        )
+        for group in by_impl.values()
+    ]

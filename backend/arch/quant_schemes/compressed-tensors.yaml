@@ -43,6 +43,11 @@ format_variants:
     packing_factor_per_num_bits: { 2: 16, 4: 8, 8: 4 }
     storage_dtype: I32
     weight_storage_suffix: ".weight_packed"
+  mxfp4-pack-quantized:
+    # Packed FP4 pairs in U8 (2× FP4 per byte, e.g. Kimi-K3 / Kimi-K3.1).
+    packing_factor: 2
+    storage_dtype: U8
+    weight_storage_suffix: ".weight_packed"
   dense:
     # Decompressed: weights stored at native bit width (no packing).
     packing_factor: 1

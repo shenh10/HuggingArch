@@ -858,21 +858,34 @@ def packed_unpack_factor(name: str, dtype: str, num_bits: int,
                           scheme: QuantScheme) -> int:
     """Elements-per-packed-unit factor for `name` under `scheme`.
 
-    Driven by `scheme.format_variants[*].weight_storage_suffix` — find
-    the variant whose suffix this name ends with and apply its
-    `packing_factor` (or `packing_factor_per_num_bits[num_bits]`).
-    Returns 1 when no variant declares packing for this name. A variant that
-    packs by bit width and has no entry for `num_bits` refuses: the config
-    did not state a width this scheme packs at, and 1 would undercount.
-
-    `dtype` is no longer consulted — the variant's declared storage
-    word size encodes packing implicitly via packing_factor. Kept in
-    the signature for backward compat.
+    Driven by `scheme.format_variants[*].weight_storage_suffix` and
+    `storage_dtype` — find the variant whose suffix this name ends with
+    and whose declared storage dtype agrees with `dtype` (when both are
+    known; e.g. compressed-tensors `I32` 8× INT4 vs `U8` 2× MXFP4 both
+    use `.weight_packed`), then apply its `packing_factor` (or
+    `packing_factor_per_num_bits[num_bits]`). Returns 1 when no variant
+    declares packing for this name/dtype. A variant that packs by bit
+    width and has no entry for `num_bits` refuses: the config did not
+    state a width this scheme packs at, and 1 would undercount.
     """
     if not scheme.format_variants:
         return 1
+    from backend.arch.dtypes import UnknownDtype, canonical
+
+    actual_dtype = None
+    if dtype:
+        try:
+            actual_dtype = canonical(dtype)
+        except UnknownDtype:
+            actual_dtype = dtype.upper()
     for fv in scheme.format_variants.values():
         if not name.endswith(fv.weight_storage_suffix):
+            continue
+        declared_dtype = fv.storage_dtype
+        if not declared_dtype and fv.storage_dtype_per_num_bits:
+            declared_dtype = fv.storage_dtype_per_num_bits.get(num_bits)
+        if (actual_dtype and declared_dtype
+                and canonical(declared_dtype) != actual_dtype):
             continue
         if fv.packing_factor_per_num_bits:
             if num_bits not in fv.packing_factor_per_num_bits:

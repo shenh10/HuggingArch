@@ -59,6 +59,18 @@ def test_a_write_is_quantised_by_what_came_before_it_in_place_or_assigned():
     # what the write stored.
 
 
+def test_non_python_forward_sources_are_skipped_without_syntax_error():
+    """Recorded forward_source bundles may carry `.cu`/`.cuh` kernels
+    alongside Python files; the AST scan must ignore non-`.py` sources."""
+    writes = quantised_writes([
+        {"path": "m/kernel.cu", "text": "__global__ void k(float* x) {}"},
+        {"path": "m/kernel.cuh", "text": "#pragma once\ntemplate <int N>"},
+        {"path": "m/model.py", "text": SOURCE},
+    ])
+    assert [(w.buffer, w.width, w.partial) for w in writes] == [
+        ("kv_cache", None, True), ("k_cache", 0.5, False)]
+
+
 def test_the_spec_is_asked_for_each_format_the_writes_need(monkeypatch):
     stem = "deepseek-ai__DeepSeek-V4.1-Flash"
     resolved = _resolved(stem)

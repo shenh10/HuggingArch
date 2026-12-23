@@ -148,8 +148,9 @@ def _reach(assigns: List[ast.Assign], start: int, names: Set[str],
 def quantised_writes(files: List[Dict[str, str]]) -> List[QuantisedWrite]:
     """Every write into a registered buffer that the forward quantises
     first, one per (write, quantising call)."""
-    trees = [(f.get("path") or "", ast.parse(f.get("text") or ""))
-             for f in files]
+    trees = [(path, ast.parse(f.get("text") or ""))
+             for f in files
+             if (path := f.get("path") or "").endswith(".py")]
     buffers = _buffers(trees)
     out: List[QuantisedWrite] = []
     for path, tree in trees:

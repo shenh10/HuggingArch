@@ -69,6 +69,42 @@ def _agree(dist, backend_dev):
     return agree
 
 
+def _sync_group_latencies(dist, backend_dev, rows: list) -> None:
+    """All-reduce per-row latency columns across EVERY rank in the process
+    group (including across machines when `nnodes > 1`) before teardown.
+
+    Each rank writes its own row with local `p50_us` / `p95_us` / `mean_us`;
+    without this reduction a multi-node parent only reaps its local share of
+    ranks and publishes a half-group max. Reducing on the live process group
+    hands rank 0 the full-group max and min while keeping the parent as the
+    sole CSV writer and restamper.
+    """
+    if dist is None or not rows:
+        return
+    import torch
+
+    where = backend_dev.tensor_device if backend_dev is not None else "cpu"
+    for row in rows:
+        if not row.get("p50_us"):
+            continue
+        p50 = float(row["p50_us"])
+        p95 = float(row["p95_us"]) if row.get("p95_us") else 0.0
+        mean = float(row["mean_us"]) if row.get("mean_us") else 0.0
+        hi = torch.tensor([p50, p95, mean], dtype=torch.float64, device=where)
+        lo = torch.tensor([p50], dtype=torch.float64, device=where)
+        dist.all_reduce(hi, op=dist.ReduceOp.MAX)
+        dist.all_reduce(lo, op=dist.ReduceOp.MIN)
+        if backend_dev is not None:
+            backend_dev.synchronize()
+        max_p50, max_p95, max_mean = (float(x) for x in hi.tolist())
+        row["p50_us"] = row["latency_us"] = f"{max_p50:.4f}"
+        if row.get("p95_us"):
+            row["p95_us"] = f"{max_p95:.4f}"
+        if row.get("mean_us"):
+            row["mean_us"] = f"{max_mean:.4f}"
+        row["_group_min_p50_us"] = f"{float(lo.item()):.4f}"
+
+
 def _measure(cfg: Dict[str, Any], rank: int, world: int) -> Dict[str, Any]:
     from dataclasses import replace
 
@@ -123,6 +159,8 @@ def _measure(cfg: Dict[str, Any], rank: int, world: int) -> Dict[str, Any]:
         in_group=True, align=_align(dist, backend_dev),
         agree=_agree(dist, backend_dev),
         on_row=rows.append)
+    if dist is not None and not result.failures:
+        _sync_group_latencies(dist, backend_dev, rows)
     if dist is not None:
         try:
             dist.destroy_process_group()

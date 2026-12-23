@@ -9,8 +9,8 @@ round trip end to end, on rows measured on a real 910C die:
     sweep -> jobs -> run on the device -> CSV -> overlay -> a row's measured
     column
 
-The corpus is `tests/golden/ascend_vllm_ascend.csv`, 789 rows measured on
-one die of an Atlas A3 node inside the
+The corpus is `tests/golden/ascend_vllm_ascend.csv`, 1,163 rows measured on
+one die (and multi-die HCCL groups) of an Atlas A3 node inside the
 `quay.io/ascend/vllm-ascend:v0.30.0-a3` container (the release the binding
 is audited at), through the harness's own `kernel_bench run`.
 """
@@ -102,14 +102,36 @@ class TestTheCorpusIsWhatTheDeviceMeasured(unittest.TestCase):
             self.assertNotEqual(r.get("timing_method"), "wall_clock", r["op"])
 
     def test_no_row_claims_more_than_the_card(self):
-        # The sheet's cells are upper bounds (`gpu_specs` docstring); a row
-        # above one means either the cell is under the hardware or the row
-        # counted work the kernel did not do. The harness drops such rows at
-        # write time, so this pins that none survived.
+        # The sheet's cells are upper bounds (`gpu_specs` docstring): every
+        # measured row's achieved TFLOPs and achieved bandwidth must stay at
+        # or below its test-time card peak, and every collective row's
+        # `achieved_bw_gbps` must agree with its own `latency_us`.
+        import json
+        from backend.arch.dtypes import DTYPE_BYTES
         for r in _rows():
-            peak = float(r.get("peak_tflops_at_test") or 0)
-            if peak:
-                self.assertLessEqual(peak, CEILINGS["int8"], r["op"])
+            peak_tflops = float(r.get("peak_tflops_at_test") or 0)
+            peak_bw = float(r.get("peak_bw_at_test") or 0)
+            achieved_tflops = float(r.get("achieved_tflops") or 0)
+            achieved_bw = float(r.get("achieved_bw_gbps") or 0)
+            if peak_tflops:
+                self.assertLessEqual(peak_tflops, CEILINGS["int8"], r["op"])
+                self.assertLessEqual(achieved_tflops, peak_tflops, r["op"])
+            if peak_bw:
+                self.assertLessEqual(peak_bw, CEILINGS["bw"], r["op"])
+                self.assertLessEqual(achieved_bw, peak_bw, r["op"])
+            if r.get("kernel_impl", "").startswith("hccl_") and achieved_bw:
+                dims = json.loads(r["shape_json"])
+                dt = json.loads(r["dtype_env_json"])["activation"].upper()
+                payload = dims["n_comm_elems"] * DTYPE_BYTES[dt]
+                world = dims["n_comm_ranks"]
+                factor = ((1.0 + 1.0 / world)
+                          if r["op"] in ("all_gather", "reduce_scatter")
+                          else (1.0 if r["op"] == "send_recv" else 2.0))
+                expected_bw = (factor * payload) / (float(r["latency_us"]) * 1e3)
+                self.assertAlmostEqual(
+                    achieved_bw, expected_bw, places=2,
+                    msg=f"{r['op']} R={world}: achieved_bw_gbps disagrees "
+                        f"with latency_us")
 
 
 class TestTheCorpusSpansMoreThanOneShape(unittest.TestCase):
@@ -128,7 +150,7 @@ class TestTheCorpusSpansMoreThanOneShape(unittest.TestCase):
     def test_it_has_not_shrunk(self):
         # A row count is the one thing a re-measurement can quietly lose:
         # a run that measures fewer cells still writes a valid CSV.
-        self.assertGreaterEqual(len(_rows()), 789)
+        self.assertGreaterEqual(len(_rows()), 1163)
 
     def test_it_holds_both_phases(self):
         phases = {r["phase"] for r in _rows()}
@@ -190,14 +212,27 @@ class TestTheOverlayFindsThem(unittest.TestCase):
                     t_m, t_s * 0.999,
                     f"{r['op']}: measured {t_m} beats SOL {t_s}")
 
-    def test_the_collectives_still_price_on_theory(self):
-        # Their providers are registered and disabled (one process cannot
-        # measure a group), so these rows carry a roofline and no measured
-        # time — which is the modelled fact, not a gap.
-        comm = [r for r in self._per_op(self.measured) if r.get("is_comm")]
-        self.assertTrue(comm)
-        for r in comm:
-            self.assertTrue(r.get("t_sol_s"), r["op"])
+    def test_a_cross_chassis_supernode_collective_reaches_the_estimate(self):
+        """End-to-end check on a `n_comm_domain=2` (`scaleup`) collective row
+        in the corpus: a 32-rank GLM-5.3-Flash estimate on Ascend-910C-A3
+        derives its key through `RowIdentity` / `point_keys` and hits the
+        measured HCCL `all_reduce` / `all_gather` rows."""
+        res = Deployment(
+            model_id="zai-org/GLM-5.3-Flash", gpu_sku=NPU,
+            knobs={"framework": "vllm_ascend",
+                   "calibration_rows": self.rows},
+            selection_mode="latest",
+            parallel=ParallelConfig(tp_attention=32, tp_dense_ffn=32,
+                                    tp_moe_expert=32),
+        ).direct(avg_input_tokens=1024, prefill_batch=1, decode_batch=1)
+        comm_hits = [
+            r for r in (res.get("per_op_timing") or [])
+            if r.get("is_comm") and r.get("t_measured_s")
+        ]
+        self.assertTrue(
+            comm_hits,
+            "cross-chassis supernode collective rows in the corpus did not "
+            "reach the 32-rank Ascend estimate")
 
 
 if __name__ == "__main__":

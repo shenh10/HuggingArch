@@ -99,6 +99,11 @@ class TestDieMappingStaysOutOfIdentity(unittest.TestCase):
         self.assertIsNone(dies_for_jobs([local]))
         self.assertEqual(dies_for_jobs([comm], stride=2), [0, 2])
         self.assertEqual(dies_for_jobs([local, comm], stride=2), [0, 2])
+        # Multi-node locks only this node's share (`n_ranks // nnodes`).
+        wide = {"op": "all_reduce",
+                "dims": {"n_comm_elems": 8, "n_comm_ranks": 32,
+                         "n_comm_stride": 1}}
+        self.assertEqual(dies_for_jobs([wide], nnodes=2), list(range(16)))
 
 
 class TestMaxAcrossRanksIsTheLatency(unittest.TestCase):
@@ -120,6 +125,45 @@ class TestMaxAcrossRanksIsTheLatency(unittest.TestCase):
         self.assertIn("rank_spread", out["launch_signature"])
         self.assertNotIn("_rank", out)
         self.assertIn("max/min=1.3", spread_note([10.0, 13.0]))
+
+    def test_aggregate_latency_restamps_achieved_bandwidth(self):
+        """Aggregating to `max(p50)` must recompute `achieved_bw_gbps` so
+        a row's bandwidth never contradicts its own `latency_us`."""
+        from kernel_bench.group import aggregate_latency
+        rows = [
+            {"_rank": 0, "kernel_impl": "hccl_all_reduce", "p50_us": "100.0000",
+             "p95_us": "110.0000", "latency_us": "100.0000",
+             "achieved_tflops": "0.0000", "achieved_bw_gbps": "160.0000",
+             "outcome": "measured", "launch_signature": "dist.all_reduce()"},
+            {"_rank": 1, "kernel_impl": "hccl_all_reduce", "p50_us": "200.0000",
+             "p95_us": "210.0000", "latency_us": "200.0000",
+             "achieved_tflops": "0.0000", "achieved_bw_gbps": "80.0000",
+             "outcome": "measured", "launch_signature": "dist.all_reduce()"},
+        ]
+        # With explicit plan numerators (live `_spawn` path):
+        with_num = aggregate_latency(
+            rows, flops_per_rank=0.0, access_bytes_per_rank=16e6)
+        self.assertEqual(with_num["p50_us"], "200.0000")
+        self.assertEqual(with_num["achieved_bw_gbps"], "80.0000")
+        # Without numerators (proportional fallback preserves bw * latency):
+        scaled = aggregate_latency(rows)
+        self.assertEqual(scaled["p50_us"], "200.0000")
+        self.assertEqual(scaled["achieved_bw_gbps"], "80.0000")
+
+    def test_non_zero_node_rank_emits_no_duplicate_row(self):
+        """In a multi-node run, only `node_rank=0` emits the synchronized
+        group row; sibling nodes still run and reap their local ranks."""
+        from kernel_bench.group import measure_job
+        job4 = {**_JOB, "dims": {"n_comm_elems": 8, "n_comm_ranks": 4,
+                                 "n_comm_stride": 1}}
+        node0 = measure_job(job4, env=_env(), take_lock=False, timeout_s=15,
+                            worker=_ok_rank, nnodes=2, node_rank=0,
+                            master_addr="10.0.0.1", master_port=29500)
+        node1 = measure_job(job4, env=_env(), take_lock=False, timeout_s=15,
+                            worker=_ok_rank, nnodes=2, node_rank=1,
+                            master_addr="10.0.0.1", master_port=29500)
+        self.assertEqual(len(node0), 1)
+        self.assertEqual(node1, [])
 
     def test_one_parent_row_from_two_children(self):
         from kernel_bench.group import measure_job
@@ -428,3 +472,114 @@ class TheGroupPathCarriesTheReachToo(unittest.TestCase):
                       "the group branch hands `measure_job` an unstamped "
                       "job; collectives are the only rows the reach "
                       "applies to, so that is all of them")
+
+
+class TestSyncGroupAndBwplanAndTimingAgree(unittest.TestCase):
+    """Regressions for B3 (`_sync_group_latencies`), B8 (`TooSlowToMeasure`
+    agreed across ranks), and B12 (`bwplan` validation & byte convention)."""
+
+    def test_sync_group_latencies_reduces_max_and_min_across_dist(self):
+        from kernel_bench.rankworker import _sync_group_latencies
+
+        class _Op:
+            MAX = "max"
+            MIN = "min"
+
+        class _FakeDist:
+            ReduceOp = _Op
+
+            def all_reduce(self, tensor, op=None):
+                if op == _Op.MAX:
+                    tensor[0] = 200.0
+                    tensor[1] = 250.0
+                    tensor[2] = 210.0
+                elif op == _Op.MIN:
+                    tensor[0] = 100.0
+
+        row = {"p50_us": "120.0000", "latency_us": "120.0000",
+               "p95_us": "140.0000", "mean_us": "125.0000"}
+        _sync_group_latencies(_FakeDist(), None, [row])
+        self.assertEqual(row["p50_us"], "200.0000")
+        self.assertEqual(row["latency_us"], "200.0000")
+        self.assertEqual(row["p95_us"], "250.0000")
+        self.assertEqual(row["mean_us"], "210.0000")
+        self.assertEqual(row["_group_min_p50_us"], "100.0000")
+
+    def test_too_slow_is_agreed_across_ranks_before_raising(self):
+        """A rank whose local probe looks too slow must still enter `agree`
+        rather than raising early and deadlocking peers on the barrier."""
+        import time as _time
+        from kernel_bench.timing import TooSlowToMeasure, time_callable
+
+        class _FakeDev:
+            name = "fake"
+            tensor_device = "cpu"
+
+            def synchronize(self):
+                pass
+
+            def l2_bytes(self):
+                return 0
+
+            def record_events(self):
+                raise NotImplementedError
+
+        seen_agree = []
+
+        def slow_call():
+            _time.sleep(0.05)
+
+        def agree_abort(w, it):
+            seen_agree.append((w, it))
+            return 0, 0
+
+        with self.assertRaises(TooSlowToMeasure):
+            time_callable(slow_call, warmup=3, iters=5, flush_l2=False,
+                          device=_FakeDev(), budget_s=0.05, agree=agree_abort)
+        self.assertEqual(seen_agree, [(0, 0)])
+
+    def test_bwplan_jobs_validate_and_match_plan_access_bytes(self):
+        import json
+        import tempfile
+        from backend.inference import benchmarks
+        from kernel_bench.cli import _cmd_bwplan
+        from kernel_bench.emit import build_row
+        from kernel_bench.invocation import Invocation
+        from kernel_bench.providers import Provider
+        from kernel_bench.timing import LatencyStats
+
+        with tempfile.TemporaryDirectory() as d:
+            out_path = os.path.join(d, "bw.jsonl")
+            rc = _cmd_bwplan([
+                "--op", "all_reduce,all_gather", "--world", "8",
+                "--mib", "16", "--dtype", "bf16", "-o", out_path,
+            ])
+            self.assertEqual(rc, 0)
+            with open(out_path, encoding="utf-8") as fh:
+                jobs = [json.loads(line) for line in fh if line.strip()]
+            self.assertEqual(len(jobs), 2)
+            by_op = {j["op"]: j for j in jobs}
+            payload = 16 * (1 << 20)
+            self.assertEqual(by_op["all_reduce"]["access_bytes_per_rank"],
+                             2.0 * payload)
+            self.assertAlmostEqual(
+                by_op["all_gather"]["access_bytes_per_rank"],
+                (1.0 + 1.0 / 8) * payload)
+
+            class _P(Provider):
+                def version(self, env):
+                    return "2.10.0"
+
+            env = _env()
+            from dataclasses import replace
+            env = replace(env, gpu_sku="Ascend-910C-A3", peak_bw_gbps=1600.0)
+            for j in jobs:
+                inv = Invocation.from_job(j)
+                prov = _P(library="vllm_ascend", signature=j["op"],
+                          kernel_impl=f"hccl_{j['op']}",
+                          import_name="torch_npu", build=lambda *a: None)
+                stats = LatencyStats(p50_us=100.0, p95_us=110.0, mean_us=102.0,
+                                     samples=5, timing_method="l2_drain_sweep_hold")
+                row = build_row(inv, prov, stats, env,
+                                date="2026-12-23", contributor="@t")
+                benchmarks.validate_row(row)

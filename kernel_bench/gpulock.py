@@ -271,13 +271,16 @@ class GpuLock:
                 self._release_handles()
                 if e.errno in (errno.EACCES, errno.EAGAIN):
                     holder = _holder_of(path)
+                    vis_var = ("ASCEND_RT_VISIBLE_DEVICES"
+                               if uuid.startswith("NPU-")
+                               else "CUDA_VISIBLE_DEVICES")
                     raise GpuBusy(
                         f"GPU {uuid} is already being measured by: {holder}\n"
                         f"  A second run on the same card makes BOTH sets of "
                         f"latencies wrong, and nothing in the emitted rows "
                         f"would record that it happened.\n"
                         f"  Wait for it, pick another card "
-                        f"(CUDA_VISIBLE_DEVICES=…), or pass --wait-for-gpu "
+                        f"({vis_var}=…), or pass --wait-for-gpu "
                         f"to queue behind it."
                     ) from e
                 raise

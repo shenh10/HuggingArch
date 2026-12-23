@@ -151,33 +151,34 @@ def time_callable(
         per_call = group.agree(per_call)
 
     remaining = max(1, warmup - 2)
+    too_slow = False
+    affordable = 0
     if per_call * (remaining + iters) > budget_s:
         affordable = int(budget_s / per_call)
         if affordable < 3:
-            raise TooSlowToMeasure(
-                f"one launch takes {per_call:.1f}s; {budget_s:.0f}s buys "
-                f"{affordable} samples, too few for a p50/p95")
-        # Spend a fifth of what is left on warmup, the rest on samples.
-        remaining = max(1, affordable // 5)
-        iters = max(3, affordable - remaining)
+            too_slow = True
+            remaining, iters = 0, 0
+        else:
+            # Spend a fifth of what is left on warmup, the rest on samples.
+            remaining = max(1, affordable // 5)
+            iters = max(3, affordable - remaining)
 
-    # In a group, the counts above must be the SAME on every rank. Each
-    # decided them from its own `per_call`, and the test is a threshold --
-    # so two ranks either side of it run different numbers of samples,
-    # while `align` makes every sample a collective. Unequal counts mean
-    # the faster rank leaves the barrier the slower one is still waiting
-    # on, and the group hangs until the reaper kills it: a timeout, not an
-    # error, which is the expensive way to find out.
+    # In a group, the counts above (including the too-slow refusal) must be
+    # the SAME on every rank. Each decided them from its own `per_call`, and
+    # the test is a threshold -- so two ranks either side of it would either
+    # raise TooSlowToMeasure on one rank while peers block on `agree`/`align`,
+    # or run different numbers of samples and deadlock on the barrier.
     #
-    # One node hid this because sibling ranks on one card measure nearly
-    # the same `per_call`. Across a fabric the spread is an order of
-    # magnitude wider and the threshold sits inside it.
-    #
-    # So rank 0's numbers win. Not a fixed constant: a cell whose launch
-    # is genuinely slow still gets its budget cut, and the cut is simply
-    # agreed rather than computed twice.
+    # So rank 0's numbers win, using (0, 0) as the agreed too-slow signal:
+    # every rank either raises TooSlowToMeasure together or runs the exact
+    # same (remaining, iters).
     if agree is not None:
         remaining, iters = agree(remaining, iters)
+        too_slow = iters == 0
+    if too_slow:
+        raise TooSlowToMeasure(
+            f"one launch takes {per_call:.1f}s; {budget_s:.0f}s buys "
+            f"{affordable} samples, too few for a p50/p95")
 
     # Host time to issue one call: how long the CPU takes to queue its
     # kernels, read off the warmup launches (no sync inside the measurement).

@@ -28,9 +28,9 @@ python = "3.11"
 #       --library vllm_ascend
 
 [env]
-# One die per process; the collectives that would span more are registered
-# and disabled (`providers/ascend.py`), so nothing here starts a group.
-ASCEND_RT_VISIBLE_DEVICES = "0"
+# Do not pin `ASCEND_RT_VISIBLE_DEVICES` here: HCCL collective sweeps spawn
+# up to 16 dies on this chassis and `group.py` sets `ASCEND_RT_VISIBLE_DEVICES`
+# per collective group. Single-die runs can pass it on the command line.
 # The plugin's own custom operator package. The hyper-connection kernels
 # (`npu_hc_pre_v2` / `npu_hc_post`, the `mhc_pre` / `mhc_post` providers)
 # live in it rather than in CANN's own, and CANN reads this variable ONCE

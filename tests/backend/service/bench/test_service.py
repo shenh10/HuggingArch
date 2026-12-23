@@ -475,10 +475,17 @@ assert r.status_code == 200 and len(r.json()["rows"][0]) == 1, r.text
 assert ann["catalog_kernel"] and v["rules_rev"]
 print("torch" in sys.modules)
 """
+    import os
+    proxy_env = {
+        k: os.environ[k]
+        for k in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                  "http_proxy", "https_proxy", "all_proxy", "no_proxy")
+        if k in os.environ
+    }
     env = {"HUGGINGARCH_BENCH_SECRET": "s", "BENCH_LAKE_CATALOG": str(tmp_path / "l" / "c.ducklake"),
            "BENCH_LAKE_DATA": str(tmp_path / "l" / "data"), "BENCH_LAKE_LEASE": "off",
            "BENCH_LAKE_BACKUP": "off", "HUGGINGARCH_BENCH_MAINTENANCE": "off",
-           "PATH": "/usr/bin:/bin", "HOME": str(tmp_path)}
+           "PATH": "/usr/bin:/bin", "HOME": str(tmp_path), **proxy_env}
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
                          env=env, timeout=300, check=False)
     assert out.returncode == 0, out.stderr[-3000:]
