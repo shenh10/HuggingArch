@@ -61,21 +61,32 @@ from .row_roofline import LawBook
 
 
 @dataclass(frozen=True)
-class ArchitectureGatedFusion:
-    """A fused op whose real serving-graph rewrite (`Fusion.rewrite` on the
-    post-comm, post-cast prefill/decode program) would unlock at least one
-    new fused launch if its `when: architectures` clause were satisfied.
+class ArchitectureGatedClause:
+    """One matching `when:` alternative whose `required_architectures` unlock
+    the fused op on `phases`, alongside its remaining non-architecture gates."""
 
-    `clause_gates` reports the remaining non-architecture clauses grouped
-    per matching `when:` alternative (`Tuple[Tuple[Tuple[str, Any], ...], ...]`),
-    so every inner tuple has unique keys (`dict(clause)` never drops keys)
-    and disjunctive alternatives stay intact.
+    required_architectures: Tuple[str, ...]
+    phases: Tuple[str, ...]
+    other_gates: Tuple[Tuple[str, Any], ...] = ()
+
+
+@dataclass(frozen=True)
+class ArchitectureGatedFusion:
+    """A fused op that the real serving-graph rewrite (`rewrite_serving_graph`
+    with `Framework.rewrite` specificity & preemption order) unlocks once one
+    of its `required_architectures` is served via `serve_as_architectures`.
+
+    `clauses` preserves exact per-alternative `(required_architectures, phases,
+    other_gates)` correspondence; `clause_gates` exposes the deduplicated
+    per-clause gate tuples (each inner tuple has unique keys, so `dict(clause)`
+    never drops keys).
     """
 
     fused_op: str
     required_architectures: Tuple[str, ...]
     phases: Tuple[str, ...]
     clause_gates: Tuple[Tuple[Tuple[str, Any], ...], ...] = ()
+    clauses: Tuple[ArchitectureGatedClause, ...] = ()
 
 
 def _freeze_gate_value(value: Any) -> Any:
@@ -109,23 +120,303 @@ def _clause_gates(when: Any) -> Tuple[Tuple[str, Any], ...]:
     )
 
 
+def _bind_serving_analysis(
+    analysis: Any,
+    framework_binding: Optional[FrameworkBinding],
+    answers: Answers,
+    card: CardEnvironment,
+) -> Tuple[Any, bool]:
+    """Apply `framework_binding`'s card precision, launches, and required edge
+    dtypes to `analysis` — the single owner shared by `build_serving_layers`
+    and `architecture_gated_fusions`."""
+    launches = (framework_binding.precision_launches_for()
+                if framework_binding is not None else ())
+    unavailable_launches = (
+        framework_binding.unavailable_precision_launches_for()
+        if framework_binding is not None else ())
+    required = (framework_binding.edge_dtypes_for(
+        analysis.program, analysis, answers)
+        if framework_binding is not None else ())
+    if not card.known:
+        launches = tuple(launch for launch in launches
+                         if launch.card is sp.true)
+    apply_launches = bool(launches) or bool(
+        unavailable_launches and card.known)
+    precision = analysis.resolved_precision.on_card(
+        answers if card.known else None)
+    if apply_launches:
+        precision = precision.with_launches(
+            launches, unavailable_launches=unavailable_launches)
+    if required:
+        precision = precision.with_required_edge_dtypes(required)
+    changed = bool(card.known or apply_launches or required)
+    if changed:
+        return replace(analysis, precision=precision), True
+    return analysis, False
+
+
 def _symbolic_phase_analysis(
     resolved: Any,
     phase: str,
     parallel: ParallelConfig,
     precision: PrecisionProfile,
 ) -> Any:
-    """Symbolic prefill/decode walk matching `Cell.walk` (phase variant
-    rebind, sampled-head splice, precision resolution)."""
+    """Symbolic prefill/decode walk matching `StepEvaluation.as_deployment()`
+    and `Cell.walk` (phase variant rebind, sampled-head splice, precision,
+    and `dp_attention`)."""
     dep = Deployment(Program.of(resolved), config=parallel).at(
         batch=1, input_tokens=128, output_tokens=1, logit_positions=1,
     )
     if phase != PREFILL:
         dep = dep.during(phase)
-    dep = dep.with_precision(precision)
+    dep = dep.with_precision(precision).with_dims(
+        dp_attention=parallel.dp_attention)
     workload, _point = dep.workload.symbolic()
     workload = replace(workload, logit_positions=1)
     return replace(dep, workload=workload).analyze()
+
+
+def _holds_ignoring_server_flag(when: Any, deployment: ServingDeployment) -> bool:
+    """Evaluate every deployment key of `when` (`activation_dtype`,
+    `kv_block_size`, `tensor_parallel`, `expert_parallel`) through
+    `DispatchCondition.holds_for`, relaxing only `when.server_flag`."""
+    if when.server_flag is None:
+        return when.holds_for(deployment)
+    flag_dep = replace(
+        deployment,
+        server_flags=tuple(sorted({
+            **dict(deployment.server_flags),
+            when.server_flag[0]: when.server_flag_value,
+        }.items())),
+    )
+    return when.holds_for(flag_dep)
+
+
+def _scheme_ops_present(op_name: str, walked_ops: FrozenSet[str]) -> bool:
+    """Cheap necessary condition: every non-optional op in `op_name`'s naive
+    pattern appears in `walked_ops` (with grafted cast ops always allowed)."""
+    scheme = FUSION_SCHEMES.get(op_name)
+    if scheme is None:
+        return False
+    pattern = scheme.naive_pattern
+    if pattern.parallel is not None:
+        return any(pattern.parallel.accepts_op(op) for op in walked_ops)
+    for spec in pattern.nodes.values():
+        if not spec.optional and not any(
+            spec.accepts_op(op) for op in walked_ops
+        ):
+            return False
+    return True
+
+
+def _witness_cards_for(
+    clauses: Sequence[Any],
+    explicit_card: Optional[CardEnvironment],
+) -> Tuple[CardEnvironment, ...]:
+    """Cards on which to evaluate a candidate architecture.
+
+    When the caller pinned `gpu_sku`, that exact `CardEnvironment` is the only
+    card.  Otherwise derive minimal representative witness cards from the
+    candidate clauses' declared `(device, compute_capability, requires_peaks)`
+    so baseline and candidate always run on the same concrete card environment.
+    """
+    if explicit_card is not None:
+        return (explicit_card,)
+    by_dev_cc: Dict[Tuple[Optional[str], int], set[str]] = {}
+    for when in clauses:
+        devices = when.device or (
+            ("cuda",) if "cuda" not in when.refused_devices else (None,)
+        )
+        for dev in devices:
+            if dev is not None and dev in when.refused_devices:
+                continue
+            if when.min_compute_capability is not None:
+                cc = CardEnvironment.capability_of(when.min_compute_capability)
+            elif when.below_compute_capability is not None:
+                cc = max(
+                    0,
+                    CardEnvironment.capability_of(
+                        when.below_compute_capability) - 10,
+                )
+            elif dev == "cuda":
+                cc = 90
+            else:
+                cc = 0
+            by_dev_cc.setdefault((dev, cc), set()).update(when.requires_peaks)
+    if not by_dev_cc:
+        return (UNKNOWN_CARD,)
+    return tuple(
+        CardEnvironment(cc, dev, frozenset(peaks))
+        for (dev, cc), peaks in sorted(
+            by_dev_cc.items(), key=lambda item: (item[0][0] or "", item[0][1])
+        )
+    )
+
+
+def _prepare_pre_fusion(
+    raw_analysis: Any,
+    deployed_binding: FrameworkBinding,
+    card: CardEnvironment,
+) -> Tuple[Any, Any, Any, Any, Rewrite, Answers]:
+    """Bind precision/launches/edge-dtypes and materialize comm + casts ONCE
+    for a `(raw_analysis, precision_signature, card)` tuple."""
+    from backend.arch.layout.materializer import materialize_comm_tree
+
+    answers = Answers(card)
+    bound_analysis, _changed = _bind_serving_analysis(
+        raw_analysis, deployed_binding, answers, card)
+    with bound_analysis.assumed():
+        local_shapes = PhysicalProjection(bound_analysis).kernel_shapes
+        materialized = materialize_comm_tree(bound_analysis)
+        casts = materialize_casts(bound_analysis, materialized)
+        materialized = materialized.with_payload_widths(
+            exchange_widths(bound_analysis, casts, materialized))
+        pre_program = casts.program
+        pre_rewrite = materialized.rewrite.then(casts.rewrite)
+    return (bound_analysis, local_shapes, pre_program, pre_rewrite, answers)
+
+
+def _fusion_affected(fusion: Any, added_archs: FrozenSet[str]) -> bool:
+    cond = fusion.condition
+    if cond is None:
+        return False
+    return bool(
+        (set(cond.architectures) & added_archs)
+        or (set(cond.excluded_architectures) & added_archs)
+    )
+
+
+def _same_fusion_sans_extra(left: Any, right: Any) -> bool:
+    return (
+        left.scheme_name == right.scheme_name
+        and left.condition == right.condition
+        and left.crosses == right.crosses
+        and left.card == right.card
+    )
+
+
+def _framework_counts(
+    bound_analysis: Any,
+    local_shapes: Any,
+    pre_program: Any,
+    pre_rewrite: Rewrite,
+    deployed_binding: FrameworkBinding,
+    card: CardEnvironment,
+    answers: Answers,
+    *,
+    prefix_cache: Optional[
+        Tuple[Tuple[Any, ...], list, Tuple[bool, ...], FrozenSet[str]]
+    ] = None,
+) -> Tuple[
+    Optional[Dict[str, int]],
+    Optional[Tuple[Tuple[Any, ...], list, Tuple[bool, ...], FrozenSet[str]]],
+]:
+    """Run `Framework.of(deployed_binding).rewrite(...)` on an already-prepared
+    pre-fusion graph, reusing the unaffected prefix and skipping baseline-dead
+    unaffected fusions when no earlier fusion was excluded by `added_archs`."""
+    from backend.arch.eval.fusion_order import refuse_tied_preemption
+
+    fw = Framework.of(deployed_binding, FUSION_SCHEMES, card)
+    fusions = fw.fusions
+    extra_archs = frozenset(deployed_binding.deployment.serve_as_architectures)
+    start_idx = 0
+    program = pre_program
+    rewrite = Rewrite()
+    skip_indices: FrozenSet[int] = frozenset()
+    if prefix_cache is not None:
+        base_fusions, snapshots, base_matched, base_extra = prefix_cache
+        added_archs = extra_archs - base_extra
+        limit = min(len(fusions), len(base_fusions))
+        first_diff = 0
+        while (first_diff < limit
+               and _same_fusion_sans_extra(
+                   fusions[first_diff], base_fusions[first_diff])
+               and not _fusion_affected(fusions[first_diff], added_archs)):
+            first_diff += 1
+        # Stop before any earlier fusion that could tie on specificity with an
+        # affected fusion later in the list (`refuse_tied_preemption`).
+        later = fusions[first_diff:]
+        start_idx = first_diff
+        for idx in range(first_diff):
+            pat = fusions[idx].scheme.naive_pattern
+            if any(
+                r.scheme_name != fusions[idx].scheme_name
+                and pat.may_take_same_nodes(r.scheme.naive_pattern)
+                for r in later
+            ):
+                start_idx = idx
+                break
+        program, rewrite = snapshots[start_idx]
+
+        # Monotonic contraction: if `added_archs` excludes NO baseline fusion
+        # (via `excluded_architectures`), adding more fusions only removes
+        # unfused nodes, so any unaffected fusion that matched nothing on the
+        # baseline graph (and cannot tie with any affected fusion) still
+        # matches nothing.
+        same_table = (len(fusions) == len(base_fusions)
+                      and all(_same_fusion_sans_extra(a, b)
+                              for a, b in zip(
+                                  fusions, base_fusions, strict=True)))
+        has_exclusion = any(
+            f.condition is not None
+            and bool(set(f.condition.excluded_architectures) & added_archs)
+            for f in fusions
+        )
+        if same_table and not has_exclusion:
+            affected = [
+                f for f in fusions if _fusion_affected(f, added_archs)
+            ]
+            skippable: set[int] = set()
+            for idx in range(start_idx, len(fusions)):
+                f = fusions[idx]
+                if base_matched[idx] or _fusion_affected(f, added_archs):
+                    continue
+                pat = f.scheme.naive_pattern
+                if any(
+                    a.scheme_name != f.scheme_name
+                    and pat.may_take_same_nodes(a.scheme.naive_pattern)
+                    for a in affected
+                ):
+                    continue
+                skippable.add(idx)
+            skip_indices = frozenset(skippable)
+
+    snapshots_out: Optional[list] = (
+        [(pre_program, Rewrite())] if prefix_cache is None else None
+    )
+    matched_out: Optional[list[bool]] = (
+        [] if prefix_cache is None else None
+    )
+    with bound_analysis.assumed():
+        try:
+            for index in range(start_idx, len(fusions)):
+                if index in skip_indices:
+                    continue
+                refuse_tied_preemption(
+                    fw.name, fusions, index, program, bound_analysis,
+                    local_shapes, pre_rewrite, answers.env)
+                program, step = fusions[index].rewrite(
+                    program, bound_analysis, local_shapes, pre_rewrite,
+                    answers)
+                rewrite = rewrite.then(step)
+                if snapshots_out is not None and matched_out is not None:
+                    snapshots_out.append((program, rewrite))
+                    matched_out.append(bool(step.origins))
+        except ValueError as exc:
+            if "equally specific" in str(exc):
+                return None, None
+            raise
+    full_rewrite = pre_rewrite.then(rewrite)
+    matches = fusion_matches(pre_program, program, full_rewrite, FUSION_SCHEMES)
+    counts: Dict[str, int] = {}
+    for row in matches:
+        op = row["fused_op"]
+        counts[op] = counts.get(op, 0) + 1
+    out_prefix = (
+        (fusions, snapshots_out, tuple(matched_out), extra_archs)
+        if snapshots_out is not None and matched_out is not None else None
+    )
+    return counts, out_prefix
 
 
 def architecture_gated_fusions(
@@ -139,17 +430,21 @@ def architecture_gated_fusions(
     framework_options: Optional[Mapping[str, Any]] = None,
 ) -> Tuple[ArchitectureGatedFusion, ...]:
     """Fused ops in `framework` that the real serving-graph pipeline
-    (`materialize_comm_tree → materialize_casts → Fusion.rewrite`) would
-    unlock on `resolved`'s prefill or decode walk if their `when:
-    architectures` clause were satisfied.
+    (`_bind_serving_analysis → rewrite_serving_graph` with full `Framework.rewrite`
+    specificity and cross-op preemption order) unlocks on `resolved`'s prefill
+    or decode walk once one of their `when: architectures` classes is served
+    via `serve_as_architectures`.
 
-    Uses the exact same `Fusion.rewrite` matcher, cast graft, phase variant
-    rebinds (both prefill and decode), `ViewChains`, `Seams`, closure check
-    (`Fusion._closed`), and `GraphCondition` predicates as serving estimates.
-    When `gpu_sku` is provided, card predicates (`device`, compute capability)
-    are evaluated against that card; when omitted, card predicates are left
-    open and surfaced per matching clause in `clause_gates`.  When
-    `framework_options` is provided, deployment flags are checked as well.
+    - Always evaluates `activation_dtype`, `kv_block_size`, `tensor_parallel`,
+      and `expert_parallel` against the walk's resolved precision and mesh.
+    - When `gpu_sku` is provided, evaluates card predicates (`device`, compute
+      capability, peaks) on that exact card; when omitted, evaluates minimal
+      representative witness cards derived from the candidate clauses so both
+      baseline and candidate share one consistent card environment.
+    - When `framework_options` is provided, evaluates server flags at those
+      exact settings; when omitted (`None`), runs the default-flag pass first
+      and probes any remaining `server_flag`-gated candidates separately so a
+      default-off flagged fusion cannot preempt a default-on fusion.
     """
     fw = framework or DEFAULT_FRAMEWORK
     if fw == THEORY:
@@ -174,107 +469,334 @@ def architecture_gated_fusions(
     eff_parallel = (parallel or ParallelConfig()).for_program(
         Program.of(resolved))
     eff_parallel = binding.parallel_with_placements(eff_parallel)
+    errs = eff_parallel.validate()
+    if errs:
+        raise ValueError("; ".join(errs))
     eff_precision = (precision if isinstance(precision, PrecisionProfile)
                      else PrecisionProfile.from_request(precision))
-    answers = Answers(card_env) if card_env is not None else Answers({})
 
     by_op: Dict[str, list] = {}
     for op_name, impl in binding.op_implementations:
         if op_name in FUSION_SCHEMES:
             by_op.setdefault(op_name, []).append(impl)
 
-    from backend.arch.layout.materializer import materialize_comm_tree
+    # Record per (op_name, clause_key) the unlocking archs & phases so
+    # `ArchitectureGatedClause` preserves exact per-clause correspondence.
+    clause_hits: Dict[
+        Tuple[str, Tuple[str, ...], Tuple[Tuple[str, Any], ...]],
+        set[str],
+    ] = {}
 
-    found: Dict[str, Dict[str, set]] = {}
-    extra_fs = frozenset(extra_archs)
-    for phase in (PREFILL, DECODE):
-        analysis = _symbolic_phase_analysis(
+    # A single-token decode step cannot shard its sequence axis under
+    # Megatron sequence parallelism (`IndivisibleSequence`); only prefill runs.
+    phases = (PREFILL,) if eff_parallel.sequence_parallel else (PREFILL, DECODE)
+    for phase in phases:
+        raw_analysis = _symbolic_phase_analysis(
             resolved, phase, eff_parallel, eff_precision)
-        materialized = materialize_comm_tree(analysis)
-        casts = materialize_casts(analysis, materialized)
-        pre_program = casts.program
-        pre_rewrite = materialized.rewrite.then(casts.rewrite)
-        local_shapes = physical_kernel_shapes(analysis)
-        phase_dep = ServingDeployment.at(
-            activation_dtype=analysis.resolved_precision.model_dtype,
+        base_dep = ServingDeployment.at(
+            activation_dtype=raw_analysis.resolved_precision.model_dtype,
+            kv_block_size=binding.kv_block_size,
+            tensor_parallel=eff_parallel.tp_attention,
+            expert_parallel=eff_parallel.ep_moe,
             server_flags=framework_options,
             serve_as_architectures=extra_archs,
         )
-        classes = set(analysis.program.architectures) | set(extra_archs)
+        classes = set(raw_analysis.program.architectures) | set(extra_archs)
+
+        # Quick necessary-condition op inventory (includes grafted ops so
+        # quantised-cast fusions are never filtered out prematurely).
+        from .materialize_cast import GRAFTED_OPS
+        walked_ops = frozenset(
+            n.op for n in raw_analysis.program.walked_nodes()
+            if n.op and not n.children
+        ) | GRAFTED_OPS
+
+        # Cache pre-fusion prep (PhysicalProjection + comm + casts) keyed on
+        # `(card, server_flags, activation_dtype, required_edge_dtypes)` so
+        # every candidate architecture with identical precision/edge-dtypes
+        # reuses ONE prep, and cache baseline counts + prefix snapshots per
+        # `(dep, card)`.
+        pre_cache: Dict[Tuple[Any, ...], Tuple[Any, ...]] = {}
+        base_cache: Dict[
+            Tuple[ServingDeployment, CardEnvironment],
+            Tuple[
+                Optional[Dict[str, int]],
+                Optional[Tuple[
+                    Tuple[Any, ...], list, Tuple[bool, ...], FrozenSet[str]
+                ]],
+            ],
+        ] = {}
+
+        def _get_pre(
+            dep: ServingDeployment, card: CardEnvironment
+        ) -> Tuple[FrameworkBinding, Tuple[Any, ...]]:
+            deployed = binding.deployed(dep, card=card if card.known else None)
+            ans = Answers(card)
+            req = deployed.edge_dtypes_for(
+                raw_analysis.program, raw_analysis, ans)
+            pkey = (card, dep.server_flags, dep.activation_dtype, req)
+            if pkey not in pre_cache:
+                pre_cache[pkey] = _prepare_pre_fusion(
+                    raw_analysis, deployed, card)
+            return deployed, pre_cache[pkey]
+
+        # Collect candidate clauses per architecture class (separated into
+        # default-pass clauses and optional server-flag-only probe clauses).
+        # Prune any clause that returns zero matches on the unfused pre_program:
+        # fusions only absorb unfused nodes (monotonic contraction), so a clause
+        # with zero matches on pre_program can never fire in Framework.rewrite.
+        raw_default_clauses: list[Tuple[str, Any, Any]] = []
+        raw_flagged_clauses: list[Tuple[str, Any, Any]] = []
+        explicit_answers = Answers(card_env) if card_env is not None else None
 
         for op_name, impls in by_op.items():
-            admitted_clauses: list[tuple[Any, Any]] = []
-            blocked_clauses: list[tuple[Any, Any]] = []
+            if not _scheme_ops_present(op_name, walked_ops):
+                continue
             for impl in impls:
-                if not impl.whens:
-                    admitted_clauses.append((impl, None))
-                    continue
                 for when in impl.whens:
                     if when.graph.phase and phase not in when.graph.phase:
                         continue
-                    excluded = set(when.graph.excluded_architectures)
-                    if excluded & classes:
+                    if set(when.graph.excluded_architectures) & classes:
                         continue
                     archs = when.graph.architectures
                     if not archs or (set(archs) & classes):
-                        if when.holds_for(phase_dep):
-                            admitted_clauses.append((impl, when))
                         continue
-                    if (framework_options is not None
-                            and not when.holds_for(phase_dep)):
+                    if (explicit_answers is not None
+                            and not explicit_answers.decide(
+                                when.card_predicate())):
                         continue
-                    blocked_clauses.append((impl, when))
-            if not blocked_clauses:
-                continue
+                    if when.holds_for(base_dep):
+                        raw_default_clauses.append((op_name, impl, when))
+                    elif (framework_options is None
+                          and when.server_flag is not None
+                          and _holds_ignoring_server_flag(when, base_dep)):
+                        raw_flagged_clauses.append((op_name, impl, when))
 
-            # Track member uids already fused into `op_name` by any currently
-            # admitted clause: a mixed ungated+gated op (e.g. `causal_conv1d`)
-            # is still architecture-gated when a blocked clause covers nodes
-            # that no admitted clause covers.
-            covered: set[int] = set()
-            for impl, when in admitted_clauses:
-                card_pred = (sp.true if (when is None or card_env is None)
-                             else when.card_predicate())
-                fusion = Fusion.named(
-                    op_name, FUSION_SCHEMES,
-                    None if when is None else when.graph,
-                    impl.crosses, card_pred,
-                    extra_architectures=extra_fs,
-                )
-                _prog, rw = fusion.rewrite(
-                    pre_program, analysis, local_shapes, pre_rewrite, answers)
-                for members in rw.origins.values():
-                    covered.update(members)
+        if not raw_default_clauses and not raw_flagged_clauses:
+            continue
 
-            for impl, when in blocked_clauses:
-                card_pred = (sp.true if card_env is None
-                             else when.card_predicate())
-                fusion = Fusion.named(
-                    op_name, FUSION_SCHEMES, when.graph,
-                    impl.crosses, card_pred,
-                    extra_architectures=frozenset(when.graph.architectures),
-                )
-                _prog, rw = fusion.rewrite(
-                    pre_program, analysis, local_shapes, pre_rewrite, answers)
-                if any(not (set(members) <= covered)
-                       for members in rw.origins.values()):
-                    rec = found.setdefault(
-                        op_name,
-                        {"archs": set(), "phases": set(), "clauses": set()},
-                    )
-                    rec["archs"].update(when.graph.architectures)
-                    rec["phases"].add(phase)
-                    rec["clauses"].add(_clause_gates(when))
-
-    return tuple(
-        ArchitectureGatedFusion(
-            fused_op=op_name,
-            required_architectures=tuple(sorted(rec["archs"])),
-            phases=tuple(sorted(rec["phases"])),
-            clause_gates=tuple(sorted(rec["clauses"], key=repr)),
+        # Sound pre_program viability check: test each unique
+        # `(op_name, crosses, graph_cond, card)` once against the phase's
+        # unfused pre_program.  Only skip pruning for a clause if one of its
+        # required architectures actually changes `binding.edge_dtypes_for`.
+        arch_affecting_edge_dtypes: FrozenSet[str] = frozenset(
+            arch
+            for entry in binding.edge_dtypes
+            for w in entry.whens
+            for arch in (*w.graph.architectures, *w.graph.excluded_architectures)
         )
-        for op_name, rec in sorted(found.items())
-    )
+        viability_cache: Dict[Tuple[str, Optional[str], Any, CardEnvironment], bool] = {}
+
+        def _clause_viable(op_name: str, impl: Any, when: Any) -> bool:
+            # Cheap whole-program check first (`routed`, `block_reads_stream`).
+            if not when.graph.admits_program(
+                raw_analysis.program,
+                raw_analysis,
+                extra_architectures=frozenset(when.graph.architectures),
+            ):
+                return False
+            if set(when.graph.architectures) & arch_affecting_edge_dtypes:
+                return True
+            for w_card in _witness_cards_for([when], card_env):
+                vkey = (op_name, impl.crosses, when.graph, w_card)
+                if vkey not in viability_cache:
+                    _dep_b, pre = _get_pre(base_dep, w_card)
+                    bound_an, lshapes, pre_prog, pre_rw, _ans = pre
+                    fusion = Fusion.named(
+                        op_name, FUSION_SCHEMES, when.graph, impl.crosses,
+                        sp.true,
+                        extra_architectures=frozenset(
+                            when.graph.architectures),
+                    )
+                    with bound_an.assumed():
+                        _p, step = fusion.rewrite(
+                            pre_prog, bound_an, lshapes, pre_rw,
+                            Answers(w_card))
+                    viability_cache[vkey] = bool(step.origins)
+                if viability_cache[vkey]:
+                    return True
+            return False
+
+        arch_default_clauses: Dict[str, list[Tuple[str, Any]]] = {}
+        arch_flagged_clauses: Dict[str, list[Tuple[str, Any]]] = {}
+        for op_name, impl, when in raw_default_clauses:
+            if _clause_viable(op_name, impl, when):
+                for arch in when.graph.architectures:
+                    arch_default_clauses.setdefault(arch, []).append(
+                        (op_name, when))
+        for op_name, impl, when in raw_flagged_clauses:
+            if _clause_viable(op_name, impl, when):
+                for arch in when.graph.architectures:
+                    arch_flagged_clauses.setdefault(arch, []).append(
+                        (op_name, when))
+
+        all_cand_archs = sorted(
+            set(arch_default_clauses) | set(arch_flagged_clauses))
+        if not all_cand_archs:
+            continue
+
+        # Equivalence-group architectures that unlock the exact same clauses on
+        # this phase, avoiding redundant full `Framework.rewrite` passes.
+        def _arch_sig(arch: str) -> Tuple[Any, Any]:
+            d = tuple(sorted(
+                (op, _clause_gates(w))
+                for op, w in arch_default_clauses.get(arch, ())
+            ))
+            f = tuple(sorted(
+                (op, _clause_gates(w))
+                for op, w in arch_flagged_clauses.get(arch, ())
+            ))
+            return (d, f)
+
+        groups: Dict[Tuple[Any, Any], list[str]] = {}
+        for arch in all_cand_archs:
+            groups.setdefault(_arch_sig(arch), []).append(arch)
+
+        def _get_base(
+            dep: ServingDeployment, card: CardEnvironment
+        ) -> Tuple[Optional[Dict[str, int]], Optional[Tuple[Tuple[Any, ...], list]]]:
+            key = (dep, card)
+            if key not in base_cache:
+                deployed, pre = _get_pre(dep, card)
+                bound_an, lshapes, pre_prog, pre_rw, ans = pre
+                base_cache[key] = _framework_counts(
+                    bound_an, lshapes, pre_prog, pre_rw, deployed, card, ans)
+            return base_cache[key]
+
+        def _eval_candidate(
+            b_dep: ServingDeployment,
+            c_dep: ServingDeployment,
+            card: CardEnvironment,
+        ) -> Tuple[Optional[Dict[str, int]], Optional[Dict[str, int]]]:
+            base_c, base_prefix = _get_base(b_dep, card)
+            if base_c is None:
+                return None, None
+            c_deployed, c_pre = _get_pre(c_dep, card)
+            _b_deployed, b_pre = _get_pre(b_dep, card)
+            bound_an, lshapes, pre_prog, pre_rw, ans = c_pre
+            # Reuse baseline prefix snapshots when pre-fusion graph is identical.
+            reuse = base_prefix if c_pre is b_pre else None
+            cand_c, _ = _framework_counts(
+                bound_an, lshapes, pre_prog, pre_rw, c_deployed, card, ans,
+                prefix_cache=reuse)
+            return base_c, cand_c
+
+        def _record_unlocks(
+            unlocked_ops: set[str],
+            group_archs: Sequence[str],
+            source_clauses: Sequence[Tuple[str, Any]],
+            card: CardEnvironment,
+        ) -> None:
+            card_ans = Answers(card)
+            group_set = set(group_archs)
+            for op_name, when in source_clauses:
+                if op_name not in unlocked_ops:
+                    continue
+                if card.known and not card_ans.decide(when.card_predicate()):
+                    continue
+                matched_archs = tuple(sorted(
+                    set(when.graph.architectures) & group_set))
+                if not matched_archs:
+                    continue
+                hit_key = (op_name, matched_archs, _clause_gates(when))
+                clause_hits.setdefault(hit_key, set()).add(phase)
+
+        for group_archs in groups.values():
+            rep_arch = group_archs[0]
+            default_src = arch_default_clauses.get(rep_arch, ())
+            flagged_src = arch_flagged_clauses.get(rep_arch, ())
+
+            # Pass 1: actual deployment flags (or defaults).
+            pass1_unlocked: set[str] = set()
+            if default_src:
+                cand_dep = replace(
+                    base_dep,
+                    serve_as_architectures=tuple(sorted(
+                        set(extra_archs) | {rep_arch})),
+                )
+                witnesses = _witness_cards_for(
+                    [w for _, w in default_src], card_env)
+                for w_card in witnesses:
+                    base_c, cand_c = _eval_candidate(base_dep, cand_dep, w_card)
+                    if base_c is None or cand_c is None:
+                        continue
+                    unlocked = {
+                        op for op, cnt in cand_c.items()
+                        if cnt > base_c.get(op, 0)
+                    }
+                    if unlocked:
+                        pass1_unlocked.update(unlocked)
+                        _record_unlocks(unlocked, group_archs, default_src, w_card)
+
+            # Pass 2: only when caller left `framework_options=None`, probe
+            # each distinct `server_flag` override separately so default-off
+            # flagged fusions cannot preempt Pass-1 default fusions.
+            if flagged_src:
+                by_flag: Dict[Tuple[str, Any], list[Tuple[str, Any]]] = {}
+                for op_name, when in flagged_src:
+                    flag_pair = (when.server_flag[0], when.server_flag_value)
+                    by_flag.setdefault(flag_pair, []).append((op_name, when))
+                for (flag_name, flag_val), flag_clauses in by_flag.items():
+                    flag_base_dep = replace(
+                        base_dep,
+                        server_flags=tuple(sorted({
+                            **dict(base_dep.server_flags),
+                            flag_name: flag_val,
+                        }.items())),
+                    )
+                    flag_cand_dep = replace(
+                        flag_base_dep,
+                        serve_as_architectures=tuple(sorted(
+                            set(extra_archs) | {rep_arch})),
+                    )
+                    witnesses = _witness_cards_for(
+                        [w for _, w in flag_clauses], card_env)
+                    for w_card in witnesses:
+                        base_c, cand_c = _eval_candidate(
+                            flag_base_dep, flag_cand_dep, w_card)
+                        if base_c is None or cand_c is None:
+                            continue
+                        unlocked = {
+                            op for op, cnt in cand_c.items()
+                            if cnt > base_c.get(op, 0)
+                            and op not in pass1_unlocked
+                        }
+                        if unlocked:
+                            _record_unlocks(
+                                unlocked, group_archs, flag_clauses, w_card)
+
+    # Aggregate into ArchitectureGatedFusion per fused_op, preserving exact
+    # per-clause `(required_architectures, phases, other_gates)` entries.
+    by_op_clauses: Dict[str, Dict[Tuple[Tuple[str, Any], ...], Dict[str, set]]] = {}
+    for (op_name, archs, gates), ph_set in clause_hits.items():
+        slot = by_op_clauses.setdefault(op_name, {}).setdefault(
+            gates, {"archs": set(), "phases": set()})
+        slot["archs"].update(archs)
+        slot["phases"].update(ph_set)
+
+    out: list[ArchitectureGatedFusion] = []
+    for op_name, gate_map in sorted(by_op_clauses.items()):
+        clauses = tuple(
+            ArchitectureGatedClause(
+                required_architectures=tuple(sorted(info["archs"])),
+                phases=tuple(sorted(info["phases"])),
+                other_gates=gates,
+            )
+            for gates, info in sorted(gate_map.items(), key=lambda kv: repr(kv[0]))
+        )
+        all_archs = tuple(sorted({
+            a for c in clauses for a in c.required_architectures}))
+        all_phases = tuple(sorted({
+            p for c in clauses for p in c.phases}))
+        all_gates = tuple(c.other_gates for c in clauses)
+        out.append(ArchitectureGatedFusion(
+            fused_op=op_name,
+            required_architectures=all_archs,
+            phases=all_phases,
+            clause_gates=all_gates,
+            clauses=clauses,
+        ))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -617,51 +1139,10 @@ def build_serving_layers(cell: Any, *,
     this build (`Cell.serving`)."""
     analysis = cell.built_walk()
     answers = Answers(card)
-    launches = (framework_binding.precision_launches_for()
-                if framework_binding is not None else ())
-    unavailable_launches = (
-        framework_binding.unavailable_precision_launches_for()
-        if framework_binding is not None else ())
-    # The output widths the kernels this framework dispatches to require of
-    # a declared role (`FrameworkBinding.edge_dtypes_for`), with both halves
-    # of each `when:` already answered against this deployment and this walk.
-    # Resolved here with the launches, and before them in `edge_dtype`'s
-    # order, because an edge is what a launch's operand arrives as.
-    required = (framework_binding.edge_dtypes_for(
-        analysis.program, analysis, answers)
-        if framework_binding is not None else ())
-    # One condition, read twice: a launch resolution happens when the
-    # framework took one, or when a candidate it declares went unavailable on
-    # a card whose capability table participates (an audit gap, never a
-    # fallback). Written once so the outer gate and the call below cannot
-    # drift apart: with `required` alone pushing the gate open, a second
-    # spelling here resolved launches for a cardless walk and invented
-    # selector gaps nothing had answered.
-    if not card.known:
-        # No card was described: a launch its card keys gate is no
-        # candidate here (nothing could answer them), and nothing asks.
-        launches = tuple(launch for launch in launches
-                         if launch.card is sp.true)
-    apply_launches = bool(launches) or bool(
-        unavailable_launches and card.known)
-    # The binding has answered each launch's deployment keys. Materialize
-    # the ordered candidates before access reads matmul dtypes: the walk's
-    # scheme says what a checkpoint allows, while the card (asked through
-    # the answerer) and this list say what the selected launch feeds to
-    # hardware, and what each matmul runs at there (`runs_at`). A build on
-    # no card asks none.
-    precision = analysis.resolved_precision.on_card(
-        answers if card.known else None)
-    if apply_launches:
-        precision = precision.with_launches(
-            launches, unavailable_launches=unavailable_launches)
-    if required:
-        precision = precision.with_required_edge_dtypes(required)
-    if card.known or apply_launches or required:
-        analysis = replace(analysis, precision=precision)
-        projection = PhysicalProjection(analysis)
-    else:
-        projection = cell.physical()
+    analysis, changed = _bind_serving_analysis(
+        analysis, framework_binding, answers, card)
+    projection = (PhysicalProjection(analysis) if changed
+                  else cell.physical())
     pre_tree = cell._pre_tree
     with analysis.assumed():
         from backend.arch.layout.physical import (

@@ -122,7 +122,7 @@ def test_an_elementwise_op_writes_its_operands_promoted_width():
 
     def node(uid, op, *srcs):
         return N(uid=uid, op=op, children=(), provenance="", output_dtype=None,
-                 inputs_obj=tuple(N(src=s) for s in srcs))
+                 inputs_obj=tuple(N(src=s, port="") for s in srcs))
 
     logits, x = node(1, "indexer_logits"), node(2, "linear")
     assert declared_width(node(3, "add", logits, x)) == FP32

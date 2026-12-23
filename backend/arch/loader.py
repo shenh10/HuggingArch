@@ -2056,14 +2056,15 @@ class SpecLoader:
         return None
 
     def _attached_overlay_roots(self) -> List[str]:
-        """Overlay roots mounted via `<root>/models`, with symlinks resolved."""
+        """Overlay roots mounted via `<root>/models`, resolving symlinks on
+        both `<root>` and `<root>/models`."""
         roots: List[str] = []
         seen: set[str] = set()
         for models_dir in self._overlay_model_dirs:
-            real_mdir = os.path.realpath(models_dir)
-            if os.path.basename(real_mdir) != "models":
+            abs_mdir = os.path.abspath(models_dir)
+            if os.path.basename(abs_mdir) != "models":
                 continue
-            root = os.path.dirname(real_mdir)
+            root = os.path.realpath(os.path.dirname(abs_mdir))
             if root not in seen:
                 seen.add(root)
                 roots.append(root)
@@ -2079,12 +2080,12 @@ class SpecLoader:
         carrying `model_id`'s snapshot when `spec` is shared."""
         src = spec.source_path if spec is not None else None
         if src:
-            src_dir = os.path.dirname(os.path.realpath(src))
+            src_dir = os.path.realpath(os.path.dirname(src))
             for models_dir in self._overlay_model_dirs:
-                real_mdir = os.path.realpath(models_dir)
-                if (src_dir == real_mdir
-                        and os.path.basename(real_mdir) == "models"):
-                    return os.path.dirname(real_mdir)
+                abs_mdir = os.path.abspath(models_dir)
+                if (os.path.basename(abs_mdir) == "models"
+                        and src_dir == os.path.realpath(abs_mdir)):
+                    return os.path.realpath(os.path.dirname(abs_mdir))
         if model_id:
             from backend.arch.snapshots import snapshot_path
             for root in reversed(self._attached_overlay_roots()):

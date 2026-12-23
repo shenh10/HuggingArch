@@ -227,7 +227,7 @@ class ServingDeployment:
                     f"integer, not {value!r}")
         extra_archs: list[str] = []
         if serve_as_architectures is not None:
-            if isinstance(serve_as_architectures, (str, bytes)):
+            if isinstance(serve_as_architectures, (str, bytes, Mapping)):
                 raise ValueError(
                     "serve_as_architectures must be a sequence of class "
                     f"names, not {type(serve_as_architectures).__name__}")

@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import sys
 import unittest
+import unittest.mock
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[4]
@@ -223,25 +224,69 @@ class TestOneMemberTwoPorts(unittest.TestCase):
         self.assertEqual(_leaf_totals(shared_walk(d)),
                          _leaf_totals(shared_walk(d.fused(_fusion()))))
 
-    def test_published_check_inspects_every_secondary_port(self):
-        """`traffic._published` must read via `published_port` / `publishers()`,
-        not `output_ports.get(member, '')`, or a multi-output member's
-        secondary ports (`post`, `comb`) escape the cross-class check."""
+    def test_reader_launches_checks_only_consumed_secondary_ports(self):
+        """`_ReaderLaunches` tracks the exact `(member, origin_port)` pairs a
+        reader actually read: a mismatch on the consumed port (`comb`) is
+        caught by `_RunLaunches.check`, while a difference on an UNREAD
+        sibling port (`post`) does not falsely fail that reader."""
         from dataclasses import replace
+        from backend.arch.eval.traffic_reads import _ReaderLaunches
 
         launch = self.launches[0]
         (split,) = [uid for uid in launch.origins if uid in self.splits]
-        self.assertEqual(traffic._published_ports(launch, split),
-                         frozenset({"post", "comb"}))
-        same = replace(launch, output_dtype={"post": "BF16", "comb": "BF16"})
-        diff_comb = replace(launch,
-                            output_dtype={"post": "BF16", "comb": "F32"})
-        self.assertEqual(
-            traffic._published(same, split, self.fused_program, "post"),
-            traffic._published(diff_comb, split, self.fused_program, "post"))
-        self.assertNotEqual(
-            traffic._published(same, split, self.fused_program, "comb"),
-            traffic._published(diff_comb, split, self.fused_program, "comb"))
+        rebased = rebase_analysis(self.naive, self.fused_program, self.rewrite)
+        leaf = self.naive.program.by_uid(split)
+        reader = next(
+            n.uid for n in self.fused_program.nodes() if n.op == "hc_mix")
+
+        class _FakeLaunches:
+            def __init__(self, by_class, program):
+                self._by_class = by_class
+                self.program = program
+                self.edges = None
+                self.rewrite = None
+
+            def classes(self, _reader):
+                return tuple(self._by_class.keys())
+
+            def check(self, r, priced):
+                return traffic._RunLaunches.check(self, r, priced)
+
+        def make_reader(launches, it):
+            r = _ReaderLaunches(launches, reader=reader, iterations=it)
+            r.looked_up[split] = launches._by_class[it]
+            return r
+
+        c0, c1 = frozenset({0}), frozenset({1})
+        base = replace(launch, output_dtype={"post": "BF16", "comb": "BF16"})
+        diff_post = replace(launch, output_dtype={"post": "F32", "comb": "BF16"})
+        diff_comb = replace(launch, output_dtype={"post": "BF16", "comb": "F32"})
+
+        # Case 1: reader consumes ONLY `comb`; unread `post` differs across
+        # iteration classes -> must NOT falsely raise.
+        fl_ok = _FakeLaunches({c0: base, c1: diff_post}, self.fused_program)
+        priced_ok = make_reader(fl_ok, c0)
+        traffic.declared_output(
+            leaf, program=self.fused_program, launch_of=priced_ok,
+            port="comb", shapes=rebased.shapes)
+        self.assertEqual(set(priced_ok.looked_up_ports), {(split, "comb")})
+        with unittest.mock.patch.object(
+                traffic, "_ReaderLaunches",
+                side_effect=lambda launches, _r, it: make_reader(launches, it)):
+            fl_ok.check(reader, priced_ok)
+
+        # Case 2: reader consumes `comb` and `comb` differs across classes ->
+        # MUST raise ValueError.
+        fl_bad = _FakeLaunches({c0: base, c1: diff_comb}, self.fused_program)
+        priced_bad = make_reader(fl_bad, c0)
+        traffic.declared_output(
+            leaf, program=self.fused_program, launch_of=priced_bad,
+            port="comb", shapes=rebased.shapes)
+        with unittest.mock.patch.object(
+                traffic, "_ReaderLaunches",
+                side_effect=lambda launches, _r, it: make_reader(launches, it)), \
+                self.assertRaises(ValueError):
+            fl_bad.check(reader, priced_bad)
 
 
 class TestPlansPublishingOnlyMainOutputsAreUntouched(unittest.TestCase):

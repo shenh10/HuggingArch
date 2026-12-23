@@ -142,6 +142,7 @@ from .traffic_formats import (
 )
 from .traffic_reads import (
     _activation_reads as _activation_reads,
+    _ReaderLaunches,
     _always as _always,
     _branch_fresh_rows as _branch_fresh_rows,
     _cache_view_frame_divisor as _cache_view_frame_divisor,
@@ -405,6 +406,7 @@ def promoted_operand(node: Identified, program: Any = None,
     its own output (a grafted cast writing FP8) still reads what arrives.
     None where every operand is at the activation width."""
     return _promoted(declared_output(ref.src, program, launch_of,
+                                     _port_of(ref),
                                      cached=cached, shapes=shapes)
                      for ref in tuple(node.inputs_obj or ())
                      if ref.src is not None)
@@ -1002,26 +1004,24 @@ class _RunLaunches:
         return _ReaderLaunches(self, reader, self.classes(reader)[0])
 
     def check(self, reader: int, priced: "_ReaderLaunches") -> None:
-        """Every other class `reader` runs in hands it, for each member it
-        was priced reading, the same tensor: at the same declared width and
-        record format. Different launches may (the dense → MoE seam and the
-        MoE → MoE one both publish the residual); different tensors cannot
-        share one row."""
+        """Every other class `reader` runs in hands it, for each
+        `(member, origin_port)` it was priced reading, the same tensor: at
+        the same declared width and record format. Different launches may
+        (the dense → MoE seam and the MoE → MoE one both publish the
+        residual); different tensors on a port this reader consumed cannot
+        share one row, while unread sibling ports on a multi-output launch
+        do not constrain this reader."""
         for iterations in self.classes(reader)[1:]:
             other = _ReaderLaunches(self, reader, iterations)
-            for member, node in priced.looked_up.items():
+            for (member, origin_port), node in priced.looked_up_ports.items():
                 there = other.get(member)
-                ports = (_published_ports(node, member)
-                         | _published_ports(there, member)
-                         or frozenset({""}))
-                for origin_port in sorted(ports):
-                    if (_published(node, member, self.program, origin_port)
-                            != _published(there, member, self.program,
-                                          origin_port)):
-                        raise ValueError(
-                            f"uid {reader} reads uid {member}'s tensor as two "
-                            f"different tensors in two classes of its "
-                            f"iterations; one row prices one run")
+                if (_published(node, member, self.program, origin_port)
+                        != _published(there, member, self.program,
+                                      origin_port)):
+                    raise ValueError(
+                        f"uid {reader} reads uid {member}'s tensor as two "
+                        f"different tensors in two classes of its "
+                        f"iterations; one row prices one run")
 
     def rows_of(self, member: int) -> Tuple[int, ...]:
         """The rows that run `member`: each launch that took some of its
@@ -1031,14 +1031,6 @@ class _RunLaunches:
         if not rows or self.rewrite.partly(member):
             rows = (*rows, member)
         return rows
-
-
-def _published_ports(node: Any, member: int) -> FrozenSet[str]:
-    """Every origin port of `member` published by launch `node`."""
-    if node is None:
-        return frozenset()
-    return frozenset(origin for uid, origin, _pub in node.publishers()
-                     if uid == member)
 
 
 def _published(node: Any, member: int, program: Any,
@@ -1057,77 +1049,6 @@ def _published(node: Any, member: int, program: Any,
             return None
     return ((writer.output_dtype or {}).get(port),
             _written_formats(writer, program).get(port))
-
-
-class _ReaderLaunches:
-    """`member -> launch` for one reader in one iteration class, read off
-    `Edges.runs`: the runs of the reader's inputs at those iterations, and
-    for a node further up the reader's own layer the runs of the nodes
-    between, at the iteration each was read at. A member no launch took a
-    run of here has no launch: the reader reads its own tensor. Each member
-    is looked up once (`looked_up`, which `check` reads)."""
-
-    def __init__(self, launches: _RunLaunches, reader: int,
-                 iterations: FrozenSet[Optional[int]]) -> None:
-        self._launches = launches
-        self._reader = reader
-        self.looked_up: Dict[int, Any] = {}
-        # The writers found so far per member, and the reads still to
-        # follow: `(node, the iteration it was read at)`.
-        self._writers: Dict[int, Dict[int, Any]] = {}
-        self._pending: List[Tuple[Any, Any]] = [
-            (launches.program.by_uid(reader), it) for it in iterations]
-        self._seen: set = set()
-        self._first = True
-
-    def _follow(self, member: int) -> None:
-        """Follow reads until `member`'s writers are found or there is
-        nothing more to follow. The reader's own inputs are read at any
-        iteration they name; further up, only reads in the same iteration
-        are this layer's, and the search stays inside it."""
-        edges = self._launches.edges
-        while member not in self._writers and self._pending:
-            node, it = self._pending.pop()
-            if node is None or (node.uid, it) in self._seen:
-                continue
-            self._seen.add((node.uid, it))
-            first = node.uid == self._reader
-            for index in range(len(node.inputs_obj or ())):
-                for run in edges.runs(node, index):
-                    if (run.iteration if first else run.at) != it:
-                        continue
-                    written = run.written.uid
-                    self._writers.setdefault(written, {})[
-                        run.node.uid] = run.node
-                    if first or run.written.iteration == it:
-                        self._pending.append(
-                            (self._launches.program.by_uid(written),
-                             run.written.iteration))
-
-    def get(self, member: int) -> Any:
-        """The launch that writes `member`'s tensor where this reader
-        reads it, None where the member writes it itself."""
-        if member not in self.looked_up and not self._launches.rewrite.partly(
-                member) and not self._launches.rewrite.whole(member):
-            # No launch took a run of it: it writes its own tensor.
-            self.looked_up[member] = None
-        if member not in self.looked_up:
-            self._follow(member)
-            writers = [node for uid, node in
-                       self._writers.get(member, {}).items() if uid != member]
-            if len(writers) > 1:
-                raise ValueError(
-                    f"uid {self._reader} reads uid {member} from launches "
-                    f"{sorted(node.uid for node in writers)!r} in one class "
-                    f"of its iterations; one class is one set of launches")
-            self.looked_up[member] = writers[0] if writers else None
-        return self.looked_up[member]
-
-    def __contains__(self, member: object) -> bool:
-        return isinstance(member, int) and self.get(member) is not None
-
-    def __bool__(self) -> bool:
-        return True
 
 
 def _settle_conversions(out: Dict[int, Traffic],

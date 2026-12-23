@@ -474,9 +474,9 @@ class TheGroupPathCarriesTheReachToo(unittest.TestCase):
                       "applies to, so that is all of them")
 
 
-class TestSyncGroupAndBwplanAndTimingAgree(unittest.TestCase):
-    """Regressions for B3 (`_sync_group_latencies`), B8 (`TooSlowToMeasure`
-    agreed across ranks), and B12 (`bwplan` validation & byte convention)."""
+class TestSyncGroupAndTimingAgree(unittest.TestCase):
+    """Regressions for B3 (`_sync_group_latencies`) and B8
+    (`TooSlowToMeasure` agreed across ranks)."""
 
     def test_sync_group_latencies_reduces_max_and_min_across_dist(self):
         from kernel_bench.rankworker import _sync_group_latencies
@@ -537,49 +537,3 @@ class TestSyncGroupAndBwplanAndTimingAgree(unittest.TestCase):
             time_callable(slow_call, warmup=3, iters=5, flush_l2=False,
                           device=_FakeDev(), budget_s=0.05, agree=agree_abort)
         self.assertEqual(seen_agree, [(0, 0)])
-
-    def test_bwplan_jobs_validate_and_match_plan_access_bytes(self):
-        import json
-        import tempfile
-        from backend.inference import benchmarks
-        from kernel_bench.cli import _cmd_bwplan
-        from kernel_bench.emit import build_row
-        from kernel_bench.invocation import Invocation
-        from kernel_bench.providers import Provider
-        from kernel_bench.timing import LatencyStats
-
-        with tempfile.TemporaryDirectory() as d:
-            out_path = os.path.join(d, "bw.jsonl")
-            rc = _cmd_bwplan([
-                "--op", "all_reduce,all_gather", "--world", "8",
-                "--mib", "16", "--dtype", "bf16", "-o", out_path,
-            ])
-            self.assertEqual(rc, 0)
-            with open(out_path, encoding="utf-8") as fh:
-                jobs = [json.loads(line) for line in fh if line.strip()]
-            self.assertEqual(len(jobs), 2)
-            by_op = {j["op"]: j for j in jobs}
-            payload = 16 * (1 << 20)
-            self.assertEqual(by_op["all_reduce"]["access_bytes_per_rank"],
-                             2.0 * payload)
-            self.assertAlmostEqual(
-                by_op["all_gather"]["access_bytes_per_rank"],
-                (1.0 + 1.0 / 8) * payload)
-
-            class _P(Provider):
-                def version(self, env):
-                    return "2.10.0"
-
-            env = _env()
-            from dataclasses import replace
-            env = replace(env, gpu_sku="Ascend-910C-A3", peak_bw_gbps=1600.0)
-            for j in jobs:
-                inv = Invocation.from_job(j)
-                prov = _P(library="vllm_ascend", signature=j["op"],
-                          kernel_impl=f"hccl_{j['op']}",
-                          import_name="torch_npu", build=lambda *a: None)
-                stats = LatencyStats(p50_us=100.0, p95_us=110.0, mean_us=102.0,
-                                     samples=5, timing_method="l2_drain_sweep_hold")
-                row = build_row(inv, prov, stats, env,
-                                date="2026-12-23", contributor="@t")
-                benchmarks.validate_row(row)

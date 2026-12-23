@@ -347,7 +347,7 @@ class TestPerSchemeSemantics(unittest.TestCase):
         self.assertEqual(sib.dtype, "F8_E8M0FNU")
 
     def test_compressed_tensors_has_four_format_variants(self):
-        from backend.arch.quant_schemes import QUANT_SCHEMES
+        from backend.arch.quant_schemes import QUANT_SCHEMES, packed_unpack_factor
         s = QUANT_SCHEMES["compressed-tensors"]
         self.assertEqual(
             set(s.format_variants),
@@ -362,9 +362,27 @@ class TestPerSchemeSemantics(unittest.TestCase):
         mpq = s.format_variants["mxfp4-pack-quantized"]
         self.assertEqual(mpq.packing_factor, 2)
         self.assertEqual(mpq.storage_dtype, "U8")
+        self.assertEqual(packed_unpack_factor(
+            "experts.w1.weight_packed", "U8", num_bits=4, scheme=s), 2)
+        self.assertEqual(packed_unpack_factor(
+            "experts.w1.weight_packed", "I32", num_bits=4, scheme=s), 8)
         # dense: packing=1, storage per-num_bits
         dense = s.format_variants["dense"]
         self.assertEqual(dense.packing_factor, 1)
+
+    def test_kimi_mxfp4_snapshots_count_logical_params(self):
+        """The snapshot writer records `compressed-tensors`; serving must
+        still distinguish its U8 MXFP4 layout from I32 INT4 packing."""
+        from backend.hf.metadata import fetch_metadata
+        expected = {
+            "moonshotai/Kimi-K3": 2_779_931_837_184,
+            "moonshotai/Kimi-K3.1-pro": 2_780_110_363_392,
+        }
+        for model_id, total_params in expected.items():
+            with self.subTest(model_id=model_id):
+                meta = fetch_metadata(model_id)
+                self.assertEqual(meta["quant_scheme"], "compressed-tensors")
+                self.assertEqual(meta["total_params"], total_params)
 
     def test_compressed_tensors_zero_point_conditional_on_symmetric(self):
         from backend.arch.quant_schemes import QUANT_SCHEMES

@@ -47,8 +47,10 @@ from backend.analyzer import _analyze_from_spec, analyze_resolved
 from backend.arch import dim_resolution
 from backend.arch.dim_resolution import CheckpointHeader
 from backend.arch.eval.domain import Answers
+from backend.arch.eval.precision import PrecisionProfile
 from backend.arch.eval.program import Program
-from backend.arch.eval.transforms import DECODE, PREFILL, Deployment
+from backend.arch.eval.transforms import DECODE, PREFILL
+from backend.arch.layout.physical_cost import PhysicalProjection
 from backend.arch.loader import SpecLoader, get_default_loader
 from backend.inference.capacity import CapacityKnobs, estimate_capacity
 from backend.inference.card import Card
@@ -60,6 +62,8 @@ from backend.inference.framework_bindings import (
 )
 from backend.inference.parallel_config import ParallelConfig
 from backend.inference.serving import (
+    _bind_serving_analysis,
+    _symbolic_phase_analysis,
     architecture_gated_fusions,
     rewrite_serving_graph,
 )
@@ -85,8 +89,10 @@ def _oracle_unlocked_ops(
     framework: str,
     gpu_sku: str,
     serve_as: tuple[str, ...],
+    framework_options: dict | None = None,
 ) -> set[str]:
-    """Ops whose real `rewrite_serving_graph` match count rises under `serve_as`."""
+    """Ops whose real `_bind_serving_analysis -> rewrite_serving_graph` match
+    count rises under `serve_as`."""
     binding = (best_fusion_binding() if framework == BEST_FUSION
                else get_binding(framework))
     assert binding is not None
@@ -95,38 +101,48 @@ def _oracle_unlocked_ops(
     )
     card_env = Card.of(gpu_sku).environment
     answers = Answers(card_env)
+    prec = PrecisionProfile.from_request(None)
     unlocked: set[str] = set()
     for phase in (PREFILL, DECODE):
-        dep = Deployment(Program.of(resolved), config=parallel).at(
-            batch=1, input_tokens=128, output_tokens=1, logit_positions=1,
+        raw = _symbolic_phase_analysis(resolved, phase, parallel, prec)
+        b_dep = ServingDeployment.at(
+            activation_dtype=raw.resolved_precision.model_dtype,
+            kv_block_size=binding.kv_block_size,
+            tensor_parallel=parallel.tp_attention,
+            expert_parallel=parallel.ep_moe,
+            server_flags=framework_options,
         )
-        if phase != PREFILL:
-            dep = dep.during(phase)
-        workload, _ = dep.workload.symbolic()
-        workload = replace(workload, logit_positions=1)
-        analysis = replace(dep, workload=workload).analyze()
-        b_no = binding.deployed(
-            ServingDeployment.at(
-                activation_dtype=analysis.resolved_precision.model_dtype,
-            ),
-            card=card_env,
+        c_dep = ServingDeployment.at(
+            activation_dtype=raw.resolved_precision.model_dtype,
+            kv_block_size=binding.kv_block_size,
+            tensor_parallel=parallel.tp_attention,
+            expert_parallel=parallel.ep_moe,
+            server_flags=framework_options,
+            serve_as_architectures=serve_as,
         )
-        b_yes = binding.deployed(
-            ServingDeployment.at(
-                activation_dtype=analysis.resolved_precision.model_dtype,
-                serve_as_architectures=serve_as,
-            ),
-            card=card_env,
-        )
+        b_no = binding.deployed(b_dep, card=card_env)
+        b_yes = binding.deployed(c_dep, card=card_env)
+        ba, _ = _bind_serving_analysis(raw, b_no, answers, card_env)
+        ca, _ = _bind_serving_analysis(raw, b_yes, answers, card_env)
+        with ba.assumed():
+            m_no = rewrite_serving_graph(
+                ba,
+                framework_binding=b_no,
+                local_shapes=PhysicalProjection(ba).kernel_shapes,
+                answers=answers,
+            ).fusion_matches
+        with ca.assumed():
+            m_yes = rewrite_serving_graph(
+                ca,
+                framework_binding=b_yes,
+                local_shapes=PhysicalProjection(ca).kernel_shapes,
+                answers=answers,
+            ).fusion_matches
         c_no: dict[str, int] = {}
-        for m in rewrite_serving_graph(
-            analysis, framework_binding=b_no, answers=answers
-        ).fusion_matches:
+        for m in m_no:
             c_no[m["fused_op"]] = c_no.get(m["fused_op"], 0) + 1
         c_yes: dict[str, int] = {}
-        for m in rewrite_serving_graph(
-            analysis, framework_binding=b_yes, answers=answers
-        ).fusion_matches:
+        for m in m_yes:
             c_yes[m["fused_op"]] = c_yes.get(m["fused_op"], 0) + 1
         for op, cnt in c_yes.items():
             if cnt > c_no.get(op, 0):
@@ -249,6 +265,16 @@ def test_checkpoint_absent_suppresses_hub_and_overlay_resolution(tmp_path):
     raw_spec = raw_loader.spec_for_model_id("bench/overlay_test_model")
     assert raw_spec is not None
     assert raw_loader.overlay_for_spec(raw_spec) is None
+
+    # Symlinked `<overlay>/models -> arbitrary_specs` still resolves its parent overlay root.
+    sym_overlay = tmp_path / "sym_models_overlay"
+    sym_overlay.mkdir()
+    (sym_overlay / "models").symlink_to(custom_dir)
+    sym_loader = SpecLoader()
+    assert sym_loader.attach_overlay(str(sym_overlay))
+    sym_spec = sym_loader.spec_for_model_id("bench/overlay_test_model")
+    assert sym_spec is not None
+    assert sym_loader.overlay_for_spec(sym_spec) == str(sym_overlay.resolve())
 
 
 def test_walk_and_overlay_caches_separate_absent_vs_real_checkpoint_header():
@@ -464,6 +490,8 @@ def test_kept_overlay_separates_config_and_serve_as_architectures_activates_fusi
     assert k_list == k_gen
     with pytest.raises(ValueError, match="sequence of class names"):
         CapacityKnobs(serve_as_architectures="Qwen3MoeForCausalLM")
+    with pytest.raises(ValueError, match="sequence of class names"):
+        CapacityKnobs(serve_as_architectures={"Qwen3MoeForCausalLM": 1})
 
     WALK_CELLS.clear()
 
@@ -534,7 +562,8 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
     with pytest.raises(ValueError, match="Unknown framework"):
         architecture_gated_fusions(r_q25, framework="sglang_typo")
 
-    # 2. Qwen3-30B-A3B: per-clause gates keep unique keys; framework_options filters cleanly.
+    # 2. Qwen3-30B-A3B: per-clause gates keep unique keys; framework_options,
+    #    FP16 activation_dtype, and sequence-sharded parallelisms all behave cleanly.
     q3_cfg = _snapshot_config("Qwen__Qwen3-30B-A3B.json")
     q3_cfg.pop("architectures", None)
     r_q3 = loader.match(
@@ -551,6 +580,7 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
     for g in gated_q3:
         for clause in g.clause_gates:
             assert len(dict(clause)) == len(clause)
+        assert g.clauses
     by_op = {g.fused_op: [dict(c) for c in g.clause_gates] for g in gated_q3}
     assert by_op["fused_qk_norm_rope"] == [{
         "activation_dtype": ("bf16",),
@@ -575,6 +605,43 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
         "fused_q_kv_rmsnorm",
         "moe_topk_softmax",
     }
+    # Sequence-sharded parallelisms (`cp=2`, `sequence_parallel=True`) run under `analysis.assumed()`.
+    for par in (
+        ParallelConfig(cp=2),
+        ParallelConfig(tp_attention=2, tp_dense_ffn=2, sequence_parallel=True),
+    ):
+        assert {
+            g.fused_op
+            for g in architecture_gated_fusions(
+                r_q3, framework="sglang", gpu_sku="H100-SXM", parallel=par
+            )
+        } == {"fused_q_kv_rmsnorm", "fused_qk_norm_rope", "moe_topk_softmax"}
+
+    # FP16 model enforces `activation_dtype` consistently for framework_options=None and {}.
+    q3_fp16_cfg = copy.deepcopy(q3_cfg)
+    q3_fp16_cfg["torch_dtype"] = "float16"
+    r_q3_fp16 = loader.match(
+        q3_fp16_cfg,
+        model_id="Qwen/Qwen3-30B-A3B",
+        checkpoint=CheckpointHeader.absent("offline"),
+    )
+    fp16_none = {
+        g.fused_op
+        for g in architecture_gated_fusions(
+            r_q3_fp16, framework="sglang", gpu_sku="H100-SXM"
+        )
+    }
+    fp16_empty = {
+        g.fused_op
+        for g in architecture_gated_fusions(
+            r_q3_fp16,
+            framework="sglang",
+            gpu_sku="H100-SXM",
+            framework_options={},
+        )
+    }
+    assert fp16_none == fp16_empty == {"fused_q_kv_rmsnorm", "moe_topk_softmax"}
+
     assert (
         architecture_gated_fusions(
             r_q3,
@@ -584,55 +651,82 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
         == ()
     )
 
-    # 3. Differential oracle on DeepSeek-V4.1-Flash (vllm): catches cast-grafted
-    #    fusions (`fused_mla_norm_rope_attn_rope_cast`, `fused_q_kv_rmsnorm_quant`)
-    #    and excludes non-closed false positives (`fused_eh_norm`).
-    v41_cfg = _snapshot_config("deepseek-ai__DeepSeek-V4.1-Flash.json")
-    v41_orig = tuple(v41_cfg["architectures"])
+    # 3. Bidirectional differential oracle on DeepSeek-V4.1-Flash (vllm + deep_gemm):
+    #    exact match (0 FN, 0 FP) including cast-grafted fusions, excluding
+    #    preempted (`mhc_fused_post_pre`, `fused_q_kv_rmsnorm`) & non-closed (`fused_eh_norm`).
+    v41_cfg_full = _snapshot_config("deepseek-ai__DeepSeek-V4.1-Flash.json")
+    v41_orig = tuple(v41_cfg_full["architectures"])
+    v41_cfg = copy.deepcopy(v41_cfg_full)
     v41_cfg.pop("architectures", None)
     r_v41 = loader.match(
         v41_cfg,
         model_id="deepseek-ai/DeepSeek-V4.1-Flash",
         checkpoint=CheckpointHeader.absent("offline"),
     )
+    v41_opts = {"moe_backend": "deep_gemm"}
     v41_vllm_gated = architecture_gated_fusions(
-        r_v41, framework="vllm", gpu_sku="B200"
+        r_v41, framework="vllm", gpu_sku="B200", framework_options=v41_opts
     )
-    v41_vllm_ops = {g.fused_op for g in v41_vllm_gated}
+    v41_vllm_for_arch = {
+        g.fused_op
+        for g in v41_vllm_gated
+        if any(v41_orig[0] in c.required_architectures for c in g.clauses)
+    }
     v41_vllm_oracle = _oracle_unlocked_ops(
-        r_v41, framework="vllm", gpu_sku="B200", serve_as=v41_orig
+        r_v41,
+        framework="vllm",
+        gpu_sku="B200",
+        serve_as=v41_orig,
+        framework_options=v41_opts,
     )
-    assert v41_vllm_oracle <= v41_vllm_ops
+    assert v41_vllm_for_arch == v41_vllm_oracle
     assert {
         "fused_mla_norm_rope_attn_rope_cast",
         "fused_q_kv_rmsnorm_quant",
-    } <= v41_vllm_ops
-    assert "fused_eh_norm" not in v41_vllm_ops
+    } <= v41_vllm_for_arch
+    assert "fused_eh_norm" not in v41_vllm_for_arch
+    assert "mhc_fused_post_pre" not in v41_vllm_for_arch
 
-    # Card scoping: SM100-only `mhc_post_combine_norm` appears on B200, not H100.
-    v41_sgl_b200 = {
-        g.fused_op
-        for g in architecture_gated_fusions(r_v41, framework="sglang", gpu_sku="B200")
-    }
-    v41_sgl_h100 = {
+    # Kept-architecture V4.1 must not report dead preempted `ihc_post`.
+    r_v41_kept = loader.match(
+        v41_cfg_full,
+        model_id="deepseek-ai/DeepSeek-V4.1-Flash",
+        checkpoint=CheckpointHeader.absent("offline"),
+    )
+    assert "ihc_post" not in {
         g.fused_op
         for g in architecture_gated_fusions(
-            r_v41, framework="sglang", gpu_sku="H100-SXM"
+            r_v41_kept, framework="sglang", gpu_sku="B200"
         )
     }
-    assert "mhc_post_combine_norm" in v41_sgl_b200
-    assert "mhc_post_combine_norm" not in v41_sgl_h100
 
-    # 4. Mixed ungated + arch-gated (`causal_conv1d` on Qwen3.8-Flash-Next / vllm_ascend).
+    # Card scoping: SM100-only `mhc_mega_post_pre` appears on B200 (verified
+    # above via `v41_vllm_for_arch`), not on SM90 H100.
+    assert "mhc_mega_post_pre" in v41_vllm_for_arch
+    v41_vllm_h100 = {
+        g.fused_op
+        for g in architecture_gated_fusions(
+            r_v41, framework="vllm", gpu_sku="H100-SXM", framework_options=v41_opts
+        )
+    }
+    assert "mhc_mega_post_pre" not in v41_vllm_h100
+
+    # 4. Bidirectional exactness on mixed ungated+gated (`causal_conv1d` on Qwen3.8-Flash-Next).
     q38_cfg = _snapshot_config("Qwen__Qwen3.8-Flash-Next.json")
     q38_orig = tuple(q38_cfg["architectures"])
     q38_cfg.pop("architectures", None)
     r_q38 = loader.match(q38_cfg, model_id="Qwen/Qwen3.8-Flash-Next")
     assert r_q38 is not None
-    q38_gated = {
+    q38_gated = architecture_gated_fusions(
+        r_q38, framework="vllm_ascend", gpu_sku="Ascend-910C-A3"
+    )
+    q38_for_arch = {
         g.fused_op
-        for g in architecture_gated_fusions(
-            r_q38, framework="vllm_ascend", gpu_sku="Ascend-910C-A3"
+        for g in q38_gated
+        if any(
+            q38_orig[0] in c.required_architectures
+            and "server_flag" not in dict(c.other_gates)
+            for c in g.clauses
         )
     }
     q38_oracle = _oracle_unlocked_ops(
@@ -641,27 +735,34 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
         gpu_sku="Ascend-910C-A3",
         serve_as=q38_orig,
     )
-    assert "causal_conv1d" in q38_gated
-    assert q38_oracle <= q38_gated
+    assert "causal_conv1d" in q38_for_arch
+    assert q38_for_arch == q38_oracle
 
-    # 5. Cross-layer seam fusion (`mhc_fused_post_pre` on DeepSeek-V4-Flash / sglang).
+    # 5. Bidirectional exactness on cross-layer seam fusion (`mhc_fused_post_pre`).
     v4_cfg = _snapshot_config("deepseek-ai__DeepSeek-V4-Flash.json")
     v4_orig = tuple(v4_cfg["architectures"])
     v4_cfg.pop("architectures", None)
     r_v4 = loader.match(v4_cfg, model_id="deepseek-ai/DeepSeek-V4-Flash")
     assert r_v4 is not None
-    v4_gated = {
+    v4_gated = architecture_gated_fusions(r_v4, framework="sglang", gpu_sku="B200")
+    v4_for_arch = {
         g.fused_op
-        for g in architecture_gated_fusions(r_v4, framework="sglang", gpu_sku="B200")
+        for g in v4_gated
+        if any(
+            v4_orig[0] in c.required_architectures
+            and "server_flag" not in dict(c.other_gates)
+            for c in g.clauses
+        )
     }
     v4_oracle = _oracle_unlocked_ops(
         r_v4, framework="sglang", gpu_sku="B200", serve_as=v4_orig
     )
-    assert "mhc_fused_post_pre" in v4_gated
-    assert v4_oracle <= v4_gated
+    assert "mhc_fused_post_pre" in v4_for_arch
+    assert v4_for_arch == v4_oracle
 
-    # 6. Multi-clause op preserves every clause without key clobbering.
+    # 6. Multi-clause op preserves per-clause attribution without key clobbering.
     k31_cfg = _snapshot_config("moonshotai__Kimi-K3.1-pro.json")
+    k31_orig = tuple(k31_cfg["architectures"])
     k31_cfg.pop("architectures", None)
     r_k31 = loader.match(
         k31_cfg,
@@ -669,13 +770,32 @@ def test_architecture_gated_fusions_matches_real_rewrite_and_groups_clauses():
         checkpoint=CheckpointHeader.absent("offline"),
     )
     assert r_k31 is not None
-    for g in architecture_gated_fusions(r_k31, framework="best_fusion"):
+    k31_gated = architecture_gated_fusions(
+        r_k31, framework="vllm", gpu_sku="H100-SXM"
+    )
+    for g in k31_gated:
         for clause in g.clause_gates:
             assert len(dict(clause)) == len(clause)
+    k31_for_arch = {
+        g.fused_op
+        for g in k31_gated
+        if any(
+            k31_orig[0] in c.required_architectures
+            and "server_flag" not in dict(c.other_gates)
+            for c in g.clauses
+        )
+    }
+    k31_oracle = _oracle_unlocked_ops(
+        r_k31, framework="vllm", gpu_sku="H100-SXM", serve_as=k31_orig
+    )
+    assert k31_for_arch == k31_oracle
+    assert "causal_conv1d_packed" not in k31_for_arch
 
-    # Validation rejects bare strings and empty entries across APIs.
+    # Validation rejects bare strings, dicts, and empty entries across APIs.
     with pytest.raises(ValueError, match="sequence of class names"):
         ServingDeployment.of(serve_as_architectures="Qwen3MoeForCausalLM")
+    with pytest.raises(ValueError, match="sequence of class names"):
+        ServingDeployment.of(serve_as_architectures={"Qwen3MoeForCausalLM": 1})
     with pytest.raises(ValueError, match="non-empty strings"):
         ServingDeployment.of(serve_as_architectures=("",))
     with pytest.raises(ValueError, match="sequence of class names"):

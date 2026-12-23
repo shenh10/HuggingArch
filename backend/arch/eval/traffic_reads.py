@@ -158,6 +158,91 @@ def _keeps_rows(node: Identified, index: int, shape: Any) -> bool:
             and same_law(handed[-1], shape.out[-1]))
 
 
+class _ReaderLaunches:
+    """`member -> launch` for one reader in one iteration class, read off
+    `Edges.runs`: the runs of the reader's inputs at those iterations, and
+    for a node further up the reader's own layer the runs of the nodes
+    between, at the iteration each was read at. A member no launch took a
+    run of here has no launch: the reader reads its own tensor.
+
+    `read_port(member, port)` records the exact `(member, origin_port)`
+    pairs this reader actually read (`looked_up_ports`), so cross-class
+    consistency checking (`_RunLaunches.check`) compares only the ports
+    consumed by this reader — supporting multi-output launches natively
+    without false positives from unread sibling ports."""
+
+    def __init__(self, launches: Any, reader: int,
+                 iterations: FrozenSet[Optional[int]]) -> None:
+        self._launches = launches
+        self._reader = reader
+        self.looked_up: Dict[int, Any] = {}
+        self.looked_up_ports: Dict[Tuple[int, str], Any] = {}
+        # The writers found so far per member, and the reads still to
+        # follow: `(node, the iteration it was read at)`.
+        self._writers: Dict[int, Dict[int, Any]] = {}
+        self._pending: List[Tuple[Any, Any]] = [
+            (launches.program.by_uid(reader), it) for it in iterations]
+        self._seen: set = set()
+        self._first = True
+
+    def _follow(self, member: int) -> None:
+        """Follow reads until `member`'s writers are found or there is
+        nothing more to follow. The reader's own inputs are read at any
+        iteration they name; further up, only reads in the same iteration
+        are this layer's, and the search stays inside it."""
+        edges = self._launches.edges
+        while member not in self._writers and self._pending:
+            node, it = self._pending.pop()
+            if node is None or (node.uid, it) in self._seen:
+                continue
+            self._seen.add((node.uid, it))
+            first = node.uid == self._reader
+            for index in range(len(node.inputs_obj or ())):
+                for run in edges.runs(node, index):
+                    if (run.iteration if first else run.at) != it:
+                        continue
+                    written = run.written.uid
+                    self._writers.setdefault(written, {})[
+                        run.node.uid] = run.node
+                    if first or run.written.iteration == it:
+                        self._pending.append(
+                            (self._launches.program.by_uid(written),
+                             run.written.iteration))
+
+    def get(self, member: int) -> Any:
+        """The launch that writes `member`'s tensor where this reader
+        reads it, None where the member writes it itself."""
+        if member not in self.looked_up and not self._launches.rewrite.partly(
+                member) and not self._launches.rewrite.whole(member):
+            # No launch took a run of it: it writes its own tensor.
+            self.looked_up[member] = None
+        if member not in self.looked_up:
+            self._follow(member)
+            writers = [node for uid, node in
+                       self._writers.get(member, {}).items() if uid != member]
+            if len(writers) > 1:
+                raise ValueError(
+                    f"uid {self._reader} reads uid {member} from launches "
+                    f"{sorted(node.uid for node in writers)!r} in one class "
+                    f"of its iterations; one class is one set of launches")
+            self.looked_up[member] = writers[0] if writers else None
+        return self.looked_up[member]
+
+    def read_port(self, member: int, port: str = "") -> Any:
+        """Resolve the launch for `member` and record that this reader
+        consumed `origin_port` (`""` for the primary output)."""
+        origin = "" if port in ("", "out", None) else port
+        node = self.get(member)
+        self.looked_up_ports[(member, origin)] = node
+        return node
+
+    def __contains__(self, member: object) -> bool:
+        return isinstance(member, int) and self.get(member) is not None
+
+    def __bool__(self) -> bool:
+        return True
+
+
 def _moves_what_it_is_handed(shape: Any) -> bool:
     if shape is None or not shape.out or len(shape.ins) != 1:
         return False
@@ -206,8 +291,12 @@ def declared_output(node: Identified, program: Any = None,
                 inside: bool = False) -> Optional[Written]:
         # `inside`: resolving a member of the launch already asked for. Its
         # own reads are of other members, never of the launch's ports.
-        launch = (launch_of.get(node.uid)
-                  if not inside and launch_of is not None else None)
+        if not inside and launch_of is not None:
+            launch = (launch_of.read_port(node.uid, port)
+                      if isinstance(launch_of, _ReaderLaunches)
+                      else launch_of.get(node.uid))
+        else:
+            launch = None
         if launch is not None:
             # A member that writes several tensors cannot have its port
             # keyed by the member alone; the launch answers per port
@@ -282,7 +371,7 @@ def declared_output(node: Identified, program: Any = None,
                 for i in inputs], shapes)
         if (spec is not None
                 and spec.shape_kind in (ShapeKind.PRESERVE, ShapeKind.BROADCAST)):
-            return _promoted(written(ref.src, inside=inside)
+            return _promoted(written(ref.src, _port_of(ref), inside=inside)
                              for ref in refs if ref.src is not None)
         return None
 
@@ -1061,8 +1150,8 @@ def _activation_reads(node: Identified, uid: int, shape, *, in_override,
                 branch = in_override
                 if branch is None and src is not None:
                     branch = declared_output(
-                        src, program, launch_of, cached=writers,
-                        shapes=shapes)
+                        src, program, launch_of, cache.main_port(read_port),
+                        cached=writers, shapes=shapes)
                 if branch is None:
                     port = read_port
                     branch = Written(

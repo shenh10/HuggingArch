@@ -1258,6 +1258,41 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
             if sig.shape_projection == "collective":
                 self.assertNotIn(COMM_DOMAIN_AXIS, sig.cell_dims, sig.name)
 
+    @staticmethod
+    def _collective_fixture_rows():
+        """Minimal validated Ascend collective rows spanning intra-host and
+        cross-chassis `scaleup` reaches, without committing a bulk corpus CSV
+        to git."""
+        from tests.corpus_row import row as corpus_row
+        common = dict(
+            framework="vllm_ascend", gpu="Ascend-910C-A3", phase="prefill",
+            dtype_env_json='{"activation":"bf16","output":"bf16"}',
+            peak_tflops_at_test="248.4000", peak_bw_at_test="1600.0000",
+            achieved_tflops="0.0000",
+        )
+        return [
+            corpus_row(
+                op="all_reduce", kernel_impl="hccl_all_reduce",
+                shape_json='{"n_comm_elems":4194304,"n_comm_ranks":8,"n_comm_stride":1}',
+                latency_us="346.3000", p50_us="346.3000", p95_us="504.7800",
+                achieved_bw_gbps="48.4471", **common),
+            corpus_row(
+                op="all_gather", kernel_impl="hccl_all_gather",
+                shape_json='{"n_comm_elems":154880,"n_comm_ranks":8,"n_comm_stride":1}',
+                latency_us="129.9200", p50_us="129.9200", p95_us="223.8800",
+                achieved_bw_gbps="2.6823", **common),
+            corpus_row(
+                op="all_reduce", kernel_impl="hccl_all_reduce",
+                shape_json='{"n_comm_domain":2,"n_comm_elems":4194304,"n_comm_ranks":32,"n_comm_stride":1}',
+                latency_us="448.7000", p50_us="448.7000", p95_us="604.1400",
+                achieved_bw_gbps="37.3907", **common),
+            corpus_row(
+                op="all_gather", kernel_impl="hccl_all_gather",
+                shape_json='{"n_comm_domain":2,"n_comm_elems":154880,"n_comm_ranks":32,"n_comm_stride":1}',
+                latency_us="260.7000", p50_us="260.7000", p95_us="434.4400",
+                achieved_bw_gbps="1.2253", **common),
+        ]
+
     def test_a_crossing_lookup_misses_a_corpus_of_host_rows(self):
         """The property the axis exists for, asserted on the real lookup
         and not on two strings being unequal.
@@ -1268,24 +1303,19 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
         asking key carries — the difference between those two readings is
         a cross-fabric collective priced on HCCS.
 
-        The corpus now holds rows of BOTH reaches, so this asks the
-        question at a reach nothing was measured at (`scaleout`) as well
-        as at one that was (`scaleup`): the first must miss every row, and
-        the second must not be answered by the chassis rows that share its
-        payload and world.
+        The fixture holds rows of BOTH reaches, so this asks the question at
+        a reach nothing was measured at (`scaleout`) as well as at one that
+        was (`scaleup`): the first must miss every row, and the second must
+        not be answered by the chassis rows that share its payload and world.
         """
-        import csv
+        import json
         from backend.inference.op_calibration import (
             CalibrationRegistry, BenchmarkKey, merge_validated_rows,
             physical_time_for)
-        path = PROJECT_ROOT / "tests/golden/ascend_vllm_ascend.csv"
-        with open(path, newline="") as handle:
-            rows = [r for r in csv.DictReader(handle) if r["op"] in COMM_OPS]
+        rows = self._collective_fixture_rows()
         registry = merge_validated_rows(
             CalibrationRegistry(), [dict(r) for r in rows],
             source="<test>", origin="shared")
-
-        import json
 
         def timing(key):
             return physical_time_for(
@@ -1301,7 +1331,7 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
                      for r in host_rows]
         self.assertTrue(host_keys, "no intra-host collective rows to ask about")
 
-        # The corpus answers for the reach each row was taken at ...
+        # The registry answers for the reach each row was taken at ...
         hit = [k for k in host_keys if timing(k) is not None]
         self.assertTrue(hit, "no intra-host collective row answered at all, "
                              "so a miss below would prove nothing")
@@ -1322,21 +1352,12 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
                     f"reach {reach} was handed a measurement of another")
 
     def test_the_measured_corpus_keys_each_row_at_its_own_reach(self):
-        """What the corpus says about where its rows were taken.
-
-        The chassis rows must key exactly as they did before the axis
-        existed -- they are the backward-compatibility claim, and not one
-        of them was re-measured to gain it. The rows taken across two
-        chassis of the supernode must carry `scaleup`, because a reader
-        that cannot tell them apart would answer a cross-fabric
-        deployment with a chassis measurement.
-        """
-        import csv
+        """The chassis rows must key without `n_comm_domain` (the
+        backward-compatibility claim), while cross-chassis supernode rows
+        must keep `n_comm_domain=2` (`scaleup`)."""
         import json
         from backend.inference.op_calibration import BenchmarkKey
-        path = PROJECT_ROOT / "tests/golden/ascend_vllm_ascend.csv"
-        with open(path, newline="") as handle:
-            rows = [r for r in csv.DictReader(handle) if r["op"] in COMM_OPS]
+        rows = self._collective_fixture_rows()
         self.assertTrue(rows, "no collective rows to check")
 
         chassis = crossing = 0
@@ -1353,8 +1374,7 @@ class WhatACollectiveCellIsKeyedOn(unittest.TestCase):
                               keyed, row["op"])
         self.assertTrue(chassis, "the chassis rows are the compatibility claim")
         self.assertTrue(crossing, "no row records a group that crossed "
-                                  "machines, so nothing pins the axis on "
-                                  "real data")
+                                  "machines, so nothing pins the axis")
 
 
 if __name__ == "__main__":
